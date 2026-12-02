@@ -57,6 +57,9 @@ type EngagementSummary = {
   comments: number;
 };
 
+const ADMIN_PASSCODE = "20031120";
+const ADMIN_AUTH_STORAGE_KEY = "movie_kitonga_admin_unlocked_v1";
+
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
   "movie_kitonga_movies_v1",
@@ -245,6 +248,11 @@ function saveSettings(settings: SiteSettings) {
 }
 
 export default function AdminPage() {
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [authError, setAuthError] = useState("");
+
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
@@ -291,6 +299,16 @@ export default function AdminPage() {
   >("BELOW_PLAYER");
 
   useEffect(() => {
+    try {
+      const unlocked =
+        sessionStorage.getItem(ADMIN_AUTH_STORAGE_KEY) === "granted";
+      setIsUnlocked(unlocked);
+    } catch {
+      setIsUnlocked(false);
+    } finally {
+      setAuthChecked(true);
+    }
+
     clearEngagementStorage();
     const loaded = loadSavedPosts();
     setPosts(loaded);
@@ -309,6 +327,29 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
   }, [settings.siteName]);
+
+  const handleUnlockAdmin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput.trim() === ADMIN_PASSCODE) {
+      try {
+        sessionStorage.setItem(ADMIN_AUTH_STORAGE_KEY, "granted");
+      } catch {}
+      setIsUnlocked(true);
+      setAuthError("");
+      setPasswordInput("");
+      return;
+    }
+    setAuthError("Nenosiri si sahihi. Jaribu tena.");
+  };
+
+  const handleLockAdmin = () => {
+    try {
+      sessionStorage.removeItem(ADMIN_AUTH_STORAGE_KEY);
+    } catch {}
+    setIsUnlocked(false);
+    setPasswordInput("");
+    setAuthError("");
+  };
 
   const isEn = settings.language === "en";
 
@@ -612,6 +653,75 @@ export default function AdminPage() {
     setNotice(isEn ? "Post deleted!" : "Chapisho limefutwa!");
   };
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400 text-xs">
+        Inakagua ulinzi wa Admin...
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-100 p-4">
+        <form
+          onSubmit={handleUnlockAdmin}
+          className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 space-y-4 shadow-2xl"
+        >
+          <div className="space-y-1">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+              {settings.siteName || "MOVIE KITONGA"}
+            </p>
+            <h1 className="text-xl font-black text-white">Ingia Admin</h1>
+            <p className="text-xs text-zinc-400">
+              Weka nenosiri la admin kufungua dashibodi ya machapisho.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="kitonga-admin-pass"
+              className="block text-xs font-semibold text-zinc-200"
+            >
+              Nenosiri
+            </label>
+            <input
+              id="kitonga-admin-pass"
+              type="password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Weka nenosiri"
+              required
+              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+            />
+          </div>
+
+          {authError && (
+            <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {authError}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="w-full rounded-xl bg-amber-500 py-2.5 text-xs font-extrabold text-black transition hover:bg-amber-400 cursor-pointer"
+          >
+            Fungua Dashibodi
+          </button>
+
+          <div className="pt-1 text-center">
+            <a
+              href="/"
+              className="text-xs font-semibold text-amber-400 hover:underline"
+            >
+              ← Rudi kwenye Tovuti
+            </a>
+          </div>
+        </form>
+      </main>
+    );
+  }
+
   const totalFree = posts.filter(
     (p) => p.access === "Free" && p.status !== "DRAFT"
   ).length;
@@ -718,6 +828,14 @@ export default function AdminPage() {
                 : isEn
                 ? "☀️ Light"
                 : "☀️ Mchana"}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLockAdmin}
+              className="rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 font-bold text-red-300 hover:bg-red-500/20 cursor-pointer"
+            >
+              🔒 {isEn ? "Lock" : "Funga"}
             </button>
           </div>
         </div>
