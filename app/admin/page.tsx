@@ -1,0 +1,1966 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+
+type EpisodeItem = {
+  id: string;
+  title: string;
+  url: string;
+};
+
+type AdminPost = {
+  id: string;
+  title: string;
+  season: string;
+  year: string;
+  access: "Free" | "VIP";
+  status: "PUBLISHED" | "DRAFT";
+  category: string;
+  paymentLink: string;
+  price: string;
+  poster: string;
+  videoUrl: string;
+  teaserUrl: string;
+  description: string;
+  featuredTop: boolean;
+  episodes: EpisodeItem[];
+  createdAt: string;
+};
+
+type CustomAdItem = {
+  id: string;
+  title: string;
+  imageUrl: string;
+  clickUrl: string;
+  placement: "HEADER" | "BELOW_PLAYER" | "FOOTER";
+  active: boolean;
+};
+
+type SiteSettings = {
+  siteName: string;
+  tagline: string;
+  siteLogo: string;
+  language: "sw" | "en";
+  domainName: string;
+  hostingProvider: string;
+  hostingNotes: string;
+  adsenseEnabled: boolean;
+  adsensePublisherId: string;
+  adsenseSlotId: string;
+  customAdsEnabled: boolean;
+  customAds: CustomAdItem[];
+};
+
+type EngagementSummary = {
+  views: number;
+  likes: number;
+  comments: number;
+};
+
+const STORAGE_KEYS = [
+  "movie_kitonga_posts_v1",
+  "movie_kitonga_movies_v1",
+  "movie_kitonga_content_v1",
+  "posts",
+  "movies",
+];
+
+const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
+
+const DEFAULT_SETTINGS: SiteSettings = {
+  siteName: "MOVIE KITONGA",
+  tagline: "Filamu, Season, Simulizi & Cartoon",
+  siteLogo: "",
+  language: "sw",
+  domainName: "",
+  hostingProvider: "",
+  hostingNotes: "",
+  adsenseEnabled: false,
+  adsensePublisherId: "",
+  adsenseSlotId: "",
+  customAdsEnabled: true,
+  customAds: [],
+};
+
+function setPageMeta(siteName: string, description: string) {
+  if (typeof document === "undefined") return;
+  const cleanName = (siteName || "MOVIE KITONGA").trim();
+  document.title = `${cleanName} · Admin`;
+
+  let metaDesc = document.querySelector('meta[name="description"]');
+  if (!metaDesc) {
+    metaDesc = document.createElement("meta");
+    metaDesc.setAttribute("name", "description");
+    document.head.appendChild(metaDesc);
+  }
+  metaDesc.setAttribute("content", description);
+}
+
+function clearEngagementStorage() {
+  if (typeof window === "undefined") return;
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const lower = key.toLowerCase();
+      if (
+        lower.includes("engagement") ||
+        lower.includes("views") ||
+        lower.includes("likes") ||
+        lower.includes("comments")
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {}
+}
+
+function normalizeCategoryName(rawCategory: string): string {
+  const clean = (rawCategory || "Single movie").trim();
+  const lower = clean.toLowerCase();
+  if (
+    lower === "18+ / xxx" ||
+    lower === "18+" ||
+    lower === "wakubwa" ||
+    lower === "wakubwa 18+"
+  ) {
+    return "Wakubwa 18+";
+  }
+  return clean;
+}
+
+function normalizeSeason(category: string, rawSeason: string): string {
+  const cleanCat = normalizeCategoryName(category).toLowerCase();
+  if (cleanCat !== "season") return "";
+  const trimmed = (rawSeason || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "season 1") return "";
+  return trimmed;
+}
+
+function formatCompactCount(num: number): string {
+  const n = Math.max(0, Number(num) || 0);
+  if (n >= 1_000_000) {
+    const val = (n / 1_000_000).toFixed(1).replace(/\.0$/, "");
+    return `${val}M`;
+  }
+  if (n >= 1_000) {
+    const val = (n / 1_000).toFixed(1).replace(/\.0$/, "");
+    return `${val}K`;
+  }
+  return String(n);
+}
+
+function getPostEngagement(_postId: string): EngagementSummary {
+  return { views: 0, likes: 0, comments: 0 };
+}
+
+function getPlayableTeaserUrl(url?: string): string {
+  if (!url) return "";
+  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (match && match[1]) {
+    return `https://drive.google.com/file/d/${match[1]}/preview`;
+  }
+  return url;
+}
+
+function loadSavedPosts(): AdminPost[] {
+  if (typeof window === "undefined") return [];
+  for (const key of STORAGE_KEYS) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.posts)
+        ? parsed.posts
+        : Array.isArray(parsed?.movies)
+        ? parsed.movies
+        : null;
+      if (Array.isArray(list)) {
+        return list.map((item, idx) => {
+          const cat = normalizeCategoryName(
+            String(item.category ?? "Single movie")
+          );
+          return {
+            id: String(item.id ?? `post_${Date.now()}_${idx}`),
+            title: String(item.title ?? item.name ?? ""),
+            season: normalizeSeason(cat, String(item.season ?? "")),
+            year: String(item.year ?? "2026"),
+            access: item.access === "VIP" ? "VIP" : "Free",
+            status:
+              String(item.status ?? "PUBLISHED").toUpperCase() === "DRAFT"
+                ? "DRAFT"
+                : "PUBLISHED",
+            category: cat,
+            paymentLink: String(item.paymentLink ?? ""),
+            price: String(item.price ?? "TZS 2,000"),
+            poster: String(item.poster ?? item.thumbnail ?? ""),
+            videoUrl: String(item.videoUrl ?? item.url ?? ""),
+            teaserUrl: String(item.teaserUrl ?? ""),
+            description: String(item.description ?? ""),
+            featuredTop: Boolean(item.featuredTop),
+            episodes: Array.isArray(item.episodes) ? item.episodes : [],
+            createdAt: String(item.createdAt ?? new Date().toLocaleString()),
+          };
+        });
+      }
+    } catch {}
+  }
+  return [];
+}
+
+function saveAllPosts(posts: AdminPost[]) {
+  if (typeof window === "undefined") return;
+  const serialized = JSON.stringify(posts);
+  for (const key of STORAGE_KEYS) {
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {}
+  }
+}
+
+function loadSettings(): SiteSettings {
+  if (typeof window === "undefined") return DEFAULT_SETTINGS;
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      language: parsed.language === "en" ? "en" : "sw",
+      customAds: Array.isArray(parsed.customAds) ? parsed.customAds : [],
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function saveSettings(settings: SiteSettings) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {}
+}
+
+export default function AdminPage() {
+  const [posts, setPosts] = useState<AdminPost[]>([]);
+  const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
+  const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
+    "POSTS"
+  );
+  const [filterTab, setFilterTab] = useState<"ALL" | "Free" | "VIP" | "DRAFT">(
+    "ALL"
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
+  const [teaserPost, setTeaserPost] = useState<AdminPost | null>(null);
+  const [darkMode, setDarkMode] = useState(true);
+  const [notice, setNotice] = useState("");
+
+  const [title, setTitle] = useState("");
+  const [season, setSeason] = useState("");
+  const [year, setYear] = useState("2026");
+  const [access, setAccess] = useState<"Free" | "VIP">("Free");
+  const [status, setStatus] = useState<"PUBLISHED" | "DRAFT">("PUBLISHED");
+  const [category, setCategory] = useState("Single movie");
+  const [paymentLink, setPaymentLink] = useState("");
+  const [price, setPrice] = useState("TZS 2,000");
+
+  const [poster, setPoster] = useState("");
+  const [posterFileName, setPosterFileName] = useState("");
+
+  const [videoUrl, setVideoUrl] = useState("");
+  const [videoFileName, setVideoFileName] = useState("");
+
+  const [teaserUrl, setTeaserUrl] = useState("");
+  const [teaserFileName, setTeaserFileName] = useState("");
+
+  const [description, setDescription] = useState("");
+  const [featuredTop, setFeaturedTop] = useState(false);
+
+  const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
+
+  const [newAdTitle, setNewAdTitle] = useState("");
+  const [newAdImageUrl, setNewAdImageUrl] = useState("");
+  const [newAdClickUrl, setNewAdClickUrl] = useState("");
+  const [newAdPlacement, setNewAdPlacement] = useState<
+    "HEADER" | "BELOW_PLAYER" | "FOOTER"
+  >("BELOW_PLAYER");
+
+  useEffect(() => {
+    clearEngagementStorage();
+    const loaded = loadSavedPosts();
+    setPosts(loaded);
+    saveAllPosts(loaded);
+    const loadedSettings = loadSettings();
+    setSettings(loadedSettings);
+    setPageMeta(
+      loadedSettings.siteName,
+      "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
+    );
+  }, []);
+
+  useEffect(() => {
+    setPageMeta(
+      settings.siteName,
+      "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
+    );
+  }, [settings.siteName]);
+
+  const isEn = settings.language === "en";
+
+  const handleToggleLanguage = () => {
+    const nextLang: "sw" | "en" = settings.language === "sw" ? "en" : "sw";
+    const next = { ...settings, language: nextLang };
+    setSettings(next);
+    saveSettings(next);
+    setNotice(
+      nextLang === "en"
+        ? "Language switched to English."
+        : "Lugha imebadilishwa kuwa Kiswahili."
+    );
+  };
+
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setSettings((prev) => ({ ...prev, siteLogo: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAdImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setNewAdImageUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAddCustomAd = () => {
+    if (!newAdTitle.trim()) {
+      setNotice(
+        isEn ? "Please enter ad title." : "Tafadhali weka jina la tangazo."
+      );
+      return;
+    }
+    const item: CustomAdItem = {
+      id: `ad_${Date.now()}`,
+      title: newAdTitle.trim(),
+      imageUrl: newAdImageUrl.trim(),
+      clickUrl: newAdClickUrl.trim(),
+      placement: newAdPlacement,
+      active: true,
+    };
+    const next = {
+      ...settings,
+      customAds: [item, ...settings.customAds],
+    };
+    setSettings(next);
+    saveSettings(next);
+    setNewAdTitle("");
+    setNewAdImageUrl("");
+    setNewAdClickUrl("");
+    setNotice(
+      isEn
+        ? "Custom ad added. Click Save Settings to keep all settings."
+        : "Tangazo binafsi limeongezwa."
+    );
+  };
+
+  const handleToggleAdActive = (id: string) => {
+    const next = {
+      ...settings,
+      customAds: settings.customAds.map((a) =>
+        a.id === id ? { ...a, active: !a.active } : a
+      ),
+    };
+    setSettings(next);
+    saveSettings(next);
+  };
+
+  const handleDeleteCustomAd = (id: string) => {
+    const next = {
+      ...settings,
+      customAds: settings.customAds.filter((a) => a.id !== id),
+    };
+    setSettings(next);
+    saveSettings(next);
+  };
+
+  const handleSaveSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveSettings(settings);
+    setPageMeta(
+      settings.siteName,
+      "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
+    );
+    setNotice(
+      isEn
+        ? "All website, domain, hosting, AdSense, custom ads, and language settings saved!"
+        : "Mipangilio yote ya website, domain, hosting, AdSense, matangazo binafsi na lugha imehifadhiwa!"
+    );
+  };
+
+  const handlePosterFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPosterFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setPoster(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleVideoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setVideoFileName(file.name);
+    setVideoUrl(URL.createObjectURL(file));
+  };
+
+  const handleTeaserFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTeaserFileName(file.name);
+    setTeaserUrl(URL.createObjectURL(file));
+  };
+
+  const handleAddEpisode = () => {
+    setEpisodes((prev) => [
+      ...prev,
+      {
+        id: `ep_${Date.now()}_${prev.length + 1}`,
+        title: `Episode ${prev.length + 1}`,
+        url: "",
+      },
+    ]);
+  };
+
+  const handleEpisodeChange = (
+    id: string,
+    field: "title" | "url",
+    value: string
+  ) => {
+    setEpisodes((prev) =>
+      prev.map((ep) => (ep.id === id ? { ...ep, [field]: value } : ep))
+    );
+  };
+
+  const handleRemoveEpisode = (id: string) => {
+    setEpisodes((prev) => prev.filter((ep) => ep.id !== id));
+  };
+
+  const resetForm = () => {
+    setEditingPostId(null);
+    setTitle("");
+    setSeason("");
+    setYear("2026");
+    setAccess("Free");
+    setStatus("PUBLISHED");
+    setCategory("Single movie");
+    setPaymentLink("");
+    setPrice("TZS 2,000");
+    setPoster("");
+    setPosterFileName("");
+    setVideoUrl("");
+    setVideoFileName("");
+    setTeaserUrl("");
+    setTeaserFileName("");
+    setDescription("");
+    setFeaturedTop(false);
+    setEpisodes([]);
+  };
+
+  const openNewPostModal = () => {
+    resetForm();
+    setIsModalOpen(true);
+  };
+
+  const handleEditPost = (post: AdminPost) => {
+    const cleanCat = normalizeCategoryName(post.category);
+    setEditingPostId(post.id);
+    setTitle(post.title);
+    setSeason(normalizeSeason(cleanCat, post.season));
+    setYear(post.year || "2026");
+    setAccess(post.access === "VIP" ? "VIP" : "Free");
+    setStatus(post.status === "DRAFT" ? "DRAFT" : "PUBLISHED");
+    setCategory(cleanCat);
+    setPaymentLink(post.paymentLink || "");
+    setPrice(post.price || "TZS 2,000");
+    setPoster(post.poster || "");
+    setPosterFileName("");
+    setVideoUrl(post.videoUrl || "");
+    setVideoFileName("");
+    setTeaserUrl(post.teaserUrl || "");
+    setTeaserFileName("");
+    setDescription(post.description || "");
+    setFeaturedTop(Boolean(post.featuredTop));
+    setEpisodes(Array.isArray(post.episodes) ? post.episodes : []);
+    setIsModalOpen(true);
+  };
+
+  const handlePublish = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setNotice(
+        isEn
+          ? "Please enter Title / Kichwa cha Chapisho."
+          : "Tafadhali weka Kichwa cha Filamu / Tamthilia / Chapisho."
+      );
+      return;
+    }
+
+    const cleanCat = normalizeCategoryName(category);
+    const cleanSeason = normalizeSeason(cleanCat, season);
+
+    if (editingPostId) {
+      const updatedList = posts.map((p) => {
+        if (p.id !== editingPostId) return p;
+        return {
+          ...p,
+          title: title.trim(),
+          season: cleanSeason,
+          year: year.trim() || "2026",
+          access,
+          status,
+          category: cleanCat,
+          paymentLink: paymentLink.trim(),
+          price: price.trim() || "TZS 2,000",
+          poster: poster.trim(),
+          videoUrl: videoUrl.trim(),
+          teaserUrl: teaserUrl.trim(),
+          description: description.trim(),
+          featuredTop,
+          episodes: episodes.filter((ep) => ep.title.trim() || ep.url.trim()),
+        };
+      });
+      const ordered = featuredTop
+        ? [
+            ...updatedList.filter((p) => p.id === editingPostId),
+            ...updatedList.filter((p) => p.id !== editingPostId),
+          ]
+        : updatedList;
+      setPosts(ordered);
+      saveAllPosts(ordered);
+      resetForm();
+      setIsModalOpen(false);
+      setNotice(
+        isEn
+          ? "Post updated successfully!"
+          : "Mabadiliko ya chapisho yamehifadhiwa vizuri!"
+      );
+      return;
+    }
+
+    const newPost: AdminPost = {
+      id: `post_${Date.now()}`,
+      title: title.trim(),
+      season: cleanSeason,
+      year: year.trim() || "2026",
+      access,
+      status,
+      category: cleanCat,
+      paymentLink: paymentLink.trim(),
+      price: price.trim() || "TZS 2,000",
+      poster: poster.trim(),
+      videoUrl: videoUrl.trim(),
+      teaserUrl: teaserUrl.trim(),
+      description: description.trim(),
+      featuredTop,
+      episodes: episodes.filter((ep) => ep.title.trim() || ep.url.trim()),
+      createdAt: new Date().toLocaleString(),
+    };
+
+    const updated = [newPost, ...posts];
+    setPosts(updated);
+    saveAllPosts(updated);
+    resetForm();
+    setIsModalOpen(false);
+    setNotice(
+      isEn
+        ? "Post published! Open View Web to see it live."
+        : "Chapisho limehifadhiwa vizuri! Unaweza kuangalia View Web."
+    );
+  };
+
+  const handleDeletePost = (id: string) => {
+    const updated = posts.filter((p) => p.id !== id);
+    setPosts(updated);
+    saveAllPosts(updated);
+    if (editingPostId === id) {
+      resetForm();
+      setIsModalOpen(false);
+    }
+    if (teaserPost?.id === id) {
+      setTeaserPost(null);
+    }
+    setNotice(isEn ? "Post deleted!" : "Chapisho limefutwa!");
+  };
+
+  const totalFree = posts.filter(
+    (p) => p.access === "Free" && p.status !== "DRAFT"
+  ).length;
+  const totalVip = posts.filter(
+    (p) => p.access === "VIP" && p.status !== "DRAFT"
+  ).length;
+  const totalDrafts = posts.filter((p) => p.status === "DRAFT").length;
+
+  const totalStats = posts.reduce(
+    (acc, p) => {
+      const s = getPostEngagement(p.id);
+      return {
+        views: acc.views + s.views,
+        likes: acc.likes + s.likes,
+        comments: acc.comments + s.comments,
+      };
+    },
+    { views: 0, likes: 0, comments: 0 }
+  );
+
+  const filteredPosts = posts.filter((p) => {
+    const matchesSearch =
+      !searchQuery.trim() ||
+      p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (p.description || "").toLowerCase().includes(searchQuery.toLowerCase());
+    if (!matchesSearch) return false;
+    if (filterTab === "Free") return p.access === "Free" && p.status !== "DRAFT";
+    if (filterTab === "VIP") return p.access === "VIP" && p.status !== "DRAFT";
+    if (filterTab === "DRAFT") return p.status === "DRAFT";
+    return true;
+  });
+
+  const activeTeaserSource = teaserPost
+    ? getPlayableTeaserUrl(
+        teaserPost.teaserUrl ||
+          teaserPost.videoUrl ||
+          teaserPost.episodes?.[0]?.url ||
+          ""
+      )
+    : "";
+
+  return (
+    <div
+      className={`min-h-screen overflow-x-hidden ${
+        darkMode ? "bg-zinc-950 text-zinc-100" : "bg-zinc-100 text-zinc-900"
+      }`}
+    >
+      <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur px-3 py-2.5">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {settings.siteLogo ? (
+              <img
+                src={settings.siteLogo}
+                alt={settings.siteName}
+                className="h-8 w-8 shrink-0 rounded-lg object-cover border border-amber-500/40"
+              />
+            ) : (
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 font-black text-black text-sm">
+                {(settings.siteName || "M").charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span className="font-extrabold text-sm text-white truncate">
+              {settings.siteName || "Movie Kitonga"}
+            </span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={
+                isEn
+                  ? "Search posts / episodes / teasers..."
+                  : "Tafuta machapisho / vipindi / vionjo..."
+              }
+              className="hidden sm:block flex-1 min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={handleToggleLanguage}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-bold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+            >
+              🌐 {isEn ? "EN → SW" : "SW → EN"}
+            </button>
+
+            <a
+              href="/"
+              className="rounded-lg bg-amber-500 px-3 py-1.5 font-bold text-black hover:bg-amber-400"
+            >
+              View Web ↗
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+            >
+              {darkMode
+                ? isEn
+                  ? "🌙 Dark"
+                  : "🌙 Usiku"
+                : isEn
+                ? "☀️ Light"
+                : "☀️ Mchana"}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto flex max-w-6xl flex-col md:flex-row gap-4 px-3 py-4">
+        <aside className="w-full md:w-56 shrink-0 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 space-y-2 h-fit">
+          <p className="text-[11px] font-semibold text-zinc-400">
+            {isEn ? "Channel" : "Channeli"}
+          </p>
+          <p className="text-sm font-black text-amber-400 truncate">
+            {settings.siteName || "MOVIE KITONGA"}
+          </p>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection("POSTS");
+              openNewPostModal();
+            }}
+            className="w-full rounded-lg bg-amber-500 px-3 py-2 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
+          >
+            {isEn ? "+ NEW POST" : "+ CHAPISHO JIPYA"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSection("POSTS")}
+            className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
+              activeSection === "POSTS"
+                ? "bg-zinc-800 text-amber-300 border border-amber-500/40"
+                : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-900"
+            }`}
+          >
+            🎬 {isEn ? "Posts & Media" : "Machapisho & Video"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSection("SETTINGS")}
+            className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
+              activeSection === "SETTINGS"
+                ? "bg-amber-500 text-black"
+                : "bg-zinc-950 text-amber-300 border border-amber-500/30 hover:bg-zinc-900"
+            }`}
+          >
+            ⚙️{" "}
+            {isEn
+              ? "Settings (Domain, Ads, Lang)"
+              : "Mipangilio (Domain, Ads, Lugha)"}
+          </button>
+
+          <a
+            href="/"
+            className="block rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-semibold text-amber-400 hover:bg-zinc-900"
+          >
+            View Web ↗
+          </a>
+        </aside>
+
+        <main className="flex-1 min-w-0 space-y-4">
+          {notice && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs font-semibold text-amber-200 flex items-center justify-between gap-2">
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice("")}
+                className="text-amber-300 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {activeSection === "SETTINGS" ? (
+            <form
+              onSubmit={handleSaveSettings}
+              className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                <div>
+                  <h2 className="text-base font-extrabold text-white">
+                    {isEn
+                      ? "Website, Domain, Hosting, Ads & Language Settings"
+                      : "Mipangilio ya Website, Domain, Hosting, Matangazo & Lugha"}
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    {isEn
+                      ? "Customize site name/logo, language, domain/hosting details, AdSense, and custom ads."
+                      : "Hariri jina na picha ya site, lugha (Kiswahili/English), domain & hosting, AdSense, na matangazo binafsi."}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleLanguage}
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  {isEn
+                    ? "Current: English (Switch to SW)"
+                    : "Sasa: Kiswahili (Badili EN)"}
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-3">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                  {isEn
+                    ? "1. Website Name & Logo / Image"
+                    : "1. Jina la Website & Picha / Logo"}
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      {isEn ? "Website Name" : "Jina la Website"}
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.siteName}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          siteName: e.target.value,
+                        }))
+                      }
+                      placeholder="MOVIE KITONGA"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      {isEn ? "Tagline / Subtitle" : "Kauli Mbiu / Maelezo Fupi"}
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.tagline}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          tagline: e.target.value,
+                        }))
+                      }
+                      placeholder="Filamu, Season, Simulizi & Cartoon"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-zinc-300">
+                      {isEn
+                        ? "Website Image / Logo (Pick File or Link)"
+                        : "Picha / Logo ya Website (Chagua Faili au Weka Link)"}
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-black hover:bg-amber-400 cursor-pointer">
+                      <span>📁 {isEn ? "Choose Image" : "Chagua Picha"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleLogoFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={settings.siteLogo}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        siteLogo: e.target.value,
+                      }))
+                    }
+                    placeholder={
+                      isEn
+                        ? "Paste logo/image URL or pick a file"
+                        : "Weka link ya picha/logo au chagua faili kwenye kifaa chako"
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+
+                  {settings.siteLogo && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <img
+                        src={settings.siteLogo}
+                        alt={settings.siteName}
+                        className="h-14 w-14 rounded-xl object-cover border border-zinc-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettings((prev) => ({ ...prev, siteLogo: "" }))
+                        }
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-300 hover:text-red-400 cursor-pointer"
+                      >
+                        {isEn ? "Remove Image" : "Ondoa Picha"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-3">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                  {isEn ? "2. Domain & Hosting" : "2. Domain & Hosting"}
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      {isEn ? "Custom Domain" : "Jina la Domain"}
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.domainName}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          domainName: e.target.value,
+                        }))
+                      }
+                      placeholder="mfano: moviekitonga.co.tz au moviekitonga.com"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      {isEn ? "Hosting Provider" : "Mtoa Huduma wa Hosting"}
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.hostingProvider}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          hostingProvider: e.target.value,
+                        }))
+                      }
+                      placeholder="mfano: Vercel, VPS, Namecheap, Truehost..."
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                    {isEn
+                      ? "DNS / SSL / Hosting Notes"
+                      : "Maelezo ya DNS / SSL / Hosting"}
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.hostingNotes}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        hostingNotes: e.target.value,
+                      }))
+                    }
+                    placeholder={
+                      isEn
+                        ? "A record / CNAME / SSL notes..."
+                        : "Kumbukumbu za A record, CNAME, SSL au server..."
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-4">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                  {isEn
+                    ? "3. Google AdSense & Custom Ads"
+                    : "3. Matangazo ya Google AdSense & Matangazo Binafsi"}
+                </h3>
+
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.adsenseEnabled}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        adsenseEnabled: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-zinc-600"
+                  />
+                  <span>
+                    {isEn
+                      ? "Enable Google AdSense"
+                      : "Washa Matangazo ya Google AdSense"}
+                  </span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      AdSense Publisher ID
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.adsensePublisherId}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          adsensePublisherId: e.target.value,
+                        }))
+                      }
+                      placeholder="ca-pub-xxxxxxxxxxxxxxxx"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                      AdSense Slot ID
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.adsenseSlotId}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          adsenseSlotId: e.target.value,
+                        }))
+                      }
+                      placeholder="1234567890"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="border-t border-zinc-800 pt-3 space-y-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.customAdsEnabled}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          customAdsEnabled: e.target.checked,
+                        }))
+                      }
+                      className="rounded border-zinc-600"
+                    />
+                    <span>
+                      {isEn
+                        ? "Enable Custom / Direct Sponsor Ads"
+                        : "Washa Matangazo Binafsi (Wadhamini / Wateja wa Moja kwa Moja)"}
+                    </span>
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
+                    <input
+                      type="text"
+                      value={newAdTitle}
+                      onChange={(e) => setNewAdTitle(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Sponsor / Ad Title"
+                          : "Jina la Tangazo / Mdhamini"
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+
+                    <select
+                      value={newAdPlacement}
+                      onChange={(e) =>
+                        setNewAdPlacement(
+                          e.target.value as
+                            | "HEADER"
+                            | "BELOW_PLAYER"
+                            | "FOOTER"
+                        )
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="HEADER">
+                        {isEn ? "Top / Header" : "Juu (Header)"}
+                      </option>
+                      <option value="BELOW_PLAYER">
+                        {isEn ? "Below Player" : "Chini ya Player"}
+                      </option>
+                      <option value="FOOTER">
+                        {isEn ? "Footer" : "Chini kabisa (Footer)"}
+                      </option>
+                    </select>
+
+                    <input
+                      type="text"
+                      value={newAdImageUrl}
+                      onChange={(e) => setNewAdImageUrl(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Banner image URL or choose file"
+                          : "Link ya picha ya tangazo au chagua faili"
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newAdClickUrl}
+                        onChange={(e) => setNewAdClickUrl(e.target.value)}
+                        placeholder={
+                          isEn
+                            ? "Target link (https://...)"
+                            : "Link ya tangazo (https://...)"
+                        }
+                        className="flex-1 min-w-0 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                      />
+                      <label className="inline-flex items-center rounded-lg border border-zinc-600 bg-zinc-800 px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-zinc-700 cursor-pointer shrink-0">
+                        <span>📁</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleAdImageFileChange}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="sm:col-span-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleAddCustomAd}
+                        className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 cursor-pointer"
+                      >
+                        + {isEn ? "Add Custom Ad" : "Ongeza Tangazo Binafsi"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {settings.customAds.length > 0 && (
+                    <div className="space-y-2">
+                      {settings.customAds.map((ad) => (
+                        <div
+                          key={ad.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900 p-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {ad.imageUrl && (
+                              <img
+                                src={ad.imageUrl}
+                                alt={ad.title}
+                                className="h-10 w-16 shrink-0 rounded object-cover border border-zinc-700"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">
+                                {ad.title}
+                              </p>
+                              <p className="text-[10px] text-zinc-400">
+                                {ad.placement} •{" "}
+                                <span
+                                  className={
+                                    ad.active
+                                      ? "text-emerald-400"
+                                      : "text-zinc-500"
+                                  }
+                                >
+                                  {ad.active
+                                    ? isEn
+                                      ? "Active"
+                                      : "Linafanya kazi"
+                                    : isEn
+                                    ? "Paused"
+                                    : "Limezimwa"}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAdActive(ad.id)}
+                              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-zinc-800 cursor-pointer"
+                            >
+                              {ad.active
+                                ? isEn
+                                  ? "Pause"
+                                  : "Zima"
+                                : isEn
+                                ? "Enable"
+                                : "Washa"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomAd(ad.id)}
+                              className="rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20 cursor-pointer"
+                            >
+                              {isEn ? "Delete" : "Futa"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
+                >
+                  {isEn ? "SAVE ALL SETTINGS" : "HIFADHI MIPANGILIO YOTE"}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                  <p className="text-[11px] text-zinc-400">
+                    {isEn ? "Total Posts" : "Machapisho Yote"}
+                  </p>
+                  <p className="mt-1 text-lg font-black text-white">
+                    {posts.length}
+                  </p>
+                  <p className="text-[10px] text-zinc-400">
+                    {isEn ? "Free" : "Bure"}: {totalFree} • VIP: {totalVip} •{" "}
+                    {isEn ? "Draft" : "Rasimu"}: {totalDrafts}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                  <p className="text-[11px] text-zinc-400">
+                    {isEn ? "Total Views" : "Jumla ya Views"}
+                  </p>
+                  <p className="mt-1 text-lg font-black text-amber-400">
+                    {formatCompactCount(totalStats.views)}
+                  </p>
+                  <p className="text-[10px] text-zinc-400">
+                    {isEn ? "Per video" : "Kila video kivyake"}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                  <p className="text-[11px] text-zinc-400">
+                    {isEn ? "Total Likes" : "Jumla ya Likes"}
+                  </p>
+                  <p className="mt-1 text-lg font-black text-rose-400">
+                    {formatCompactCount(totalStats.likes)}
+                  </p>
+                  <p className="text-[10px] text-zinc-400">
+                    {isEn ? "Comments" : "Maoni"}: {totalStats.comments}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
+                  <p className="text-[11px] text-zinc-400">
+                    {isEn ? "VIP Content" : "Maudhui ya VIP"}
+                  </p>
+                  <p className="mt-1 text-lg font-black text-sky-400">
+                    {totalVip}
+                  </p>
+                  <p className="text-[10px] text-zinc-400">
+                    {isEn ? "Free" : "Bure"}: {totalFree}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {[
+                    {
+                      key: "ALL",
+                      label: `${isEn ? "All" : "Yote"} (${posts.length})`,
+                    },
+                    {
+                      key: "Free",
+                      label: `${isEn ? "Free" : "Bure"} (${totalFree})`,
+                    },
+                    { key: "VIP", label: `VIP (${totalVip})` },
+                    {
+                      key: "DRAFT",
+                      label: `${isEn ? "Drafts" : "Rasimu"} (${totalDrafts})`,
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() =>
+                        setFilterTab(
+                          tab.key as "ALL" | "Free" | "VIP" | "DRAFT"
+                        )
+                      }
+                      className={`rounded-lg px-3 py-1.5 font-semibold cursor-pointer ${
+                        filterTab === tab.key
+                          ? "bg-amber-500 text-black"
+                          : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-800"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={openNewPostModal}
+                  className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
+                >
+                  {isEn ? "+ NEW POST" : "+ CHAPISHO JIPYA"}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {filteredPosts.length === 0 ? (
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6 text-center text-xs text-zinc-400">
+                    {isEn
+                      ? "No posts in this filter yet. Click "
+                      : "Hakuna chapisho katika kundi hili. Bonyeza "}
+                    <button
+                      type="button"
+                      onClick={openNewPostModal}
+                      className="text-amber-400 underline font-semibold cursor-pointer"
+                    >
+                      {isEn ? "+ NEW POST" : "+ CHAPISHO JIPYA"}
+                    </button>
+                    {isEn ? " to add one." : " kuongeza."}
+                  </div>
+                ) : (
+                  filteredPosts.map((post) => {
+                    const stats = getPostEngagement(post.id);
+                    const hasPlayableVideo = Boolean(
+                      post.teaserUrl ||
+                        post.videoUrl ||
+                        post.episodes?.[0]?.url
+                    );
+                    const cleanCategory = normalizeCategoryName(post.category);
+                    const cleanSeasonText = normalizeSeason(
+                      cleanCategory,
+                      post.season
+                    );
+                    const metaLine = [
+                      cleanCategory,
+                      cleanSeasonText,
+                      post.year,
+                    ]
+                      .filter(Boolean)
+                      .join(" • ");
+
+                    return (
+                      <div
+                        key={post.id}
+                        className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            {post.poster ? (
+                              <img
+                                src={post.poster}
+                                alt={post.title}
+                                className="h-16 w-24 shrink-0 rounded-lg object-cover border border-zinc-700"
+                              />
+                            ) : (
+                              <div className="flex h-16 w-24 shrink-0 items-center justify-center rounded-lg bg-zinc-950 border border-zinc-800 text-[10px] font-bold text-amber-400">
+                                NO POSTER
+                              </div>
+                            )}
+
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-sm font-bold text-white break-words">
+                                  {post.title}
+                                </p>
+                                {post.featuredTop && (
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                                    Featured
+                                  </span>
+                                )}
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                    post.status === "DRAFT"
+                                      ? "bg-zinc-800 text-zinc-300"
+                                      : "bg-emerald-500/20 text-emerald-300"
+                                  }`}
+                                >
+                                  {post.status === "DRAFT"
+                                    ? isEn
+                                      ? "Draft"
+                                      : "Rasimu"
+                                    : isEn
+                                    ? "Published"
+                                    : "Imechapishwa"}
+                                </span>
+                              </div>
+
+                              <p className="text-[11px] text-zinc-400">
+                                {metaLine} •{" "}
+                                <span className="text-amber-400 font-semibold">
+                                  {post.access}
+                                </span>
+                                {post.access === "VIP" && post.price
+                                  ? ` (${post.price})`
+                                  : ""}
+                                {post.episodes?.length > 0
+                                  ? ` • ${
+                                      isEn ? "Episodes" : "Vipande"
+                                    }: ${post.episodes.length}`
+                                  : ""}
+                              </p>
+
+                              {post.description && (
+                                <p className="text-xs text-zinc-300 line-clamp-2">
+                                  {post.description}
+                                </p>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-400">
+                                <span>
+                                  👀 {formatCompactCount(stats.views)} views
+                                </span>
+                                <span>
+                                  ❤️ {formatCompactCount(stats.likes)} likes
+                                </span>
+                                <span>
+                                  💬 {formatCompactCount(stats.comments)}{" "}
+                                  {isEn ? "comments" : "comments"}
+                                </span>
+                                <span>🕒 {post.createdAt}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap sm:flex-col items-end gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleEditPost(post)}
+                              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                            >
+                              ✏️ {isEn ? "Edit" : "Hariri"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setTeaserPost(post)}
+                              disabled={!hasPlayableVideo}
+                              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                                hasPlayableVideo
+                                  ? "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+                                  : "border-zinc-800 bg-zinc-950 text-zinc-600 cursor-not-allowed"
+                              }`}
+                            >
+                              ▶️ {isEn ? "Play Teaser" : "Cheza Kionjo"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePost(post.id)}
+                              className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 cursor-pointer"
+                            >
+                              🗑️ {isEn ? "Delete" : "Futa"}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+
+      {teaserPost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3">
+          <div className="w-full max-w-2xl rounded-2xl border border-zinc-700 bg-zinc-950 p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-amber-400">
+                  {isEn ? "Teaser / Video Preview" : "Kionjo / Video Preview"}
+                </p>
+                <h3 className="text-sm font-bold text-white">
+                  {teaserPost.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTeaserPost(null)}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕ {isEn ? "Close" : "Funga"}
+              </button>
+            </div>
+
+            <div className="aspect-video w-full overflow-hidden rounded-xl bg-black border border-zinc-800">
+              {activeTeaserSource ? (
+                activeTeaserSource.includes("drive.google.com") ||
+                activeTeaserSource.includes("youtube.com") ||
+                activeTeaserSource.includes("youtu.be") ? (
+                  <iframe
+                    src={activeTeaserSource}
+                    title={teaserPost.title}
+                    allow="autoplay; encrypted-media; fullscreen"
+                    allowFullScreen
+                    className="h-full w-full border-0"
+                  />
+                ) : (
+                  <video
+                    src={activeTeaserSource}
+                    controls
+                    autoPlay
+                    className="h-full w-full"
+                  />
+                )
+              ) : (
+                <div className="flex h-full items-center justify-center text-xs text-zinc-400">
+                  {isEn
+                    ? "No teaser or video link for this post."
+                    : "Hakuna link au faili la kionjo kwa chapisho hili."}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 overflow-y-auto">
+          <form
+            onSubmit={handlePublish}
+            className="my-auto w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-950 p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+              <h2 className="text-base sm:text-lg font-extrabold text-white">
+                {editingPostId
+                  ? isEn
+                    ? "Edit Post"
+                    : "Hariri Chapisho"
+                  : isEn
+                  ? "New Post"
+                  : "Chapisho Jipya"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  resetForm();
+                  setIsModalOpen(false);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn
+                    ? "Movie / Series / Post Title"
+                    : "Kichwa cha Filamu / Tamthilia / Chapisho"}
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Mfano: AJIN _C _ Imetafsliwa Kiswahili"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              {category.toLowerCase() === "season" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                    {isEn ? "Season / Part" : "Sehemu / Season"}
+                  </label>
+                  <input
+                    type="text"
+                    value={season}
+                    onChange={(e) => setSeason(e.target.value)}
+                    placeholder="Season 1"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Year" : "Mwaka (Year)"}
+                </label>
+                <input
+                  type="text"
+                  value={year}
+                  onChange={(e) => setYear(e.target.value)}
+                  placeholder="2026"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Access Type" : "Aina ya Ufikiaji"}
+                </label>
+                <select
+                  value={access}
+                  onChange={(e) =>
+                    setAccess(e.target.value === "VIP" ? "VIP" : "Free")
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="Free">{isEn ? "Free" : "Bure (Free)"}</option>
+                  <option value="VIP">VIP</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Publish Status" : "Hali ya Kuchapisha"}
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) =>
+                    setStatus(
+                      e.target.value === "DRAFT" ? "DRAFT" : "PUBLISHED"
+                    )
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="PUBLISHED">
+                    {isEn
+                      ? "Publish Now (Public)"
+                      : "Chapisha Moja kwa Moja (Public)"}
+                  </option>
+                  <option value="DRAFT">
+                    {isEn ? "Draft" : "Rasimu (Draft)"}
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Category" : "Kategoria"}
+                </label>
+                <select
+                  value={category}
+                  onChange={(e) => {
+                    const nextCat = normalizeCategoryName(e.target.value);
+                    setCategory(nextCat);
+                    if (nextCat.toLowerCase() !== "season") {
+                      setSeason("");
+                    }
+                  }}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="Single movie">Single movie</option>
+                  <option value="Season">Season</option>
+                  <option value="Bongo Movie">Bongo Movie</option>
+                  <option value="Simulizi">Simulizi</option>
+                  <option value="Cartoon">Cartoon</option>
+                  <option value="Wakubwa 18+">Wakubwa 18+</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Payment Link" : "Link ya Kulipia (Payment Link)"}
+                </label>
+                <input
+                  type="text"
+                  value={paymentLink}
+                  onChange={(e) => setPaymentLink(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  {isEn ? "Price (e.g. 2,000 TZS)" : "Bei (mfano: 2,000 TZS)"}
+                </label>
+                <input
+                  type="text"
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                  placeholder="TZS 2,000"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-amber-300">
+                  {isEn
+                    ? "Poster / Thumbnail (Choose File or Link)"
+                    : "Picha / Thumbnail (Chagua Faili au Weka Link)"}
+                </label>
+                <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-black hover:bg-amber-400 cursor-pointer">
+                  <span>📁 {isEn ? "Choose Image" : "Chagua Picha"}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePosterFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <input
+                type="text"
+                value={poster}
+                onChange={(e) => setPoster(e.target.value)}
+                placeholder={
+                  isEn
+                    ? "Paste image URL or choose a file from device"
+                    : "Weka link ya picha au bonyeza Chagua Picha kwenye kifaa chako"
+                }
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+              />
+
+              {posterFileName && (
+                <p className="text-[11px] text-emerald-400">
+                  {isEn
+                    ? "Selected image"
+                    : "Faili la picha lililochaguliwa"}
+                  : {posterFileName}
+                </p>
+              )}
+
+              {poster && (
+                <img
+                  src={poster}
+                  alt="Poster preview"
+                  className="h-28 w-44 rounded-lg object-cover border border-zinc-700"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-zinc-200">
+                    {isEn
+                      ? "Full Video (File or Link)"
+                      : "Video Kamili (Faili au Link)"}
+                  </label>
+                  <label className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 border border-zinc-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-zinc-700 cursor-pointer">
+                    <span>🎬 {isEn ? "Choose Video" : "Chagua Video"}</span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={handleVideoFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <input
+                  type="text"
+                  value={videoUrl}
+                  onChange={(e) => setVideoUrl(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? "Video URL or choose video file"
+                      : "Link ya video au chagua faili la video"
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+
+                {videoFileName && (
+                  <p className="text-[11px] text-emerald-400 truncate">
+                    Video: {videoFileName}
+                  </p>
+                )}
+
+                {videoUrl && !videoUrl.includes("drive.google.com") && (
+                  <video
+                    src={videoUrl}
+                    controls
+                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                  />
+                )}
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-amber-300">
+                    {isEn
+                      ? "Video Clip / Teaser"
+                      : "Kipande cha Video / Kionjo (Teaser)"}
+                  </label>
+                  <label className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-black hover:bg-amber-400 cursor-pointer">
+                    <span>🎞️ {isEn ? "Choose Teaser" : "Chagua Kionjo"}</span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      onChange={handleTeaserFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <input
+                  type="text"
+                  value={teaserUrl}
+                  onChange={(e) => setTeaserUrl(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? "Teaser URL or choose file"
+                      : "Link ya kionjo au chagua faili la kionjo"
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+
+                {teaserFileName && (
+                  <p className="text-[11px] text-emerald-400 truncate">
+                    {isEn ? "Teaser" : "Kionjo"}: {teaserFileName}
+                  </p>
+                )}
+
+                {teaserUrl && !teaserUrl.includes("drive.google.com") && (
+                  <video
+                    src={teaserUrl}
+                    controls
+                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                  />
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                {isEn ? "Content Description" : "Maelezo ya Maudhui"}
+              </label>
+              <textarea
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={
+                  isEn
+                    ? "Write movie or episode details..."
+                    : "Andika maelezo mafupi ya filamu au kipindi..."
+                }
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={featuredTop}
+                onChange={(e) => setFeaturedTop(e.target.checked)}
+                className="rounded border-zinc-600"
+              />
+              <span>
+                {isEn ? "Pin to Top (Featured)" : "Weka Juu (Featured Top)"}
+              </span>
+            </label>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-zinc-200">
+                  {isEn
+                    ? "PARTS / EPISODES (Optional - for Season or multiple parts)"
+                    : "VIPANDE / EPISODES (Hiari - kwa Season au vipande vingi)"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddEpisode}
+                  className="rounded-lg bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-zinc-700 cursor-pointer"
+                >
+                  + {isEn ? "Add Episode" : "Ongeza Episode"}
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {episodes.map((ep) => (
+                  <div
+                    key={ep.id}
+                    className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={ep.title}
+                      onChange={(e) =>
+                        handleEpisodeChange(ep.id, "title", e.target.value)
+                      }
+                      placeholder={isEn ? "Part title" : "Jina la kipande"}
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={ep.url}
+                      onChange={(e) =>
+                        handleEpisodeChange(ep.id, "url", e.target.value)
+                      }
+                      placeholder="https://..."
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveEpisode(ep.id)}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-400 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  resetForm();
+                  setIsModalOpen(false);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+              >
+                {isEn ? "Cancel" : "Ghairi"}
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
+              >
+                {editingPostId
+                  ? isEn
+                    ? "SAVE CHANGES"
+                    : "HIFADHI MABADILIKO"
+                  : isEn
+                  ? "PUBLISH NOW"
+                  : "CHAPISHA SASA"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

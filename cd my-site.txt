@@ -1,0 +1,1637 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import MovieEngagementBox from "./components/MovieEngagementBox";
+import { incrementVideoView } from "@/lib/engagement";
+
+type Language = "sw" | "en";
+type ThemeMode = "dark" | "light";
+type ActiveView = "HOME" | "PURCHASED";
+type ContentCategory =
+  | "ALL"
+  | "SEASON"
+  | "SINGLE_MOVIE"
+  | "BONGO_MOVIE"
+  | "SIMULIZI"
+  | "CARTOON"
+  | "ADULT_18";
+
+type EpisodeItem = {
+  id?: string;
+  title?: string;
+  videoUrl?: string;
+  duration?: string;
+};
+
+type Movie = {
+  id: number;
+  title: string;
+  category: Exclude<ContentCategory, "ALL">;
+  categorySw: string;
+  categoryEn: string;
+  year: string;
+  quality: "4K";
+  access: "FREE" | "VIP";
+  price?: string;
+  poster: string;
+  backdrop: string;
+  summarySw: string;
+  summaryEn: string;
+  trailerDriveFileId: string;
+  fullDriveFileId: string;
+  episodes?: EpisodeItem[];
+  isNewPost?: boolean;
+  isFeaturedTop?: boolean;
+};
+
+type UserAccount = {
+  name: string;
+  contact: string;
+  unlockedIds: number[];
+};
+
+const CATEGORIES: { key: ContentCategory; sw: string; en: string }[] = [
+  { key: "ALL", sw: "Zote", en: "All" },
+  { key: "SEASON", sw: "Season", en: "Season" },
+  { key: "SINGLE_MOVIE", sw: "Single Movie", en: "Single Movie" },
+  { key: "BONGO_MOVIE", sw: "Bongo Movie", en: "Bongo Movie" },
+  { key: "SIMULIZI", sw: "Simulizi", en: "Simulizi" },
+  { key: "CARTOON", sw: "Cartoon", en: "Cartoon" },
+  { key: "ADULT_18", sw: "18+ / XXX", en: "18+ / XXX" },
+];
+
+const UI_TEXT = {
+  sw: {
+    tagline: "Filamu, Season, Simulizi & Cartoon",
+    allAccess: "Zote (Bure & VIP)",
+    free: "Bure",
+    vip: "VIP",
+    topRowTitle: "Ulizochagua Kukaa Juu",
+    topRowSubtitle: "Safu ya mlalo ya machapisho uliyochagua",
+    purchasedTab: "Nilizolipia",
+    searchPlaceholder: "Tafuta filamu, season, simulizi...",
+    featuredBadge: "FOR YOU",
+    playBannerBtn: "▶ Play",
+    moreInfo: "Maelezo Zaidi",
+    sectionAll: "Maudhui Yote Kwenye Movie Kitonga",
+    sectionPurchased: "Video Zako Ulizolipia (Zimehifadhiwa Kwenye Akaunti)",
+    emptyPurchased:
+      "Bado hujalipia maudhui yoyote. Ukishalipia, yatakaa hapa kwenye akaunti yako.",
+    itemSingular: "chapisho",
+    itemPlural: "machapisho",
+    emptySearch: "Hakuna chapisho la PUBLISHED linaloonekana bado.",
+    openFullVip: "Fungua Full Video",
+    teaserOrPay: "Kionjo / VIP",
+    watchOrDownloadFree: "Tazama / Pakua",
+    vipUnlockedBadge: "VIP IMEFUNGULIWA",
+    vipTeaserBadge: "KIONJO CHA VIP",
+    close: "Funga",
+    downloadBtn: "⬇ Download",
+    downloadingBtn: "⏳ Inapakua...",
+    insideNote: "Unatazama na kupakua ndani ya Movie Kitonga",
+    driveLargeNote:
+      "Kwa video kubwa za Google Drive, ukibonyeza Download na Drive ikaomba uthibitisho, bonyeza 'Download anyway'.",
+    teaserHeading: "Hiki ni Kionjo (Preview)",
+    teaserPrompt: "Unataka video kamili na kitufe cha kupakua? Lipia",
+    unlockFullBtn: "Lipia & Fungua Full Video",
+    payAmountLabel: "Kiasi cha VIP:",
+    payInstruction: "Thibitisha malipo ili video ihifadhiwe kwenye akaunti yako.",
+    phonePlaceholder: "Weka namba ya simu (mf. 0712345678)",
+    confirmUnlock: "Thibitisha na Hifadhi Kwenye Akaunti",
+    backToTeaser: "Rudi Kwenye Kionjo",
+    missingPhoneAlert: "Weka namba ya simu kwanza.",
+    darkMode: "🌙 Usiku",
+    lightMode: "☀️ Mchana",
+    signInBtn: "Jisajili / Ingia",
+    loggedInAs: "Akaunti:",
+    logoutBtn: "Toka",
+    authTitle: "Jisajili au Ingia Kwenye Akaunti Yako",
+    authDesc:
+      "Ukijisajili na kuingia, video zote ulizolipia zitahifadhiwa kwenye akaunti yako hata ukirudi mwaka ujao.",
+    namePlaceholder: "Jina lako kamili",
+    contactPlaceholder: "Email au Namba ya Simu",
+    saveAccountBtn: "Hifadhi na Ingia",
+    missingAuthAlert: "Tafadhali weka jina na email au namba ya simu.",
+    freeAdBanner:
+      "TANGAZO (SEHEMU YA BURE): Maudhui ya bure yana matangazo. Maudhui ya VIP hayana matangazo wala AdSense.",
+    adultWarningTitle: "Tahadhari ya Umri (18+ / XXX)",
+    adultWarningDesc:
+      "Sehemu hii ina maudhui ya watu wazima pekee (18+). Thibitisha kuwa una umri wa miaka 18 au zaidi ili kuendelea.",
+    confirmAdultBtn: "Ninathibitisha Nina Miaka 18+ (Endelea)",
+    notifTitle: "Taarifa za Machapisho Mapya",
+    notifEmpty: "Hakuna taarifa mpya kwa sasa.",
+    clearNotif: "Futa Alama Mpya",
+    supportEmailLabel: "Msaada Zaidi / Biashara:",
+  },
+  en: {
+    tagline: "Movies, Seasons, Simulizi & Cartoon",
+    allAccess: "All (Free & VIP)",
+    free: "Free",
+    vip: "VIP",
+    topRowTitle: "Pinned Top Picks",
+    topRowSubtitle: "Horizontal row of posts you selected",
+    purchasedTab: "My Purchases",
+    searchPlaceholder: "Search movie, season, simulizi...",
+    featuredBadge: "FOR YOU",
+    playBannerBtn: "▶ Play",
+    moreInfo: "More Info",
+    sectionAll: "All Titles on Movie Kitonga",
+    sectionPurchased: "Your Purchased Videos (Saved to Your Account)",
+    emptyPurchased:
+      "You have not unlocked any VIP titles yet. Once paid, they stay saved in your account.",
+    itemSingular: "title",
+    itemPlural: "titles",
+    emptySearch: "No PUBLISHED title available yet.",
+    openFullVip: "Open Full Video",
+    teaserOrPay: "Teaser / VIP",
+    watchOrDownloadFree: "Watch / Download",
+    vipUnlockedBadge: "VIP UNLOCKED",
+    vipTeaserBadge: "VIP TEASER",
+    close: "Close",
+    downloadBtn: "⬇ Download",
+    downloadingBtn: "⏳ Downloading...",
+    insideNote: "Streaming and downloading inside Movie Kitonga",
+    driveLargeNote:
+      "For large Google Drive videos, if Drive shows a confirmation prompt, click 'Download anyway'.",
+    teaserHeading: "This is a Teaser (Preview)",
+    teaserPrompt: "Want the full video and download button? Pay",
+    unlockFullBtn: "Pay & Unlock Full Video",
+    payAmountLabel: "VIP Price:",
+    payInstruction: "Confirm payment so the title is saved to your account.",
+    phonePlaceholder: "Enter phone number (e.g. 0712345678)",
+    confirmUnlock: "Confirm & Save to Account",
+    backToTeaser: "Back to Teaser",
+    missingPhoneAlert: "Please enter a phone number first.",
+    darkMode: "🌙 Dark",
+    lightMode: "☀️ Light",
+    signInBtn: "Sign Up / Sign In",
+    loggedInAs: "Account:",
+    logoutBtn: "Sign Out",
+    authTitle: "Create or Sign In to Your Account",
+    authDesc:
+      "When you sign up and log in, all titles you unlock remain saved in your account even if you return next year.",
+    namePlaceholder: "Your full name",
+    contactPlaceholder: "Email or Phone Number",
+    saveAccountBtn: "Save & Continue",
+    missingAuthAlert: "Please enter your name and email or phone number.",
+    freeAdBanner:
+      "AD SLOT (FREE SECTION): Free titles include ads. VIP titles are ad-free with no AdSense.",
+    adultWarningTitle: "Age Notice (18+ / XXX)",
+    adultWarningDesc:
+      "This section contains mature adult content (18+). Confirm you are 18 years or older to continue.",
+    confirmAdultBtn: "I Confirm I Am 18+ (Continue)",
+    notifTitle: "New Release Notifications",
+    notifEmpty: "No new notifications right now.",
+    clearNotif: "Mark as Read",
+    supportEmailLabel: "Support & Business Inquiries:",
+  },
+};
+
+const STORAGE_USER_KEY = "movie_kitonga_user_account_v1";
+const STORAGE_UNLOCKED_KEY = "movie_kitonga_unlocked_ids_v1";
+const STORAGE_ADMIN_CONTENTS_KEY = "movie_kitonga_contents_v1";
+const MBOTTON_SUPPORT_EMAIL = "mbottonstudio@gmail.com";
+const USE_CUSTOM_PNG = false;
+const PNG_LOGO_SRC = "/logo.png";
+
+function BrandLogo({ size = "lg" }: { size?: "lg" | "xl" }) {
+  const dims = size === "xl" ? "h-20 sm:h-24 w-auto" : "h-14 sm:h-16 w-auto";
+
+  if (USE_CUSTOM_PNG) {
+    return (
+      <img
+        src={PNG_LOGO_SRC}
+        alt="Movie Kitonga Logo"
+        className={`${dims} max-w-[260px] object-contain bg-transparent select-none shrink-0`}
+      />
+    );
+  }
+
+  return (
+    <span
+      className={`${dims} inline-flex items-center gap-3 bg-transparent select-none shrink-0`}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 84 64" className="h-full w-auto shrink-0">
+        <defs>
+          <linearGradient id="mkReelGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#ef4444" />
+            <stop offset="55%" stopColor="#f59e0b" />
+            <stop offset="100%" stopColor="#facc15" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M46 8 C22 10, 8 28, 10 48 L22 45 C21 30, 31 18, 46 8 Z"
+          fill="#f59e0b"
+        />
+        <path
+          d="M44 12 C25 17, 15 32, 19 52 L30 48 C27 34, 34 22, 44 12 Z"
+          fill="#ef4444"
+        />
+        <path
+          d="M41 16 C28 25, 22 39, 29 56 L38 50 C34 38, 37 26, 41 16 Z"
+          fill="#64748b"
+        />
+        <path
+          d="M38 20 C31 31, 31 44, 40 58 L48 51 C42 41, 41 30, 38 20 Z"
+          fill="#334155"
+        />
+        <path
+          d="M35 25 C34 36, 40 47, 52 54 L57 44 C47 40, 41 33, 35 25 Z"
+          fill="#22c55e"
+        />
+        <path
+          d="M33 29 C38 39, 48 44, 62 44 L62 34 C50 34, 41 32, 33 29 Z"
+          fill="#cbd5e1"
+        />
+        <polygon points="48,22 68,33 48,44" fill="url(#mkReelGrad)" />
+      </svg>
+    </span>
+  );
+}
+
+function extractDriveId(input: string): string {
+  const clean = input.trim();
+  const match = clean.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (match) return match[1];
+  const idParam = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParam) return idParam[1];
+  return clean;
+}
+
+function isGoogleDriveLinkOrId(input: string): boolean {
+  const clean = input.trim();
+  return (
+    clean.includes("drive.google.com") ||
+    clean.includes("drive.usercontent.google.com") ||
+    clean.includes("docs.google.com") ||
+    (!clean.startsWith("http://") &&
+      !clean.startsWith("https://") &&
+      !clean.startsWith("/") &&
+      !clean.startsWith("blob:") &&
+      clean.length > 0)
+  );
+}
+
+function getEmbedPreviewUrl(sourceOrId: string): string {
+  const clean = sourceOrId.trim();
+  if (!clean) return "";
+  if (isGoogleDriveLinkOrId(clean)) {
+    const id = extractDriveId(clean);
+    return `https://drive.google.com/file/d/${id}/preview`;
+  }
+  return clean;
+}
+
+function getDirectDownloadHref(sourceOrId: string): string {
+  const clean = sourceOrId.trim();
+  if (!clean) return "#";
+  if (isGoogleDriveLinkOrId(clean)) {
+    const id = extractDriveId(clean);
+    return `https://drive.google.com/uc?export=download&id=${id}&confirm=t`;
+  }
+  return clean;
+}
+
+function MediaPlayerBox({
+  source,
+  title,
+  onAutoPlay,
+}: {
+  source: string;
+  title: string;
+  onAutoPlay?: () => void;
+}) {
+  const clean = source.trim();
+
+  useEffect(() => {
+    if (!clean || !onAutoPlay) return;
+    if (isGoogleDriveLinkOrId(clean)) {
+      onAutoPlay();
+    }
+  }, [clean, onAutoPlay]);
+
+  if (!clean) {
+    return (
+      <div className="w-full h-full flex items-center justify-center text-xs text-zinc-400 p-4 text-center">
+        Hakuna kiungo cha video kilichowekwa kwenye chapisho hili.
+      </div>
+    );
+  }
+
+  if (isGoogleDriveLinkOrId(clean)) {
+    return (
+      <iframe
+        src={getEmbedPreviewUrl(clean)}
+        title={title}
+        className="w-full h-full"
+        allow="autoplay; encrypted-media"
+        allowFullScreen
+      />
+    );
+  }
+
+  return (
+    <video
+      key={clean}
+      src={clean}
+      controls
+      autoPlay
+      playsInline
+      onPlay={() => onAutoPlay?.()}
+      className="w-full h-full object-contain bg-black"
+    />
+  );
+}
+
+export default function HomePage() {
+  const [lang, setLang] = useState<Language>("sw");
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [view, setView] = useState<ActiveView>("HOME");
+  const [category, setCategory] = useState<ContentCategory>("ALL");
+  const [accessFilter, setAccessFilter] = useState<"ALL" | "FREE" | "VIP">("ALL");
+  const [search, setSearch] = useState("");
+  const [movies, setMovies] = useState<Movie[]>([]);
+  const [bannerIndex, setBannerIndex] = useState(0);
+  const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
+  const [selectedEpisodeIndex, setSelectedEpisodeIndex] = useState<number>(0);
+  const [adultConfirmed, setAdultConfirmed] = useState(false);
+  const [unlockedIds, setUnlockedIds] = useState<number[]>([]);
+  const [phone, setPhone] = useState("");
+  const [showPaymentBox, setShowPaymentBox] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [playTick, setPlayTick] = useState<number>(0);
+
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authName, setAuthName] = useState("");
+  const [authContact, setAuthContact] = useState("");
+
+  const [showNotifBox, setShowNotifBox] = useState(false);
+
+  useEffect(() => {
+    try {
+      const savedUser = localStorage.getItem(STORAGE_USER_KEY);
+      if (savedUser) {
+        const parsedUser: UserAccount = JSON.parse(savedUser);
+        setUser(parsedUser);
+        if (Array.isArray(parsedUser.unlockedIds)) {
+          setUnlockedIds(parsedUser.unlockedIds);
+        }
+      }
+
+      const savedUnlocked = localStorage.getItem(STORAGE_UNLOCKED_KEY);
+      if (savedUnlocked) {
+        const parsedIds = JSON.parse(savedUnlocked);
+        if (Array.isArray(parsedIds)) {
+          setUnlockedIds((prev) => Array.from(new Set([...prev, ...parsedIds])));
+        }
+      }
+    } catch {
+      // puuza kosa la localStorage
+    }
+  }, []);
+
+  useEffect(() => {
+    const mapAdminToMovie = (item: any, index: number): Movie | null => {
+      if (!item || !item.title) return null;
+
+      const status = String(item.publishStatus || "PUBLISHED").toUpperCase();
+      if (status !== "PUBLISHED") return null;
+
+      const rawCat = String(item.category || "").toUpperCase();
+      let mappedCategory: Exclude<ContentCategory, "ALL"> = "SINGLE_MOVIE";
+      let categorySw = "Single Movie";
+      let categoryEn = "Single Movie";
+
+      if (
+        rawCat.includes("SEASON") ||
+        (Array.isArray(item.episodes) && item.episodes.length > 1)
+      ) {
+        mappedCategory = "SEASON";
+        categorySw = "Season";
+        categoryEn = "Season";
+      } else if (rawCat.includes("BONGO")) {
+        mappedCategory = "BONGO_MOVIE";
+        categorySw = "Bongo Movie";
+        categoryEn = "Bongo Movie";
+      } else if (rawCat.includes("SIMULIZI")) {
+        mappedCategory = "SIMULIZI";
+        categorySw = "Simulizi";
+        categoryEn = "Simulizi";
+      } else if (rawCat.includes("CARTOON") || rawCat.includes("KATUNI")) {
+        mappedCategory = "CARTOON";
+        categorySw = "Cartoon";
+        categoryEn = "Cartoon";
+      } else if (
+        rawCat.includes("18") ||
+        rawCat.includes("XXX") ||
+        rawCat.includes("ADULT")
+      ) {
+        mappedCategory = "ADULT_18";
+        categorySw = "18+ / XXX";
+        categoryEn = "18+ / XXX";
+      }
+
+      const numericId =
+        Number(String(item.id || "").replace(/\D/g, "")) || 900000 + index;
+      const posterUrl =
+        item.posterUrl ||
+        `https://placehold.co/540x960/141414/f59e0b?text=${encodeURIComponent(
+          item.title
+        )}`;
+
+      const epList: EpisodeItem[] = Array.isArray(item.episodes)
+        ? item.episodes
+        : [];
+      const firstEpisodeUrl = epList[0]?.videoUrl || "";
+
+      const pinnedTopFlag = Boolean(
+        item.isFeaturedTop ?? item.pinnedTop ?? item.topPick ?? item.isTop
+      );
+
+      return {
+        id: numericId,
+        title: item.title,
+        category: mappedCategory,
+        categorySw,
+        categoryEn,
+        year: String(item.createdAt || "2026").slice(0, 4) || "2026",
+        quality: "4K",
+        access: item.accessType === "VIP" ? "VIP" : "FREE",
+        price: item.priceLabel || "TZS 2,000",
+        poster: posterUrl,
+        backdrop: posterUrl,
+        summarySw:
+          item.description ||
+          `${item.title} (${
+            item.seasonLabel || "Season 1"
+          }) — Tazama sasa ndani ya Movie Kitonga.`,
+        summaryEn:
+          item.description ||
+          `${item.title} (${
+            item.seasonLabel || "Season 1"
+          }) — Watch now inside Movie Kitonga.`,
+        trailerDriveFileId:
+          item.teaserUrl || item.videoUrl || firstEpisodeUrl || "",
+        fullDriveFileId:
+          item.videoUrl || firstEpisodeUrl || item.teaserUrl || "",
+        episodes: epList,
+        isNewPost: true,
+        isFeaturedTop: pinnedTopFlag,
+      };
+    };
+
+    const syncAdminPosts = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_ADMIN_CONTENTS_KEY);
+        if (!raw) {
+          setMovies([]);
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          setMovies([]);
+          return;
+        }
+        const converted = parsed
+          .map((item, idx) => mapAdminToMovie(item, idx))
+          .filter((m: Movie | null): m is Movie => m !== null);
+        setMovies(converted);
+      } catch {
+        setMovies([]);
+      }
+    };
+
+    syncAdminPosts();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_ADMIN_CONTENTS_KEY) {
+        syncAdminPosts();
+      }
+    };
+    const onCustomUpdate = () => {
+      syncAdminPosts();
+    };
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("movie-kitonga-contents-updated", onCustomUpdate);
+
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("movie-kitonga-contents-updated", onCustomUpdate);
+    };
+  }, []);
+
+  const persistUnlocked = (
+    nextIds: number[],
+    currentUser: UserAccount | null
+  ) => {
+    const uniqueIds = Array.from(new Set(nextIds));
+    setUnlockedIds(uniqueIds);
+    try {
+      localStorage.setItem(STORAGE_UNLOCKED_KEY, JSON.stringify(uniqueIds));
+      if (currentUser) {
+        const updatedUser = { ...currentUser, unlockedIds: uniqueIds };
+        setUser(updatedUser);
+        localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(updatedUser));
+      }
+    } catch {
+      // puuza kosa la localStorage
+    }
+  };
+
+  const t = UI_TEXT[lang];
+  const isDark = theme === "dark";
+
+  const pinnedTopMovies = useMemo(
+    () => movies.filter((m) => m.isFeaturedTop),
+    [movies]
+  );
+
+  const bannerSlides = useMemo(
+    () => (pinnedTopMovies.length > 0 ? pinnedTopMovies : movies),
+    [pinnedTopMovies, movies]
+  );
+
+  useEffect(() => {
+    setBannerIndex(0);
+  }, [bannerSlides.length]);
+
+  useEffect(() => {
+    if (bannerSlides.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setBannerIndex((prev) => (prev + 1) % bannerSlides.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [bannerSlides.length]);
+
+  const featuredMovie =
+    bannerSlides[bannerIndex % Math.max(bannerSlides.length, 1)] ||
+    bannerSlides[0];
+
+  const newPosts = useMemo(() => movies.filter((m) => m.isNewPost), [movies]);
+
+  const filteredMovies = useMemo(() => {
+    const list = movies.filter((m) => {
+      if (view === "PURCHASED") {
+        if (!unlockedIds.includes(m.id)) return false;
+      } else {
+        if (category !== "ALL" && m.category !== category) return false;
+        if (accessFilter !== "ALL" && m.access !== accessFilter) return false;
+      }
+
+      const categoryText = lang === "sw" ? m.categorySw : m.categoryEn;
+      const matchesSearch =
+        !search.trim() ||
+        m.title.toLowerCase().includes(search.toLowerCase()) ||
+        categoryText.toLowerCase().includes(search.toLowerCase());
+      return matchesSearch;
+    });
+
+    return [...list].sort((a, b) => {
+      const aTop = a.isFeaturedTop ? 1 : 0;
+      const bTop = b.isFeaturedTop ? 1 : 0;
+      return bTop - aTop;
+    });
+  }, [movies, view, category, accessFilter, unlockedIds, search, lang]);
+
+  const isFullUnlocked = (movie: Movie) =>
+    movie.access === "FREE" || unlockedIds.includes(movie.id);
+
+  const openMovieModal = (movie: Movie) => {
+    setSelectedMovie(movie);
+    setSelectedEpisodeIndex(0);
+    setShowPaymentBox(false);
+    setIsDownloading(false);
+    setPlayTick(0);
+  };
+
+  const handleVideoAutoPlay = (movieId: number) => {
+    const idStr = String(movieId);
+    incrementVideoView(idStr);
+    setPlayTick((prev) => prev + 1);
+  };
+
+  const handleSaveAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authName.trim() || !authContact.trim()) {
+      alert(t.missingAuthAlert);
+      return;
+    }
+
+    const nextUser: UserAccount = {
+      name: authName.trim(),
+      contact: authContact.trim(),
+      unlockedIds,
+    };
+    setUser(nextUser);
+    try {
+      localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(nextUser));
+    } catch {
+      // puuza kosa la localStorage
+    }
+    setShowAuthModal(false);
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    try {
+      localStorage.removeItem(STORAGE_USER_KEY);
+    } catch {
+      // puuza kosa la localStorage
+    }
+  };
+
+  const handleUnlockVip = (movie: Movie) => {
+    if (!phone.trim()) {
+      alert(t.missingPhoneAlert);
+      return;
+    }
+    const nextIds = [...unlockedIds, movie.id];
+    persistUnlocked(nextIds, user);
+    setPhone("");
+    setShowPaymentBox(false);
+  };
+
+  const markNotificationsRead = () => {
+    setMovies((prev) => prev.map((m) => ({ ...m, isNewPost: false })));
+    setShowNotifBox(false);
+  };
+
+  const showFreeAdsSection = view === "HOME" && accessFilter !== "VIP";
+
+  const activeCategoryLabel = useMemo(() => {
+    const found = CATEGORIES.find((c) => c.key === category);
+    return found ? (lang === "sw" ? found.sw : found.en) : "";
+  }, [category, lang]);
+
+  const activeFullSource = useMemo(() => {
+    if (!selectedMovie) return "";
+    if (
+      Array.isArray(selectedMovie.episodes) &&
+      selectedMovie.episodes.length > 0 &&
+      selectedMovie.episodes[selectedEpisodeIndex]?.videoUrl
+    ) {
+      return selectedMovie.episodes[selectedEpisodeIndex].videoUrl || "";
+    }
+    return selectedMovie.fullDriveFileId;
+  }, [selectedMovie, selectedEpisodeIndex]);
+
+  const handleDownloadClick = async (sourceOrId: string, title: string) => {
+    const clean = sourceOrId.trim();
+    if (!clean) return;
+    setIsDownloading(true);
+
+    const safeName = `${
+      title.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "movie-kitonga-video"
+    }.mp4`;
+    const downloadUrl = getDirectDownloadHref(clean);
+
+    if (!isGoogleDriveLinkOrId(clean)) {
+      try {
+        const res = await fetch(downloadUrl);
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = safeName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => window.URL.revokeObjectURL(url), 4000);
+          setIsDownloading(false);
+          return;
+        }
+      } catch {
+        // endelea na njia ya moja kwa moja
+      }
+    }
+
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = safeName;
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    window.setTimeout(() => {
+      setIsDownloading(false);
+    }, 1200);
+  };
+
+  return (
+    <main
+      className={`min-h-screen flex flex-col justify-between transition-colors duration-200 ${
+        isDark ? "bg-[#0a0a0a] text-white" : "bg-stone-100 text-zinc-900"
+      }`}
+    >
+      <div>
+        <header
+          className={`sticky top-0 z-20 backdrop-blur border-b ${
+            isDark
+              ? "bg-gradient-to-b from-black via-black/90 to-black/75 border-white/10"
+              : "bg-white/90 border-zinc-200"
+          }`}
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setView("HOME");
+                  setCategory("ALL");
+                  setAccessFilter("ALL");
+                }}
+                className="flex items-center gap-3 text-left cursor-pointer"
+              >
+                <BrandLogo size="lg" />
+                <div>
+                  <span className="text-xl sm:text-2xl font-black tracking-wider text-red-600">
+                    MOVIE KITONGA
+                  </span>
+                  <p
+                    className={`text-[11px] -mt-0.5 ${
+                      isDark ? "text-zinc-400" : "text-zinc-600"
+                    }`}
+                  >
+                    {t.tagline}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setView("PURCHASED")}
+                className={`px-3 py-1.5 rounded-md text-xs sm:text-sm font-bold transition cursor-pointer ${
+                  view === "PURCHASED"
+                    ? "bg-amber-400 text-black"
+                    : isDark
+                    ? "bg-amber-400/15 text-amber-300 hover:bg-amber-400/25"
+                    : "bg-amber-100 text-amber-900 hover:bg-amber-200"
+                }`}
+              >
+                ★ {t.purchasedTab} ({unlockedIds.length})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end relative">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t.searchPlaceholder}
+                className={`w-full sm:w-44 px-3 py-1.5 rounded-md border text-xs sm:text-sm focus:outline-none focus:border-red-500 ${
+                  isDark
+                    ? "bg-zinc-900/90 border-white/15 text-white placeholder:text-zinc-500"
+                    : "bg-zinc-100 border-zinc-300 text-zinc-900 placeholder:text-zinc-500"
+                }`}
+              />
+
+              <button
+                type="button"
+                onClick={() => setShowNotifBox((prev) => !prev)}
+                aria-label="Notifications"
+                className={`relative px-2.5 py-1.5 rounded-md text-xs sm:text-sm font-bold border transition cursor-pointer ${
+                  isDark
+                    ? "bg-zinc-900 border-white/15 text-white hover:bg-zinc-800"
+                    : "bg-white border-zinc-300 text-zinc-900 hover:bg-zinc-200"
+                }`}
+              >
+                🔔
+                {newPosts.length > 0 && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">
+                    {newPosts.length}
+                  </span>
+                )}
+              </button>
+
+              {user ? (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-bold border ${
+                      isDark
+                        ? "bg-zinc-900 border-emerald-500/40 text-emerald-300"
+                        : "bg-emerald-50 border-emerald-300 text-emerald-900"
+                    }`}
+                  >
+                    {t.loggedInAs} {user.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold border cursor-pointer ${
+                      isDark
+                        ? "bg-zinc-900 border-white/15 text-zinc-300 hover:bg-zinc-800"
+                        : "bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-200"
+                    }`}
+                  >
+                    {t.logoutBtn}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowAuthModal(true)}
+                  className="px-3 py-1.5 rounded-md text-xs font-extrabold bg-emerald-500 text-black hover:bg-emerald-400 transition cursor-pointer"
+                >
+                  {t.signInBtn}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setLang((prev) => (prev === "sw" ? "en" : "sw"))}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-extrabold border transition cursor-pointer ${
+                  isDark
+                    ? "bg-zinc-900 border-white/15 text-amber-300 hover:bg-zinc-800"
+                    : "bg-white border-zinc-300 text-zinc-900 hover:bg-zinc-200"
+                }`}
+              >
+                {lang === "sw" ? "SW → EN" : "EN → SW"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setTheme((prev) => (prev === "dark" ? "light" : "dark"))
+                }
+                className={`px-2.5 py-1.5 rounded-md text-xs font-bold border transition cursor-pointer ${
+                  isDark
+                    ? "bg-zinc-900 border-white/15 text-zinc-200 hover:bg-zinc-800"
+                    : "bg-white border-zinc-300 text-zinc-800 hover:bg-zinc-200"
+                }`}
+              >
+                {isDark ? t.lightMode : t.darkMode}
+              </button>
+
+              {showNotifBox && (
+                <div
+                  className={`absolute right-0 top-12 w-80 rounded-xl border p-4 shadow-2xl z-30 space-y-3 ${
+                    isDark
+                      ? "bg-zinc-900 border-white/15 text-white"
+                      : "bg-white border-zinc-200 text-zinc-900"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-extrabold">{t.notifTitle}</h4>
+                    {newPosts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={markNotificationsRead}
+                        className="text-xs text-red-500 font-bold hover:underline cursor-pointer"
+                      >
+                        {t.clearNotif}
+                      </button>
+                    )}
+                  </div>
+
+                  {newPosts.length === 0 ? (
+                    <p className="text-xs text-zinc-400">{t.notifEmpty}</p>
+                  ) : (
+                    <ul className="space-y-2 max-h-60 overflow-y-auto">
+                      {newPosts.map((item) => (
+                        <li
+                          key={item.id}
+                          onClick={() => {
+                            setShowNotifBox(false);
+                            openMovieModal(item);
+                          }}
+                          className={`p-2.5 rounded-lg border text-xs cursor-pointer ${
+                            isDark
+                              ? "bg-zinc-950 border-white/10 hover:border-amber-400/50"
+                              : "bg-stone-50 border-zinc-200 hover:border-amber-500"
+                          }`}
+                        >
+                          <p className="font-bold text-amber-400">
+                            {lang === "sw" ? item.categorySw : item.categoryEn} •{" "}
+                            {item.access}
+                          </p>
+                          <p className="font-semibold mt-0.5">{item.title}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div
+            className={`border-t ${
+              isDark ? "border-white/10 bg-black/60" : "border-zinc-200 bg-stone-50"
+            }`}
+          >
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-3 overflow-x-auto">
+              <div className="flex items-center gap-1.5">
+                {CATEGORIES.map((cat) => {
+                  const isActive = view === "HOME" && category === cat.key;
+                  const isAdult = cat.key === "ADULT_18";
+                  return (
+                    <button
+                      key={cat.key}
+                      type="button"
+                      onClick={() => {
+                        setView("HOME");
+                        setCategory(cat.key);
+                      }}
+                      className={`px-3 py-1 rounded-full text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+                        isActive
+                          ? isAdult
+                            ? "bg-rose-600 text-white"
+                            : "bg-red-600 text-white"
+                          : isAdult
+                          ? isDark
+                            ? "bg-rose-950/70 text-rose-300 border border-rose-500/30 hover:bg-rose-900/70"
+                            : "bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200"
+                          : isDark
+                          ? "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                          : "bg-white text-zinc-700 border border-zinc-200 hover:bg-zinc-200"
+                      }`}
+                    >
+                      {lang === "sw" ? cat.sw : cat.en}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {view === "HOME" && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {(["ALL", "FREE", "VIP"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setAccessFilter(mode)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                        accessFilter === mode
+                          ? mode === "VIP"
+                            ? "bg-amber-400 text-black"
+                            : "bg-emerald-500 text-black"
+                          : isDark
+                          ? "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                          : "bg-white text-zinc-700 border border-zinc-200 hover:bg-zinc-200"
+                      }`}
+                    >
+                      {mode === "ALL"
+                        ? t.allAccess
+                        : mode === "FREE"
+                        ? t.free
+                        : t.vip}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </header>{view === "HOME" && category === "ALL" && featuredMovie && (
+          <section className="relative h-[430px] sm:h-[520px] w-full overflow-hidden">
+            <img
+              src={featuredMovie.backdrop}
+              alt={featuredMovie.title}
+              className="w-full h-full object-cover object-center"
+            />
+            <div
+              className={`absolute inset-0 ${
+                isDark
+                  ? "bg-gradient-to-r from-[#0a0a0a] via-[#0a0a0a]/75 to-transparent"
+                  : "bg-gradient-to-r from-stone-100 via-stone-100/80 to-transparent"
+              }`}
+            />
+            <div
+              className={`absolute inset-0 ${
+                isDark
+                  ? "bg-gradient-to-t from-[#0a0a0a] via-transparent to-black/30"
+                  : "bg-gradient-to-t from-stone-100 via-transparent to-white/20"
+              }`}
+            />
+
+            <div className="relative z-10 max-w-7xl mx-auto h-full px-4 sm:px-6 flex flex-col justify-end pb-12">
+              <div className="max-w-xl space-y-3">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  <span className="px-2 py-0.5 rounded bg-red-600 text-white">
+                    {t.featuredBadge}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded ${
+                      featuredMovie.access === "VIP"
+                        ? "bg-amber-400 text-black font-extrabold"
+                        : "bg-emerald-500 text-black font-extrabold"
+                    }`}
+                  >
+                    {featuredMovie.access === "VIP"
+                      ? `VIP • ${featuredMovie.price}`
+                      : t.free}
+                  </span>
+                  <span className={isDark ? "text-zinc-300" : "text-zinc-700"}>
+                    {lang === "sw"
+                      ? featuredMovie.categorySw
+                      : featuredMovie.categoryEn}{" "}
+                    • {featuredMovie.year} • {featuredMovie.quality}
+                  </span>
+                </div>
+
+                <h1 className="text-3xl sm:text-5xl font-black tracking-tight">
+                  {featuredMovie.title}
+                </h1>
+
+                <p
+                  className={`text-sm sm:text-base line-clamp-3 ${
+                    isDark ? "text-zinc-200" : "text-zinc-700"
+                  }`}
+                >
+                  {lang === "sw"
+                    ? featuredMovie.summarySw
+                    : featuredMovie.summaryEn}
+                </p>
+
+                <div className="pt-2 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openMovieModal(featuredMovie)}
+                    className="px-5 py-2.5 rounded-md bg-white text-black font-extrabold text-sm hover:bg-zinc-200 transition cursor-pointer"
+                  >
+                    {t.playBannerBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openMovieModal(featuredMovie)}
+                    className={`px-5 py-2.5 rounded-md font-bold text-sm transition cursor-pointer ${
+                      isDark
+                        ? "bg-zinc-800/90 text-white hover:bg-zinc-700"
+                        : "bg-zinc-900/10 text-zinc-900 hover:bg-zinc-900/20"
+                    }`}
+                  >
+                    {t.moreInfo}
+                  </button>
+                </div>
+
+                {bannerSlides.length > 1 && (
+                  <div className="pt-2 flex items-center gap-1.5">
+                    {bannerSlides.map((slide, idx) => (
+                      <button
+                        key={slide.id}
+                        type="button"
+                        onClick={() => setBannerIndex(idx)}
+                        aria-label={`Banner ${idx + 1}`}
+                        className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                          idx === bannerIndex % bannerSlides.length
+                            ? "w-6 bg-amber-400"
+                            : "w-2 bg-zinc-500/70"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {view === "HOME" && pinnedTopMovies.length > 0 && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-7">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-amber-400">
+                  ★ {t.topRowTitle}
+                </h2>
+                <p
+                  className={`text-xs ${
+                    isDark ? "text-zinc-400" : "text-zinc-600"
+                  }`}
+                >
+                  {t.topRowSubtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex gap-4 overflow-x-auto pb-3">
+              {pinnedTopMovies.map((movie) => {
+                const unlocked = isFullUnlocked(movie);
+                return (
+                  <article
+                    key={`top-${movie.id}`}
+                    onClick={() => openMovieModal(movie)}
+                    className={`group shrink-0 w-44 sm:w-52 rounded-lg overflow-hidden border transition cursor-pointer ${
+                      isDark
+                        ? "bg-zinc-950 border-amber-400/35 hover:border-amber-400"
+                        : "bg-white border-amber-400/60 hover:border-amber-500 shadow-sm"
+                    }`}
+                  >
+                    <div className="relative aspect-[2/3] overflow-hidden">
+                      <img
+                        src={movie.poster}
+                        alt={movie.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                      />
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-400 text-black">
+                        ★ TOP
+                      </span>
+                      <span
+                        className={`absolute top-2 right-2 px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                          movie.access === "VIP"
+                            ? unlocked
+                              ? "bg-emerald-400 text-black"
+                              : "bg-amber-400 text-black"
+                            : "bg-emerald-500 text-black"
+                        }`}
+                      >
+                        {movie.access === "VIP"
+                          ? unlocked
+                            ? "VIP ✓"
+                            : movie.price || "VIP"
+                          : t.free}
+                      </span>
+                    </div>
+                    <div className="p-2.5">
+                      <h3 className="font-bold text-xs sm:text-sm line-clamp-1">
+                        {movie.title}
+                      </h3>
+                      <p
+                        className={`text-[11px] mt-0.5 ${
+                          isDark ? "text-zinc-400" : "text-zinc-600"
+                        }`}
+                      >
+                        {lang === "sw" ? movie.categorySw : movie.categoryEn}
+                      </p>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {showFreeAdsSection && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
+            <div
+              className={`rounded-lg border px-4 py-3 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 ${
+                isDark
+                  ? "bg-zinc-900/80 border-amber-400/30 text-amber-200"
+                  : "bg-amber-50 border-amber-300 text-amber-950"
+              }`}
+            >
+              <span>{t.freeAdBanner}</span>
+              <span className="px-2 py-0.5 rounded bg-amber-400 text-black font-extrabold text-[10px]">
+                ADS • FREE
+              </span>
+            </div>
+          </section>
+        )}
+
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+          {view === "HOME" && category === "ADULT_18" && !adultConfirmed ? (
+            <div
+              className={`rounded-xl border p-6 sm:p-8 max-w-xl mx-auto text-center space-y-4 ${
+                isDark
+                  ? "bg-zinc-950 border-rose-500/40"
+                  : "bg-white border-rose-300"
+              }`}
+            >
+              <p className="text-xs font-extrabold uppercase tracking-wider text-rose-500">
+                18+ RESTRICTED SECTION
+              </p>
+              <h2 className="text-xl sm:text-2xl font-black">
+                {t.adultWarningTitle}
+              </h2>
+              <p
+                className={`text-sm ${
+                  isDark ? "text-zinc-300" : "text-zinc-700"
+                }`}
+              >
+                {t.adultWarningDesc}
+              </p>
+              <button
+                type="button"
+                onClick={() => setAdultConfirmed(true)}
+                className="px-5 py-2.5 rounded-md bg-rose-600 text-white text-sm font-extrabold hover:bg-rose-500 transition cursor-pointer"
+              >
+                {t.confirmAdultBtn}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between mb-5">
+                <h2 className="text-lg sm:text-xl font-extrabold">
+                  {view === "PURCHASED"
+                    ? t.sectionPurchased
+                    : category === "ALL"
+                    ? t.sectionAll
+                    : activeCategoryLabel}
+                </h2>
+                <span
+                  className={`text-xs ${
+                    isDark ? "text-zinc-400" : "text-zinc-600"
+                  }`}
+                >
+                  {filteredMovies.length}{" "}
+                  {filteredMovies.length === 1
+                    ? t.itemSingular
+                    : t.itemPlural}
+                </span>
+              </div>
+
+              {filteredMovies.length === 0 ? (
+                <div
+                  className={`rounded-xl border p-10 text-center space-y-2 ${
+                    isDark
+                      ? "bg-zinc-950 border-white/10 text-zinc-400"
+                      : "bg-white border-zinc-200 text-zinc-600"
+                  }`}
+                >
+                  <p className="text-sm font-semibold">
+                    {view === "PURCHASED" ? t.emptyPurchased : t.emptySearch}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                  {filteredMovies.map((movie) => {
+                    const unlocked = isFullUnlocked(movie);
+                    return (
+                      <article
+                        key={movie.id}
+                        onClick={() => openMovieModal(movie)}
+                        className={`group rounded-lg overflow-hidden border transition cursor-pointer ${
+                          isDark
+                            ? "bg-zinc-950 border-white/10 hover:border-red-500/70"
+                            : "bg-white border-zinc-200 hover:border-red-500 shadow-sm"
+                        }`}
+                      >
+                        <div className="relative aspect-[2/3] overflow-hidden">
+                          <img
+                            src={movie.poster}
+                            alt={movie.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                          />
+                          <span
+                            className={`absolute top-2 left-2 px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                              movie.access === "VIP"
+                                ? unlocked
+                                  ? "bg-emerald-400 text-black"
+                                  : "bg-amber-400 text-black"
+                                : "bg-emerald-500 text-black"
+                            }`}
+                          >
+                            {movie.access === "VIP"
+                              ? unlocked
+                                ? "VIP ✓"
+                                : movie.price || "VIP"
+                              : t.free}
+                          </span>
+                          {movie.isFeaturedTop && (
+                            <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-amber-400 text-black">
+                              ★ TOP
+                            </span>
+                          )}
+                          <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-black/75 text-zinc-200">
+                            {movie.quality}
+                          </span>
+                        </div>
+
+                        <div className="p-3">
+                          <h3 className="font-bold text-sm line-clamp-1">
+                            {movie.title}
+                          </h3>
+                          <p
+                            className={`text-xs mt-0.5 ${
+                              isDark ? "text-zinc-400" : "text-zinc-600"
+                            }`}
+                          >
+                            {lang === "sw" ? movie.categorySw : movie.categoryEn}{" "}
+                            • {movie.year}
+                          </p>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+
+      <footer
+        className={`border-t mt-8 ${
+          isDark
+            ? "bg-black/80 border-white/10 text-zinc-400"
+            : "bg-white border-zinc-200 text-zinc-600"
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <p className="font-semibold">
+            MOVIE KITONGA •{" "}
+            <span className="text-amber-400 font-bold">MBOTTON STUDIO</span>
+          </p>
+          <p>
+            {t.supportEmailLabel}{" "}
+            <a
+              href={`mailto:${MBOTTON_SUPPORT_EMAIL}`}
+              className="font-bold text-red-500 hover:underline"
+            >
+              {MBOTTON_SUPPORT_EMAIL}
+            </a>
+          </p>
+        </div>
+      </footer>
+
+      {selectedMovie && (
+        <div className="fixed inset-0 z-40 bg-black/85 flex items-center justify-center p-4 overflow-y-auto">
+          <div
+            className={`w-full max-w-2xl rounded-xl border overflow-hidden my-auto ${
+              isDark
+                ? "bg-zinc-950 border-white/15 text-white"
+                : "bg-white border-zinc-200 text-zinc-900"
+            }`}
+          >
+            <div className="aspect-video w-full bg-black">
+              {isFullUnlocked(selectedMovie) ? (
+                <MediaPlayerBox
+                  source={activeFullSource}
+                  title={`${selectedMovie.title} (Full)`}
+                  onAutoPlay={() => handleVideoAutoPlay(selectedMovie.id)}
+                />
+              ) : (
+                <MediaPlayerBox
+                  source={selectedMovie.trailerDriveFileId}
+                  title={`${selectedMovie.title} (Teaser)`}
+                  onAutoPlay={() => handleVideoAutoPlay(selectedMovie.id)}
+                />
+              )}
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold mb-1">
+                    <span className="text-red-500">
+                      {lang === "sw"
+                        ? selectedMovie.categorySw
+                        : selectedMovie.categoryEn}
+                    </span>
+                    <span>•</span>
+                    <span>{selectedMovie.year}</span>
+                    <span>•</span>
+                    <span>{selectedMovie.quality}</span>
+                    {selectedMovie.access === "VIP" && (
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-extrabold ${
+                          isFullUnlocked(selectedMovie)
+                            ? "bg-emerald-400 text-black"
+                            : "bg-amber-400 text-black"
+                        }`}
+                      >
+                        {isFullUnlocked(selectedMovie)
+                          ? t.vipUnlockedBadge
+                          : `${t.vipTeaserBadge} • ${selectedMovie.price}`}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-xl font-black">{selectedMovie.title}</h3>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMovie(null);
+                    setShowPaymentBox(false);
+                    setIsDownloading(false);
+                  }}
+                  className={`px-3 py-1 rounded text-xs font-bold cursor-pointer ${
+                    isDark
+                      ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                      : "bg-zinc-200 text-zinc-800 hover:bg-zinc-300"
+                  }`}
+                >
+                  {t.close}
+                </button>
+              </div>
+
+              <p
+                className={`text-sm leading-relaxed ${
+                  isDark ? "text-zinc-300" : "text-zinc-700"
+                }`}
+              >
+                {lang === "sw"
+                  ? selectedMovie.summarySw
+                  : selectedMovie.summaryEn}
+              </p>
+
+              {isFullUnlocked(selectedMovie) &&
+                Array.isArray(selectedMovie.episodes) &&
+                selectedMovie.episodes.length > 1 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-extrabold text-amber-400">
+                      Episodes ({selectedMovie.episodes.length})
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {selectedMovie.episodes.map((ep, idx) => (
+                        <button
+                          key={ep.id || `${selectedMovie.id}-ep-${idx}`}
+                          type="button"
+                          onClick={() => setSelectedEpisodeIndex(idx)}
+                          className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                            selectedEpisodeIndex === idx
+                              ? "bg-red-600 text-white"
+                              : isDark
+                              ? "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                              : "bg-zinc-200 text-zinc-800 hover:bg-zinc-300"
+                          }`}
+                        >
+                          {ep.title || `Episode ${idx + 1}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {isFullUnlocked(selectedMovie) ? (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-emerald-400 font-semibold">
+                      {t.insideNote}
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={isDownloading}
+                      onClick={() =>
+                        handleDownloadClick(
+                          activeFullSource,
+                          selectedMovie.title
+                        )
+                      }
+                      className="px-4 py-2 rounded-md bg-emerald-500 text-black text-xs font-extrabold hover:bg-emerald-400 disabled:opacity-60 transition cursor-pointer"
+                    >
+                      {isDownloading ? t.downloadingBtn : t.downloadBtn}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    {t.driveLargeNote}
+                  </p>
+                </div>
+              ) : !showPaymentBox ? (
+                <div
+                  className={`rounded-lg border p-4 space-y-3 ${
+                    isDark
+                      ? "bg-zinc-900/90 border-amber-400/30"
+                      : "bg-amber-50 border-amber-300"
+                  }`}
+                >
+                  <p className="text-xs font-bold text-amber-400">
+                    {t.teaserHeading}
+                  </p>
+                  <p
+                    className={`text-sm ${
+                      isDark ? "text-zinc-200" : "text-zinc-800"
+                    }`}
+                  >
+                    {t.teaserPrompt}{" "}
+                    <span className="font-extrabold text-amber-400">
+                      {selectedMovie.price}
+                    </span>
+                    ?
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowPaymentBox(true)}
+                    className="px-4 py-2 rounded-md bg-amber-400 text-black text-xs font-extrabold hover:bg-amber-300 transition cursor-pointer"
+                  >
+                    {t.unlockFullBtn}
+                  </button>
+                </div>
+              ) : (
+                <div
+                  className={`rounded-lg border p-4 space-y-3 ${
+                    isDark
+                      ? "bg-zinc-900 border-white/15"
+                      : "bg-stone-100 border-zinc-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-zinc-400">{t.payAmountLabel}</span>
+                    <span className="font-extrabold text-amber-400 text-sm">
+                      {selectedMovie.price}
+                    </span>
+                  </div>
+                  <p
+                    className={`text-xs ${
+                      isDark ? "text-zinc-300" : "text-zinc-700"
+                    }`}
+                  >
+                    {t.payInstruction}
+                  </p>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder={t.phonePlaceholder}
+                    className={`w-full px-3 py-2 rounded-md border text-sm focus:outline-none focus:border-amber-400 ${
+                      isDark
+                        ? "bg-zinc-950 border-white/15 text-white"
+                        : "bg-white border-zinc-300 text-zinc-900"
+                    }`}
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleUnlockVip(selectedMovie)}
+                      className="px-4 py-2 rounded-md bg-emerald-500 text-black text-xs font-extrabold hover:bg-emerald-400 transition cursor-pointer"
+                    >
+                      {t.confirmUnlock}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPaymentBox(false)}
+                      className={`px-3 py-2 rounded-md text-xs font-semibold cursor-pointer ${
+                        isDark
+                          ? "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                          : "bg-zinc-200 text-zinc-700 hover:bg-zinc-300"
+                      }`}
+                    >
+                      {t.backToTeaser}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <MovieEngagementBox
+                videoId={String(selectedMovie.id)}
+                title={`${selectedMovie.title} — Views, Likes & Comments`}
+                externalPlayTick={playTick}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveAccount}
+            className={`w-full max-w-md rounded-xl border p-5 space-y-4 ${
+              isDark
+                ? "bg-zinc-950 border-white/15 text-white"
+                : "bg-white border-zinc-200 text-zinc-900"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black">{t.authTitle}</h3>
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(false)}
+                className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
+                  isDark
+                    ? "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                    : "bg-zinc-200 text-zinc-700 hover:bg-zinc-300"
+                }`}
+              >
+                {t.close}
+              </button>
+            </div>
+
+            <p
+              className={`text-xs leading-relaxed ${
+                isDark ? "text-zinc-400" : "text-zinc-600"
+              }`}
+            >
+              {t.authDesc}
+            </p>
+
+            <input
+              type="text"
+              value={authName}
+              onChange={(e) => setAuthName(e.target.value)}
+              placeholder={t.namePlaceholder}
+              className={`w-full px-3 py-2 rounded-md border text-sm focus:outline-none focus:border-emerald-400 ${
+                isDark
+                  ? "bg-zinc-900 border-white/15 text-white"
+                  : "bg-zinc-50 border-zinc-300 text-zinc-900"
+              }`}
+            />
+
+            <input
+              type="text"
+              value={authContact}
+              onChange={(e) => setAuthContact(e.target.value)}
+              placeholder={t.contactPlaceholder}
+              className={`w-full px-3 py-2 rounded-md border text-sm focus:outline-none focus:border-emerald-400 ${
+                isDark
+                  ? "bg-zinc-900 border-white/15 text-white"
+                  : "bg-zinc-50 border-zinc-300 text-zinc-900"
+              }`}
+            />
+
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-md bg-emerald-500 text-black text-sm font-extrabold hover:bg-emerald-400 transition cursor-pointer"
+            >
+              {t.saveAccountBtn}
+            </button>
+          </form>
+        </div>
+      )}
+    </main>
+  );
+}
