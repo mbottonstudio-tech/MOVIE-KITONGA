@@ -1,4 +1,4 @@
- "use client";
+"use client";
 
 import React, { useCallback, useEffect, useState } from "react";
 import MovieEngagementBox, {
@@ -262,12 +262,35 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       embedUrl: String(item.embedUrl || ""),
       downloadUrl: String(item.downloadUrl || item.videoUrl || item.url || ""),
       fileName: String(item.fileName || ""),
-      poster: String(item.poster || item.thumbnail || ""),
+      poster: String(item.poster || item.thumbnail || item.image || ""),
       status: String(item.status || "PUBLISHED"),
       episodes: Array.isArray(item.episodes)
         ? (item.episodes as EpisodeItem[])
         : [],
     }));
+}
+
+function readMoviesFromStorage(): MovieItem[] {
+  if (typeof window === "undefined") return [];
+  for (const key of STORAGE_KEYS) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.movies)
+        ? parsed.movies
+        : Array.isArray(parsed?.posts)
+        ? parsed.posts
+        : [];
+      const normalized = normalizeMovies(list);
+      if (normalized.length > 0) {
+        return normalized;
+      }
+    } catch {}
+  }
+  return [];
 }
 
 function loadSiteSettings(): SiteSettings {
@@ -324,15 +347,37 @@ function resolveR2VideoUrl(rawUrl?: string, fallbackFile?: string): string {
     candidate.startsWith("https://")
   ) {
     try {
-      return encodeURI(decodeURI(candidate));
+      const encoded = encodeURI(decodeURI(candidate));
+      return encoded.replace(/#/g, "%23");
     } catch {
-      return candidate;
+      return candidate.replace(/#/g, "%23");
     }
   }
 
   const cleanKey = candidate.replace(/^\/+/, "");
   try {
-    return `${R2_PUBLIC_BASE}/${encodeURI(decodeURI(cleanKey))}`;
+    const encodedKey = encodeURI(decodeURI(cleanKey)).replace(/#/g, "%23");
+    return `${R2_PUBLIC_BASE}/${encodedKey}`;
+  } catch {
+    return `${R2_PUBLIC_BASE}/${encodeURIComponent(cleanKey)}`;
+  }
+}
+
+function resolveImageUrl(rawPoster?: string): string {
+  const candidate = (rawPoster || "").trim();
+  if (!candidate) return "";
+  if (
+    candidate.startsWith("data:") ||
+    candidate.startsWith("blob:") ||
+    candidate.startsWith("/") ||
+    candidate.startsWith("http://") ||
+    candidate.startsWith("https://")
+  ) {
+    return candidate;
+  }
+  const cleanKey = candidate.replace(/^\/+/, "");
+  try {
+    return `${R2_PUBLIC_BASE}/${encodeURI(decodeURI(cleanKey)).replace(/#/g, "%23")}`;
   } catch {
     return `${R2_PUBLIC_BASE}/${encodeURIComponent(cleanKey)}`;
   }
@@ -427,12 +472,36 @@ export default function HomePage() {
     setSwapChoices(q.swapChoices);
   }, []);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+  const syncFromStorage = useCallback(() => {
     const loadedSettings = loadSiteSettings();
     setSettings(loadedSettings);
     document.documentElement.lang = loadedSettings.language;
     setPaidVideoIds(loadPaidVideos());
+
+    const found = readMoviesFromStorage();
+    setMovies(found);
+
+    setSelectedMovie((prev) => {
+      if (!prev) return null;
+      const updated = found.find((m) => String(m.id) === String(prev.id));
+      return updated || null;
+    });
+
+    setViewsMap((prev) => {
+      const next: Record<string, number> = { ...prev };
+      for (const m of found) {
+        const key = String(m.id);
+        if (typeof next[key] !== "number") {
+          next[key] = getSyncedMovieViews(m);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    syncFromStorage();
     refreshQuestions(1);
 
     const updateSmoke = () => {
@@ -441,50 +510,27 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
+    const syncTimer = window.setInterval(syncFromStorage, 3000);
 
-    let found: MovieItem[] = [];
-    for (const key of STORAGE_KEYS) {
-      try {
-        const raw = localStorage.getItem(key);
-        if (!raw) continue;
-        const parsed = JSON.parse(raw);
-        const list = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.movies)
-          ? parsed.movies
-          : Array.isArray(parsed?.posts)
-          ? parsed.posts
-          : [];
-        const normalized = normalizeMovies(list);
-        if (normalized.length > 0) {
-          found = normalized;
-          break;
-        }
-      } catch {}
-    }
-    setMovies(found);
-
-    const syncAllViews = () => {
-      setViewsMap((prev) => {
-        const next: Record<string, number> = { ...prev };
-        for (const m of found) {
-          const key = String(m.id);
-          if (typeof next[key] !== "number") {
-            next[key] = getSyncedMovieViews(m);
-          }
-        }
-        return next;
-      });
+    const handleStorageEvent = () => {
+      syncFromStorage();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        syncFromStorage();
+      }
     };
 
-    syncAllViews();
-    const syncViewsTimer = window.setInterval(syncAllViews, 4000);
+    window.addEventListener("storage", handleStorageEvent);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       window.clearInterval(smokeTimer);
-      window.clearInterval(syncViewsTimer);
+      window.clearInterval(syncTimer);
+      window.removeEventListener("storage", handleStorageEvent);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [darkMode, refreshQuestions]);
+  }, [darkMode, refreshQuestions, syncFromStorage]);
 
   const handleEngagementStatsChange = useCallback(
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
@@ -499,7 +545,7 @@ export default function HomePage() {
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
-  const activeLogo = settings.siteLogo || DEFAULT_LOGO_PATH;
+  const activeLogo = resolveImageUrl(settings.siteLogo) || DEFAULT_LOGO_PATH;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -710,6 +756,7 @@ export default function HomePage() {
     bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] ||
     null;
 
+  const heroPosterSrc = resolveImageUrl(heroMovie?.poster);
   const heroHeadingText = heroMovie ? heroMovie.title : siteTitle;
   const isLongHeroTitle = heroHeadingText.length > 18;
 
@@ -797,6 +844,7 @@ export default function HomePage() {
     : communityChoices;
 
   const renderAdCard = (ad: CustomAdItem) => {
+    const adImgSrc = resolveImageUrl(ad.imageUrl);
     const content = (
       <div
         className={`flex items-center justify-between gap-3 rounded-xl border p-2.5 transition ${
@@ -806,10 +854,11 @@ export default function HomePage() {
         }`}
       >
         <div className="flex items-center gap-3 min-w-0">
-          {ad.imageUrl && (
+          {adImgSrc && (
             <img
-              src={ad.imageUrl}
+              src={adImgSrc}
               alt={ad.title}
+              referrerPolicy="no-referrer"
               className="h-11 w-16 shrink-0 rounded-lg object-cover border border-zinc-700/40"
             />
           )}
@@ -891,6 +940,7 @@ export default function HomePage() {
                 <img
                   src={activeLogo}
                   alt={`${siteTitle} Logo`}
+                  referrerPolicy="no-referrer"
                   className="h-full w-full object-cover scale-125 -translate-x-1"
                 />
               </div>
@@ -1206,10 +1256,11 @@ export default function HomePage() {
                 : "border-[#d8d3c8] bg-[#f1efe9] text-zinc-900"
             }`}
           >
-            {heroMovie?.poster && (
+            {heroPosterSrc && (
               <img
-                src={heroMovie.poster}
-                alt={heroMovie.title}
+                src={heroPosterSrc}
+                alt={heroMovie?.title || siteTitle}
+                referrerPolicy="no-referrer"
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_18%]"
               />
             )}
@@ -1351,6 +1402,7 @@ export default function HomePage() {
                   <video
                     key={`${activeVideoSrc}-${playTick}`}
                     src={activeVideoSrc}
+                    poster={resolveImageUrl(activeMovie.poster) || undefined}
                     controls
                     playsInline
                     preload="metadata"
@@ -1373,7 +1425,10 @@ export default function HomePage() {
                   {activeMovie.teaserUrl && (
                     <button
                       type="button"
-                      onClick={() => setPlayerMode("TEASER")}
+                      onClick={() => {
+                        setPlayerMode("TEASER");
+                        setPlayTick((prev) => prev + 1);
+                      }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                         playerMode === "TEASER"
                           ? "bg-amber-500 text-black"
@@ -1386,7 +1441,10 @@ export default function HomePage() {
 
                   <button
                     type="button"
-                    onClick={() => setPlayerMode("MAIN")}
+                    onClick={() => {
+                      setPlayerMode("MAIN");
+                      setPlayTick((prev) => prev + 1);
+                    }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                       playerMode === "MAIN"
                         ? "bg-amber-500 text-black"
@@ -1571,6 +1629,7 @@ export default function HomePage() {
                   const isPaid = isPaidAccess(movie.access);
                   const viewsCount =
                     viewsMap[String(movie.id)] ?? getSyncedMovieViews(movie);
+                  const cardPosterSrc = resolveImageUrl(movie.poster);
 
                   return (
                     <article
@@ -1583,10 +1642,11 @@ export default function HomePage() {
                       }`}
                     >
                       <div className="relative aspect-[9/16] w-full overflow-hidden bg-zinc-800">
-                        {movie.poster ? (
+                        {cardPosterSrc ? (
                           <img
-                            src={movie.poster}
+                            src={cardPosterSrc}
                             alt={movie.title}
+                            referrerPolicy="no-referrer"
                             className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-105"
                           />
                         ) : (
