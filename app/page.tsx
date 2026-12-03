@@ -1,4 +1,4 @@
-"use client";
+ "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
 import MovieEngagementBox, {
@@ -270,29 +270,6 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
-function readMoviesFromStorage(): MovieItem[] {
-  if (typeof window === "undefined") return [];
-  for (const key of STORAGE_KEYS) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      const list = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.movies)
-        ? parsed.movies
-        : Array.isArray(parsed?.posts)
-        ? parsed.posts
-        : [];
-      const normalized = normalizeMovies(list);
-      if (normalized.length > 0) {
-        return normalized;
-      }
-    } catch {}
-  }
-  return [];
-}
-
 function loadSiteSettings(): SiteSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
@@ -335,53 +312,6 @@ function savePaidVideos(ids: string[]) {
   try {
     localStorage.setItem(PAID_VIDEOS_KEY, JSON.stringify(ids));
   } catch {}
-}
-
-function extractYouTubeEmbedUrl(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
-    let videoId = "";
-
-    if (host === "youtu.be") {
-      videoId = parsed.pathname.split("/").filter(Boolean)[0] || "";
-    } else if (
-      host === "youtube.com" ||
-      host === "m.youtube.com" ||
-      host === "music.youtube.com"
-    ) {
-      if (parsed.pathname === "/watch") {
-        videoId = parsed.searchParams.get("v") || "";
-      } else if (parsed.pathname.startsWith("/embed/")) {
-        videoId = parsed.pathname.split("/embed/")[1]?.split("/")[0] || "";
-      } else if (parsed.pathname.startsWith("/shorts/")) {
-        videoId = parsed.pathname.split("/shorts/")[1]?.split("/")[0] || "";
-      }
-    }
-
-    const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, "");
-    return cleanId ? `https://www.youtube.com/embed/${cleanId}` : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractGoogleDrivePreviewUrl(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    if (!parsed.hostname.toLowerCase().includes("drive.google.com")) {
-      return null;
-    }
-
-    const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-    const idFromPath = fileMatch?.[1] || "";
-    const idFromQuery = parsed.searchParams.get("id") || "";
-    const fileId = (idFromPath || idFromQuery).replace(/[^a-zA-Z0-9_-]/g, "");
-
-    return fileId ? `https://drive.google.com/file/d/${fileId}/preview` : null;
-  } catch {
-    return null;
-  }
 }
 
 function resolveR2VideoUrl(rawUrl?: string, fallbackFile?: string): string {
@@ -497,30 +427,12 @@ export default function HomePage() {
     setSwapChoices(q.swapChoices);
   }, []);
 
-  const syncFromStorage = useCallback(() => {
+  useEffect(() => {
+    if (typeof window === "undefined") return;
     const loadedSettings = loadSiteSettings();
     setSettings(loadedSettings);
     document.documentElement.lang = loadedSettings.language;
     setPaidVideoIds(loadPaidVideos());
-
-    const found = readMoviesFromStorage();
-    setMovies(found);
-
-    setViewsMap((prev) => {
-      const next: Record<string, number> = { ...prev };
-      for (const m of found) {
-        const key = String(m.id);
-        if (typeof next[key] !== "number") {
-          next[key] = getSyncedMovieViews(m);
-        }
-      }
-      return next;
-    });
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    syncFromStorage();
     refreshQuestions(1);
 
     const updateSmoke = () => {
@@ -529,27 +441,50 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromStorage, 4000);
 
-    const handleStorageEvent = () => {
-      syncFromStorage();
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        syncFromStorage();
-      }
+    let found: MovieItem[] = [];
+    for (const key of STORAGE_KEYS) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.movies)
+          ? parsed.movies
+          : Array.isArray(parsed?.posts)
+          ? parsed.posts
+          : [];
+        const normalized = normalizeMovies(list);
+        if (normalized.length > 0) {
+          found = normalized;
+          break;
+        }
+      } catch {}
+    }
+    setMovies(found);
+
+    const syncAllViews = () => {
+      setViewsMap((prev) => {
+        const next: Record<string, number> = { ...prev };
+        for (const m of found) {
+          const key = String(m.id);
+          if (typeof next[key] !== "number") {
+            next[key] = getSyncedMovieViews(m);
+          }
+        }
+        return next;
+      });
     };
 
-    window.addEventListener("storage", handleStorageEvent);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    syncAllViews();
+    const syncViewsTimer = window.setInterval(syncAllViews, 4000);
 
     return () => {
       window.clearInterval(smokeTimer);
-      window.clearInterval(syncTimer);
-      window.removeEventListener("storage", handleStorageEvent);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.clearInterval(syncViewsTimer);
     };
-  }, [darkMode, refreshQuestions, syncFromStorage]);
+  }, [darkMode, refreshQuestions]);
 
   const handleEngagementStatsChange = useCallback(
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
@@ -800,13 +735,6 @@ export default function HomePage() {
     rawVideoSource,
     activeMovie?.fileName
   );
-  const youTubeEmbedUrl = activeVideoSrc
-    ? extractYouTubeEmbedUrl(activeVideoSrc)
-    : null;
-  const googleDrivePreviewUrl = activeVideoSrc
-    ? extractGoogleDrivePreviewUrl(activeVideoSrc)
-    : null;
-  const externalIframeSrc = youTubeEmbedUrl || googleDrivePreviewUrl;
 
   const downloadTarget = activeMovie
     ? activeMovie.downloadUrl ||
@@ -1420,30 +1348,19 @@ export default function HomePage() {
 
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
                 {activeVideoSrc ? (
-                  externalIframeSrc ? (
-                    <iframe
-                      key={`${externalIframeSrc}-${playTick}`}
-                      src={externalIframeSrc}
-                      title={activeMovie.title}
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      allowFullScreen
-                      className="h-full w-full border-0"
-                    />
-                  ) : (
-                    <video
-                      key={`${activeVideoSrc}-${playTick}`}
-                      src={activeVideoSrc}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      onPlay={() => {
-                        if (isPaidAccess(activeMovie.access)) {
-                          addPaidVideoAuto(activeMovie.id);
-                        }
-                      }}
-                      className="h-full w-full object-contain"
-                    />
-                  )
+                  <video
+                    key={`${activeVideoSrc}-${playTick}`}
+                    src={activeVideoSrc}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    onPlay={() => {
+                      if (isPaidAccess(activeMovie.access)) {
+                        addPaidVideoAuto(activeMovie.id);
+                      }
+                    }}
+                    className="h-full w-full object-contain"
+                  />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
                     {isEn ? "No video link." : "Hakuna video."}
@@ -1456,10 +1373,7 @@ export default function HomePage() {
                   {activeMovie.teaserUrl && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setPlayerMode("TEASER");
-                        setPlayTick((prev) => prev + 1);
-                      }}
+                      onClick={() => setPlayerMode("TEASER")}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                         playerMode === "TEASER"
                           ? "bg-amber-500 text-black"
@@ -1472,10 +1386,7 @@ export default function HomePage() {
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setPlayerMode("MAIN");
-                      setPlayTick((prev) => prev + 1);
-                    }}
+                    onClick={() => setPlayerMode("MAIN")}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                       playerMode === "MAIN"
                         ? "bg-amber-500 text-black"
