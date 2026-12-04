@@ -33,6 +33,9 @@ type MovieEngagementBoxProps = {
   language?: "sw" | "en";
   externalPlayTick?: number;
   isProvider?: boolean;
+  orderId?: string;
+  customerRef?: string;
+  onVideoUnlocked?: (videoUrl: string) => void;
   onStatsChange?: (stats: EngagementStatsSnapshot) => void;
 };
 
@@ -40,6 +43,7 @@ const PROVIDER_PIN = "20031120";
 const AUTO_VIEW_INTERVAL_MS = 4000;
 const AUTO_LIKE_INTERVAL_MS = 20000; // Sekunde 20
 const AUTO_COMMENT_INTERVAL_MS = 45000; // Sekunde 45
+const PAYMENT_POLL_INTERVAL_MS = 3000; // Sekunde 3 kuangalia hali ya malipo
 const INITIAL_VISIBLE_COMMENTS = 6;
 
 const CORE_BLOCKED_TERMS = [
@@ -579,6 +583,9 @@ export default function MovieEngagementBox({
   language = "en",
   externalPlayTick = 0,
   isProvider = false,
+  orderId,
+  customerRef,
+  onVideoUnlocked,
   onStatsChange,
 }: MovieEngagementBoxProps) {
   const isEn = language !== "sw";
@@ -596,6 +603,58 @@ export default function MovieEngagementBox({
   const [showAllComments, setShowAllComments] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [liveExtraComments, setLiveExtraComments] = useState<number>(0);
+
+  // Hali ya kufungua video AUTO baada ya malipo ya kiasi kamili kuthibitishwa
+  const [unlockedVideoUrl, setUnlockedVideoUrl] = useState<string | null>(null);
+  const [isAutoUnlocked, setIsAutoUnlocked] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!orderId || isAutoUnlocked) return;
+
+    let active = true;
+
+    const checkPaymentStatus = async () => {
+      try {
+        const query = new URLSearchParams({
+          orderId,
+          videoId,
+        });
+        if (customerRef) {
+          query.set("customerRef", customerRef);
+        }
+
+        const res = await fetch(`/api/payments/status?${query.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+
+        const payload = await res.json();
+        if (active && payload?.unlocked && payload?.videoUrl) {
+          setUnlockedVideoUrl(String(payload.videoUrl));
+          setIsAutoUnlocked(true);
+          onVideoUnlocked?.(String(payload.videoUrl));
+          setStatusMsg(
+            isEn
+              ? "Exact payment verified! Video unlocked automatically."
+              : "Malipo ya kiasi kamili yamethibitishwa! Video imefunguka auto."
+          );
+        }
+      } catch {
+        // Itaendelea kuangalia mpaka malipo ya kiasi kamili yathibitishwe
+      }
+    };
+
+    checkPaymentStatus();
+    const pollTimer = window.setInterval(
+      checkPaymentStatus,
+      PAYMENT_POLL_INTERVAL_MS
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(pollTimer);
+    };
+  }, [orderId, customerRef, videoId, isAutoUnlocked, isEn, onVideoUnlocked]);
 
   useEffect(() => {
     const clockTimer = window.setInterval(() => {
@@ -653,6 +712,8 @@ export default function MovieEngagementBox({
     setErrorMsg("");
     setStatusMsg("");
     setShowAllComments(false);
+    setUnlockedVideoUrl(null);
+    setIsAutoUnlocked(false);
   }, [videoId]);
 
   useEffect(() => {
@@ -853,6 +914,23 @@ export default function MovieEngagementBox({
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 space-y-3">
+      {isAutoUnlocked && unlockedVideoUrl && (
+        <div className="rounded-xl border border-emerald-500/40 bg-zinc-900/90 p-2.5 space-y-2">
+          <div className="text-[11px] font-bold text-emerald-300">
+            {isEn
+              ? "Unlocked Automatically After Exact Payment"
+              : "Imefunguka Auto Baada ya Malipo Kamili"}
+          </div>
+          <video
+            src={unlockedVideoUrl}
+            controls
+            autoPlay
+            playsInline
+            className="w-full rounded-lg bg-black"
+          />
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <h4 className="text-xs font-extrabold text-white">
