@@ -71,6 +71,13 @@ type CommunityQuestion = {
   wrongEn: string;
 };
 
+type PendingPaymentOrder = {
+  orderId: string;
+  customerRef: string;
+  amount: number;
+  updatedAt: number;
+};
+
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
   "movie_kitonga_movies_v1",
@@ -82,6 +89,7 @@ const STORAGE_KEYS = [
 const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
 const ADULT_ROTATION_KEY = "movie_kitonga_adult_rotation_v1";
 const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
+const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const DEFAULT_LOGO_PATH = "/GridArt_20260310_173005331_3.png";
 const SUPPORT_EMAIL = "mbottonstudio@gmail.com";
 const R2_PUBLIC_BASE =
@@ -148,6 +156,14 @@ function isAdultCategory(cat?: string): boolean {
 function isPaidAccess(access?: string): boolean {
   const clean = (access || "Free").trim().toLowerCase();
   return clean === "vip" || clean === "paid";
+}
+
+function parseExactPrice(price?: string): number {
+  const numeric = Number(String(price || "").replace(/[^0-9.]/g, ""));
+  if (!Number.isFinite(numeric) || numeric < 100) {
+    return 100;
+  }
+  return Math.round(numeric);
 }
 
 function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
@@ -337,6 +353,25 @@ function savePaidVideos(ids: string[]) {
   } catch {}
 }
 
+function loadPaymentOrders(): Record<string, PendingPaymentOrder> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(PAYMENT_ORDERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePaymentOrders(orders: Record<string, PendingPaymentOrder>) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PAYMENT_ORDERS_KEY, JSON.stringify(orders));
+  } catch {}
+}
+
 function resolveR2VideoUrl(rawUrl?: string, fallbackFile?: string): string {
   const candidate = (rawUrl || fallbackFile || "").trim();
   if (!candidate) return "";
@@ -439,6 +474,12 @@ export default function HomePage() {
   const [isDownloading, setIsDownloading] = useState(false);
   const [viewsMap, setViewsMap] = useState<Record<string, number>>({});
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
+  const [paymentOrders, setPaymentOrders] = useState<
+    Record<string, PendingPaymentOrder>
+  >({});
+  const [autoUnlockedUrls, setAutoUnlockedUrls] = useState<
+    Record<string, string>
+  >({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [adultUnlocked, setAdultUnlocked] = useState(false);
@@ -477,6 +518,7 @@ export default function HomePage() {
     setSettings(loadedSettings);
     document.documentElement.lang = loadedSettings.language;
     setPaidVideoIds(loadPaidVideos());
+    setPaymentOrders(loadPaymentOrders());
 
     const found = readMoviesFromStorage();
     setMovies(found);
@@ -573,6 +615,30 @@ export default function HomePage() {
     });
   }, []);
 
+  const ensureOrderForMovie = useCallback(
+    (movie: MovieItem): PendingPaymentOrder => {
+      const idStr = String(movie.id);
+      const existing = paymentOrders[idStr];
+      if (existing) return existing;
+
+      const created: PendingPaymentOrder = {
+        orderId: `MK_${idStr}_${Date.now()}`,
+        customerRef: `CUST_${idStr}`,
+        amount: parseExactPrice(movie.price),
+        updatedAt: Date.now(),
+      };
+
+      setPaymentOrders((prev) => {
+        const next = { ...prev, [idStr]: created };
+        savePaymentOrders(next);
+        return next;
+      });
+
+      return created;
+    },
+    [paymentOrders]
+  );
+
   const removePaidVideo = useCallback((movieId: string | number) => {
     const idStr = String(movieId);
     setPaidVideoIds((prev) => {
@@ -593,7 +659,7 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     if (isPaidAccess(movie.access)) {
-      addPaidVideoAuto(movie.id);
+      ensureOrderForMovie(movie);
     }
     setSelectedMovie(movie);
     setPlayerMode("MAIN");
@@ -751,6 +817,12 @@ export default function HomePage() {
   }, [bannerCandidates.length]);
 
   const activeMovie = selectedMovie;
+  const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
+  const activeOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
+  const activeUnlockedUrl = activeMovie
+    ? autoUnlockedUrls[activeMovieIdStr]
+    : undefined;
+
   const heroMovie =
     activeMovie ||
     bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] ||
@@ -771,11 +843,15 @@ export default function HomePage() {
   const heroCategoryBadgeText = formatCategoryLabel(heroMovie?.category, isEn);
 
   const rawVideoSource = activeMovie
-    ? playerMode === "TEASER" && activeMovie.teaserUrl
-      ? activeMovie.teaserUrl
-      : playerMode === "EPISODE" && activeEpisodeUrl
-      ? activeEpisodeUrl
-      : activeMovie.videoUrl || activeMovie.embedUrl || activeMovie.fileName || ""
+    ? activeUnlockedUrl ||
+      (playerMode === "TEASER" && activeMovie.teaserUrl
+        ? activeMovie.teaserUrl
+        : playerMode === "EPISODE" && activeEpisodeUrl
+        ? activeEpisodeUrl
+        : activeMovie.videoUrl ||
+          activeMovie.embedUrl ||
+          activeMovie.fileName ||
+          "")
     : "";
 
   const activeVideoSrc = resolveR2VideoUrl(
@@ -1397,6 +1473,20 @@ export default function HomePage() {
                 </button>
               </div>
 
+              {isPaidAccess(activeMovie.access) && !activeUnlockedUrl && activeOrder && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-[11px] ${
+                    darkMode
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                      : "border-amber-600/35 bg-amber-100/80 text-amber-950"
+                  }`}
+                >
+                  {isEn
+                    ? `Exact amount required: ${activeOrder.amount} TZS · Order: ${activeOrder.orderId} · Unlocks automatically once exact payment is confirmed.`
+                    : `Lipa kiasi kamili: ${activeOrder.amount} TZS · Oda: ${activeOrder.orderId} · Video itafunguka auto mara malipo kamili yakithibitishwa.`}
+                </div>
+              )}
+
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
                 {activeVideoSrc ? (
                   <video
@@ -1404,6 +1494,7 @@ export default function HomePage() {
                     src={activeVideoSrc}
                     poster={resolveImageUrl(activeMovie.poster) || undefined}
                     controls
+                    autoPlay={Boolean(activeUnlockedUrl)}
                     playsInline
                     preload="metadata"
                     onPlay={() => {
@@ -1530,6 +1621,17 @@ export default function HomePage() {
                   description={activeMovie.description}
                   language={settings.language}
                   externalPlayTick={playTick}
+                  orderId={activeOrder?.orderId}
+                  customerRef={activeOrder?.customerRef}
+                  onVideoUnlocked={(unlockedUrl) => {
+                    addPaidVideoAuto(activeMovie.id);
+                    setAutoUnlockedUrls((prev) => ({
+                      ...prev,
+                      [activeMovieIdStr]: unlockedUrl,
+                    }));
+                    setPlayerMode("MAIN");
+                    setPlayTick((prev) => prev + 1);
+                  }}
                   onStatsChange={(stats) =>
                     handleEngagementStatsChange(activeMovie.id, stats)
                   }
