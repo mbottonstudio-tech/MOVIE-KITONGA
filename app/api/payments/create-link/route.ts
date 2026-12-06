@@ -11,6 +11,8 @@ type CreateLinkBody = {
   customerName?: string;
 };
 
+const MIN_COLLECTION_AMOUNT = 1500;
+
 function sanitizeOrderReference(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9]/g, "");
   return cleaned || `MK${Date.now()}`;
@@ -18,8 +20,8 @@ function sanitizeOrderReference(raw: string): string {
 
 function normalizeExactAmount(raw?: number | string): number {
   const numeric = Number(String(raw ?? "").replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(numeric) || numeric < 100) {
-    return 100;
+  if (!Number.isFinite(numeric) || numeric < MIN_COLLECTION_AMOUNT) {
+    return MIN_COLLECTION_AMOUNT;
   }
   return Math.round(numeric);
 }
@@ -58,6 +60,8 @@ async function getClickPesaToken(): Promise<string> {
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as CreateLinkBody;
+
+    // Hakikisha bei unayopitisha hapa inatoka kwenye data ya video iliyohifadhiwa (si bei ya kiholela ya mteja)
     const exactAmount = normalizeExactAmount(body.amount);
     const rawRef =
       body.orderId ||
