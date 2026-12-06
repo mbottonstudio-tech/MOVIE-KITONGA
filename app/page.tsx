@@ -79,7 +79,7 @@ type PendingPaymentOrder = {
 };
 
 type MemberAccount = {
-  identifier: string; // Simu au email (hiari)
+  identifier: string;
   memberKey: string;
   paidIds: string[];
   updatedAt: number;
@@ -562,7 +562,6 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
 
-  // Kidude cha hiari cha kujisajili / kuingia ili kuhifadhi video zilizolipiwa kwa muda mrefu
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
   const [memberInput, setMemberInput] = useState("");
@@ -642,9 +641,7 @@ export default function HomePage() {
             }),
           }).catch(() => {});
         }
-      } catch {
-        // Hifadhi ya ndani inaendelea kufanya kazi hata mtandao ukichelewa
-      }
+      } catch {}
     },
     []
   );
@@ -667,9 +664,9 @@ export default function HomePage() {
     setPaidVideoIds(activePaidIds);
     setPaymentOrders(loadPaymentOrders());
 
-    let found = readMoviesFromStorage();
+    const localMovies = readMoviesFromStorage();
+    let finalMovies = localMovies;
 
-    // Vuta post za pamoja kutoka /api/posts ili wageni na vifaa vyote vione post
     try {
       const res = await fetch("/api/posts", { cache: "no-store" });
       if (res.ok) {
@@ -683,24 +680,22 @@ export default function HomePage() {
           : [];
         const remoteMovies = normalizeMovies(rawList);
         if (remoteMovies.length > 0) {
-          found = mergeUniqueMovies(remoteMovies, found);
+          finalMovies = mergeUniqueMovies(remoteMovies, localMovies);
         }
       }
-    } catch {
-      // Tumia orodha ya ndani iwapo /api/posts haipatikani
-    }
+    } catch {}
 
-    setMovies(found);
+    setMovies(finalMovies);
 
     setSelectedMovie((prev) => {
       if (!prev) return null;
-      const updated = found.find((m) => String(m.id) === String(prev.id));
+      const updated = finalMovies.find((m) => String(m.id) === String(prev.id));
       return updated || null;
     });
 
     setViewsMap((prev) => {
       const next: Record<string, number> = { ...prev };
-      for (const m of found) {
+      for (const m of finalMovies) {
         const key = String(m.id);
         if (typeof next[key] !== "number") {
           next[key] = getSyncedMovieViews(m);
