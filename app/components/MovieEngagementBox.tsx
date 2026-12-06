@@ -33,6 +33,10 @@ type MovieEngagementBoxProps = {
   language?: "sw" | "en";
   externalPlayTick?: number;
   isProvider?: boolean;
+  isVip?: boolean;
+  isPaid?: boolean;
+  priceAmount?: number;
+  previewUrl?: string;
   orderId?: string;
   customerRef?: string;
   onVideoUnlocked?: (videoUrl: string) => void;
@@ -41,9 +45,9 @@ type MovieEngagementBoxProps = {
 
 const PROVIDER_PIN = "20031120";
 const AUTO_VIEW_INTERVAL_MS = 4000;
-const AUTO_LIKE_INTERVAL_MS = 20000; // Sekunde 20
-const AUTO_COMMENT_INTERVAL_MS = 45000; // Sekunde 45
-const PAYMENT_POLL_INTERVAL_MS = 3000; // Sekunde 3 kuangalia hali ya malipo
+const AUTO_LIKE_INTERVAL_MS = 20000;
+const AUTO_COMMENT_INTERVAL_MS = 45000;
+const PAYMENT_POLL_INTERVAL_MS = 3000;
 const INITIAL_VISIBLE_COMMENTS = 6;
 
 const CORE_BLOCKED_TERMS = [
@@ -583,6 +587,10 @@ export default function MovieEngagementBox({
   language = "en",
   externalPlayTick = 0,
   isProvider = false,
+  isVip = false,
+  isPaid = false,
+  priceAmount = 1500,
+  previewUrl,
   orderId,
   customerRef,
   onVideoUnlocked,
@@ -604,9 +612,20 @@ export default function MovieEngagementBox({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [liveExtraComments, setLiveExtraComments] = useState<number>(0);
 
-  // Hali ya kufungua video AUTO baada ya malipo ya kiasi kamili kuthibitishwa
+  // Hali ya kufungua video kamili AUTO baada ya malipo ya kiasi kamili kuthibitishwa
   const [unlockedVideoUrl, setUnlockedVideoUrl] = useState<string | null>(null);
-  const [isAutoUnlocked, setIsAutoUnlocked] = useState<boolean>(false);
+  const [isAutoUnlocked, setIsAutoUnlocked] = useState<boolean>(
+    Boolean(isPaid)
+  );
+
+  // Video kamili inacheza tu kama si VIP au imethibitishwa malipo
+  const isFullVideoAllowed = !isVip || isAutoUnlocked;
+  // Kionjo kinaruhusiwa kuchezwa kama kawaida hata kama video kamili ya VIP imefungwa
+  const canPlayPreview = Boolean(isVip && !isAutoUnlocked && previewUrl);
+
+  useEffect(() => {
+    setIsAutoUnlocked(Boolean(isPaid));
+  }, [isPaid, videoId]);
 
   useEffect(() => {
     if (!orderId || isAutoUnlocked) return;
@@ -635,8 +654,8 @@ export default function MovieEngagementBox({
           onVideoUnlocked?.(String(payload.videoUrl));
           setStatusMsg(
             isEn
-              ? "Exact payment verified! Video unlocked automatically."
-              : "Malipo ya kiasi kamili yamethibitishwa! Video imefunguka auto."
+              ? "Exact payment verified! Full video unlocked automatically."
+              : "Malipo ya kiasi kamili yamethibitishwa! Video kamili imefunguka auto."
           );
         }
       } catch {
@@ -713,23 +732,24 @@ export default function MovieEngagementBox({
     setStatusMsg("");
     setShowAllComments(false);
     setUnlockedVideoUrl(null);
-    setIsAutoUnlocked(false);
-  }, [videoId]);
+    setIsAutoUnlocked(Boolean(isPaid));
+  }, [videoId, isPaid]);
 
   useEffect(() => {
     setProviderLoggedIn((prev) => prev || isProvider);
   }, [isProvider]);
 
   useEffect(() => {
-    if (externalPlayTick <= 0) return;
+    if (!isFullVideoAllowed || externalPlayTick <= 0) return;
     setData((prev) => {
       const next = { ...prev, views: prev.views + 2 };
       saveEngagement(videoId, next);
       return next;
     });
-  }, [externalPlayTick, videoId]);
+  }, [externalPlayTick, videoId, isFullVideoAllowed]);
 
   useEffect(() => {
+    if (!isFullVideoAllowed) return;
     const viewTimer = window.setInterval(() => {
       setData((prev) => {
         const next = { ...prev, views: prev.views + 1 };
@@ -739,7 +759,7 @@ export default function MovieEngagementBox({
     }, AUTO_VIEW_INTERVAL_MS);
 
     return () => window.clearInterval(viewTimer);
-  }, [videoId]);
+  }, [videoId, isFullVideoAllowed]);
 
   useEffect(() => {
     const likeTimer = window.setInterval(() => {
@@ -914,7 +934,37 @@ export default function MovieEngagementBox({
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 space-y-3">
-      {isAutoUnlocked && unlockedVideoUrl && (
+      {isVip && !isAutoUnlocked && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 space-y-2">
+          <div className="text-[11px] font-extrabold text-amber-300">
+            {isEn
+              ? `VIP Full Video Locked · Pay ${priceAmount.toLocaleString()} TZS to unlock`
+              : `Video Kamili ya VIP Imefungwa · Lipa ${priceAmount.toLocaleString()} TZS kufungua`}
+          </div>
+          <p className="text-[11px] text-amber-100/90">
+            {isEn
+              ? "Preview plays normally when available, while full video and download stay locked until exact payment is verified."
+              : "Kionjo hucheza kama kawaida kikiwepo, lakini video kamili na upakuaji hubaki vimefungwa mpaka malipo ya kiasi kamili yathibitishwe."}
+          </p>
+
+          {canPlayPreview && previewUrl && (
+            <div className="space-y-1 pt-1">
+              <div className="text-[10px] font-bold text-amber-200">
+                {isEn ? "🎬 Preview / Trailer" : "🎬 Kionjo / Trailer"}
+              </div>
+              <video
+                src={previewUrl}
+                controls
+                controlsList="nodownload"
+                playsInline
+                className="w-full rounded-lg bg-black"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {isFullVideoAllowed && isAutoUnlocked && unlockedVideoUrl && (
         <div className="rounded-xl border border-emerald-500/40 bg-zinc-900/90 p-2.5 space-y-2">
           <div className="text-[11px] font-bold text-emerald-300">
             {isEn
