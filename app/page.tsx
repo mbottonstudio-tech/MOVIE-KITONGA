@@ -295,24 +295,18 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
-function mergeUniqueMovies(primary: MovieItem[], secondary: MovieItem[]): MovieItem[] {
-  const seen = new Set<string>();
-  const merged: MovieItem[] = [];
-  for (const item of [...primary, ...secondary]) {
-    const key = `${String(item.id).trim().toLowerCase()}_${item.title
-      .trim()
-      .toLowerCase()}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      merged.push(item);
-    }
+function writeMoviesToStorage(list: MovieItem[]) {
+  if (typeof window === "undefined") return;
+  const serialized = JSON.stringify(list);
+  for (const key of STORAGE_KEYS) {
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {}
   }
-  return merged;
 }
 
 function readMoviesFromStorage(): MovieItem[] {
   if (typeof window === "undefined") return [];
-  let collected: MovieItem[] = [];
   for (const key of STORAGE_KEYS) {
     try {
       const raw = localStorage.getItem(key);
@@ -324,14 +318,13 @@ function readMoviesFromStorage(): MovieItem[] {
         ? parsed.movies
         : Array.isArray(parsed?.posts)
         ? parsed.posts
-        : [];
-      const normalized = normalizeMovies(list);
-      if (normalized.length > 0) {
-        collected = mergeUniqueMovies(collected, normalized);
+        : null;
+      if (Array.isArray(list)) {
+        return normalizeMovies(list);
       }
     } catch {}
   }
-  return collected;
+  return [];
 }
 
 function loadSiteSettings(): SiteSettings {
@@ -679,9 +672,8 @@ export default function HomePage() {
           ? data.movies
           : [];
         const remoteMovies = normalizeMovies(rawList);
-        if (remoteMovies.length > 0) {
-          finalMovies = mergeUniqueMovies(remoteMovies, localMovies);
-        }
+        finalMovies = remoteMovies;
+        writeMoviesToStorage(remoteMovies);
       }
     } catch {}
 
