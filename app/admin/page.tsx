@@ -166,6 +166,44 @@ function getPlayableTeaserUrl(url?: string): string {
   return url;
 }
 
+function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
+  const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
+  const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
+  const cleanEpisodes: EpisodeItem[] = rawEpisodes.map((ep, epIdx) => {
+    const e = (ep && typeof ep === "object" ? ep : {}) as Record<
+      string,
+      unknown
+    >;
+    return {
+      id: String(e.id ?? `ep_${idx}_${epIdx}`),
+      title: String(e.title ?? `Episode ${epIdx + 1}`),
+      url: String(e.url ?? ""),
+    };
+  });
+
+  return {
+    id: String(item.id ?? `post_${Date.now()}_${idx}`),
+    title: String(item.title ?? item.name ?? ""),
+    season: normalizeSeason(cat, String(item.season ?? "")),
+    year: String(item.year ?? "2026"),
+    access: item.access === "VIP" ? "VIP" : "Free",
+    status:
+      String(item.status ?? "PUBLISHED").toUpperCase() === "DRAFT"
+        ? "DRAFT"
+        : "PUBLISHED",
+    category: cat,
+    paymentLink: String(item.paymentLink ?? ""),
+    price: String(item.price ?? "TZS 2,000"),
+    poster: String(item.poster ?? item.thumbnail ?? ""),
+    videoUrl: String(item.videoUrl ?? item.url ?? ""),
+    teaserUrl: String(item.teaserUrl ?? ""),
+    description: String(item.description ?? ""),
+    featuredTop: Boolean(item.featuredTop),
+    episodes: cleanEpisodes,
+    createdAt: String(item.createdAt ?? new Date().toLocaleString()),
+  };
+}
+
 function loadSavedPosts(): AdminPost[] {
   if (typeof window === "undefined") return [];
   for (const key of STORAGE_KEYS) {
@@ -181,32 +219,15 @@ function loadSavedPosts(): AdminPost[] {
         ? parsed.movies
         : null;
       if (Array.isArray(list)) {
-        return list.map((item, idx) => {
-          const cat = normalizeCategoryName(
-            String(item.category ?? "Single movie")
-          );
-          return {
-            id: String(item.id ?? `post_${Date.now()}_${idx}`),
-            title: String(item.title ?? item.name ?? ""),
-            season: normalizeSeason(cat, String(item.season ?? "")),
-            year: String(item.year ?? "2026"),
-            access: item.access === "VIP" ? "VIP" : "Free",
-            status:
-              String(item.status ?? "PUBLISHED").toUpperCase() === "DRAFT"
-                ? "DRAFT"
-                : "PUBLISHED",
-            category: cat,
-            paymentLink: String(item.paymentLink ?? ""),
-            price: String(item.price ?? "TZS 2,000"),
-            poster: String(item.poster ?? item.thumbnail ?? ""),
-            videoUrl: String(item.videoUrl ?? item.url ?? ""),
-            teaserUrl: String(item.teaserUrl ?? ""),
-            description: String(item.description ?? ""),
-            featuredTop: Boolean(item.featuredTop),
-            episodes: Array.isArray(item.episodes) ? item.episodes : [],
-            createdAt: String(item.createdAt ?? new Date().toLocaleString()),
-          };
-        });
+        return list.map((item, idx) =>
+          sanitizePostItem(
+            (item && typeof item === "object" ? item : {}) as Record<
+              string,
+              unknown
+            >,
+            idx
+          )
+        );
       }
     } catch {}
   }
@@ -299,6 +320,8 @@ export default function AdminPage() {
   >("BELOW_PLAYER");
 
   useEffect(() => {
+    let active = true;
+
     try {
       const unlocked =
         sessionStorage.getItem(ADMIN_AUTH_STORAGE_KEY) === "granted";
@@ -310,15 +333,51 @@ export default function AdminPage() {
     }
 
     clearEngagementStorage();
-    const loaded = loadSavedPosts();
-    setPosts(loaded);
-    saveAllPosts(loaded);
+    const localLoaded = loadSavedPosts();
+    setPosts(localLoaded);
+    saveAllPosts(localLoaded);
+
     const loadedSettings = loadSettings();
     setSettings(loadedSettings);
     setPageMeta(
       loadedSettings.siteName,
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
+
+    async function fetchServerPosts() {
+      try {
+        const res = await fetch("/api/posts", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active || !Array.isArray(data?.posts)) return;
+
+        const cleanServerPosts = data.posts.map((item: unknown, idx: number) =>
+          sanitizePostItem(
+            (item && typeof item === "object" ? item : {}) as Record<
+              string,
+              unknown
+            >,
+            idx
+          )
+        );
+
+        if (cleanServerPosts.length > 0) {
+          setPosts(cleanServerPosts);
+          saveAllPosts(cleanServerPosts);
+        } else if (localLoaded.length > 0) {
+          await fetch("/api/posts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ posts: localLoaded }),
+          });
+        }
+      } catch {}
+    }
+
+    fetchServerPosts();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -327,6 +386,38 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
   }, [settings.siteName]);
+
+  async function syncPostsToServer(
+    nextPosts: AdminPost[],
+    successMsgSw: string,
+    successMsgEn: string
+  ) {
+    setPosts(nextPosts);
+    saveAllPosts(nextPosts);
+
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ posts: nextPosts }),
+      });
+      if (!res.ok) {
+        setNotice(
+          isEn
+            ? "Saved on this device, but server returned an error."
+            : "Imehifadhiwa kwenye kifaa hiki, lakini server imerudisha hitilafu."
+        );
+        return;
+      }
+      setNotice(isEn ? successMsgEn : successMsgSw);
+    } catch {
+      setNotice(
+        isEn
+          ? "Saved on this device; check connection or /api/posts."
+          : "Imehifadhiwa kwenye kifaa hiki; kagua mtandao au /api/posts."
+      );
+    }
+  }
 
   const handleUnlockAdmin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -555,7 +646,7 @@ export default function AdminPage() {
     setIsModalOpen(true);
   };
 
-  const handlePublish = (e: React.FormEvent) => {
+  const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setNotice(
@@ -596,14 +687,12 @@ export default function AdminPage() {
             ...updatedList.filter((p) => p.id !== editingPostId),
           ]
         : updatedList;
-      setPosts(ordered);
-      saveAllPosts(ordered);
       resetForm();
       setIsModalOpen(false);
-      setNotice(
-        isEn
-          ? "Post updated successfully!"
-          : "Mabadiliko ya chapisho yamehifadhiwa vizuri!"
+      await syncPostsToServer(
+        ordered,
+        "Mabadiliko ya chapisho yamehifadhiwa kwenye server!",
+        "Post updated and synced to server!"
       );
       return;
     }
@@ -628,21 +717,17 @@ export default function AdminPage() {
     };
 
     const updated = [newPost, ...posts];
-    setPosts(updated);
-    saveAllPosts(updated);
     resetForm();
     setIsModalOpen(false);
-    setNotice(
-      isEn
-        ? "Post published! Open View Web to see it live."
-        : "Chapisho limehifadhiwa vizuri! Unaweza kuangalia View Web."
+    await syncPostsToServer(
+      updated,
+      "Chapisho limehifadhiwa kwenye server! Sasa linaonekana kwenye vifaa vyote.",
+      "Post published and synced to server! Visible across devices."
     );
   };
 
-  const handleDeletePost = (id: string) => {
+  const handleDeletePost = async (id: string) => {
     const updated = posts.filter((p) => p.id !== id);
-    setPosts(updated);
-    saveAllPosts(updated);
     if (editingPostId === id) {
       resetForm();
       setIsModalOpen(false);
@@ -650,7 +735,11 @@ export default function AdminPage() {
     if (teaserPost?.id === id) {
       setTeaserPost(null);
     }
-    setNotice(isEn ? "Post deleted!" : "Chapisho limefutwa!");
+    await syncPostsToServer(
+      updated,
+      "Chapisho limefutwa kwenye server!",
+      "Post deleted and synced to server!"
+    );
   };
 
   if (!authChecked) {
