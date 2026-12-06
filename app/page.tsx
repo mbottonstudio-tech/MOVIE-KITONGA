@@ -78,6 +78,13 @@ type PendingPaymentOrder = {
   updatedAt: number;
 };
 
+type MemberAccount = {
+  identifier: string; // Simu au email (hiari)
+  memberKey: string;
+  paidIds: string[];
+  updatedAt: number;
+};
+
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
   "movie_kitonga_movies_v1",
@@ -90,6 +97,8 @@ const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
 const ADULT_ROTATION_KEY = "movie_kitonga_adult_rotation_v1";
 const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
 const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
+const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
+const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
 const DEFAULT_LOGO_PATH = "/GridArt_20260310_173005331_3.png";
 const SUPPORT_EMAIL = "mbottonstudio@gmail.com";
 const R2_PUBLIC_BASE =
@@ -286,8 +295,24 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
+function mergeUniqueMovies(primary: MovieItem[], secondary: MovieItem[]): MovieItem[] {
+  const seen = new Set<string>();
+  const merged: MovieItem[] = [];
+  for (const item of [...primary, ...secondary]) {
+    const key = `${String(item.id).trim().toLowerCase()}_${item.title
+      .trim()
+      .toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 function readMoviesFromStorage(): MovieItem[] {
   if (typeof window === "undefined") return [];
+  let collected: MovieItem[] = [];
   for (const key of STORAGE_KEYS) {
     try {
       const raw = localStorage.getItem(key);
@@ -302,11 +327,11 @@ function readMoviesFromStorage(): MovieItem[] {
         : [];
       const normalized = normalizeMovies(list);
       if (normalized.length > 0) {
-        return normalized;
+        collected = mergeUniqueMovies(collected, normalized);
       }
     } catch {}
   }
-  return [];
+  return collected;
 }
 
 function loadSiteSettings(): SiteSettings {
@@ -350,6 +375,60 @@ function savePaidVideos(ids: string[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(PAID_VIDEOS_KEY, JSON.stringify(ids));
+  } catch {}
+}
+
+function buildMemberKey(rawInput: string): string {
+  return rawInput.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+function loadMemberVaults(): Record<string, string[]> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(MEMBER_VAULTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveMemberVaults(vaults: Record<string, string[]>) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(MEMBER_VAULTS_KEY, JSON.stringify(vaults));
+  } catch {}
+}
+
+function loadMemberAccount(): MemberAccount | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(MEMBER_ACCOUNT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.memberKey) {
+      return null;
+    }
+    return {
+      identifier: String(parsed.identifier || ""),
+      memberKey: String(parsed.memberKey),
+      paidIds: Array.isArray(parsed.paidIds) ? parsed.paidIds.map(String) : [],
+      updatedAt: Number(parsed.updatedAt || Date.now()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveMemberAccount(account: MemberAccount | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!account) {
+      localStorage.removeItem(MEMBER_ACCOUNT_KEY);
+      return;
+    }
+    localStorage.setItem(MEMBER_ACCOUNT_KEY, JSON.stringify(account));
   } catch {}
 }
 
@@ -482,6 +561,13 @@ export default function HomePage() {
   >({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
+
+  // Kidude cha hiari cha kujisajili / kuingia ili kuhifadhi video zilizolipiwa kwa muda mrefu
+  const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
+  const [memberBoxOpen, setMemberBoxOpen] = useState(false);
+  const [memberInput, setMemberInput] = useState("");
+  const [memberStatusMsg, setMemberStatusMsg] = useState("");
+
   const [adultUnlocked, setAdultUnlocked] = useState(false);
   const [pendingAdultMovie, setPendingAdultMovie] = useState<MovieItem | null>(
     null
@@ -513,14 +599,97 @@ export default function HomePage() {
     setSwapChoices(q.swapChoices);
   }, []);
 
-  const syncFromStorage = useCallback(() => {
+  const syncRemoteMemberVault = useCallback(
+    async (memberKey: string, currentPaidIds: string[]) => {
+      if (!memberKey) return;
+      try {
+        const res = await fetch(
+          `/api/member-vault?memberKey=${encodeURIComponent(memberKey)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const payload = await res.json();
+        const remoteIds: string[] = Array.isArray(payload?.paidIds)
+          ? payload.paidIds.map(String)
+          : [];
+        const mergedIds = Array.from(new Set([...currentPaidIds, ...remoteIds]));
+
+        setPaidVideoIds(mergedIds);
+        savePaidVideos(mergedIds);
+
+        const vaults = loadMemberVaults();
+        vaults[memberKey] = mergedIds;
+        saveMemberVaults(vaults);
+
+        setMemberAccount((prev) => {
+          if (!prev || prev.memberKey !== memberKey) return prev;
+          const updated: MemberAccount = {
+            ...prev,
+            paidIds: mergedIds,
+            updatedAt: Date.now(),
+          };
+          saveMemberAccount(updated);
+          return updated;
+        });
+
+        if (mergedIds.length > remoteIds.length) {
+          await fetch("/api/member-vault", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              memberKey,
+              paidIds: mergedIds,
+            }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Hifadhi ya ndani inaendelea kufanya kazi hata mtandao ukichelewa
+      }
+    },
+    []
+  );
+
+  const syncFromStorage = useCallback(async () => {
     const loadedSettings = loadSiteSettings();
     setSettings(loadedSettings);
     document.documentElement.lang = loadedSettings.language;
-    setPaidVideoIds(loadPaidVideos());
+
+    const savedMember = loadMemberAccount();
+    setMemberAccount(savedMember);
+
+    let activePaidIds = loadPaidVideos();
+    if (savedMember) {
+      const vaults = loadMemberVaults();
+      const memberSavedIds = vaults[savedMember.memberKey] || savedMember.paidIds || [];
+      activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
+      savePaidVideos(activePaidIds);
+    }
+    setPaidVideoIds(activePaidIds);
     setPaymentOrders(loadPaymentOrders());
 
-    const found = readMoviesFromStorage();
+    let found = readMoviesFromStorage();
+
+    // Vuta post za pamoja kutoka /api/posts ili wageni na vifaa vyote vione post
+    try {
+      const res = await fetch("/api/posts", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        const rawList = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.posts)
+          ? data.posts
+          : Array.isArray(data?.movies)
+          ? data.movies
+          : [];
+        const remoteMovies = normalizeMovies(rawList);
+        if (remoteMovies.length > 0) {
+          found = mergeUniqueMovies(remoteMovies, found);
+        }
+      }
+    } catch {
+      // Tumia orodha ya ndani iwapo /api/posts haipatikani
+    }
+
     setMovies(found);
 
     setSelectedMovie((prev) => {
@@ -539,7 +708,11 @@ export default function HomePage() {
       }
       return next;
     });
-  }, []);
+
+    if (savedMember?.memberKey) {
+      syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
+    }
+  }, [syncRemoteMemberVault]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -552,7 +725,7 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromStorage, 3000);
+    const syncTimer = window.setInterval(syncFromStorage, 5000);
 
     const handleStorageEvent = () => {
       syncFromStorage();
@@ -604,16 +777,110 @@ export default function HomePage() {
     saveSiteSettings(next);
   };
 
-  const addPaidVideoAuto = useCallback((movieId: string | number) => {
-    const idStr = String(movieId);
-    if (!idStr) return;
-    setPaidVideoIds((prev) => {
-      if (prev.includes(idStr)) return prev;
-      const next = [...prev, idStr];
-      savePaidVideos(next);
-      return next;
-    });
-  }, []);
+  const persistPaidIdsForMember = useCallback(
+    (nextIds: string[], activeAcc: MemberAccount | null) => {
+      savePaidVideos(nextIds);
+      if (activeAcc?.memberKey) {
+        const vaults = loadMemberVaults();
+        vaults[activeAcc.memberKey] = nextIds;
+        saveMemberVaults(vaults);
+
+        const updatedAcc: MemberAccount = {
+          ...activeAcc,
+          paidIds: nextIds,
+          updatedAt: Date.now(),
+        };
+        setMemberAccount(updatedAcc);
+        saveMemberAccount(updatedAcc);
+
+        fetch("/api/member-vault", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            memberKey: activeAcc.memberKey,
+            paidIds: nextIds,
+          }),
+        }).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const addPaidVideoAuto = useCallback(
+    (movieId: string | number) => {
+      const idStr = String(movieId);
+      if (!idStr) return;
+      setPaidVideoIds((prev) => {
+        if (prev.includes(idStr)) return prev;
+        const next = [...prev, idStr];
+        persistPaidIdsForMember(next, memberAccount);
+        return next;
+      });
+    },
+    [memberAccount, persistPaidIdsForMember]
+  );
+
+  const removePaidVideo = useCallback(
+    (movieId: string | number) => {
+      const idStr = String(movieId);
+      setPaidVideoIds((prev) => {
+        const next = prev.filter((item) => item !== idStr);
+        persistPaidIdsForMember(next, memberAccount);
+        return next;
+      });
+    },
+    [memberAccount, persistPaidIdsForMember]
+  );
+
+  const handleOptionalMemberSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = memberInput.trim();
+    const key = buildMemberKey(cleanId);
+    if (!key) {
+      setMemberStatusMsg(
+        isEn
+          ? "Optional: enter your phone or email to save paid videos long-term."
+          : "Ni ya hiari: weka namba ya simu au email ili kuhifadhi video zako ulizolipia kwa muda mrefu."
+      );
+      return;
+    }
+
+    const vaults = loadMemberVaults();
+    const existingVaultIds = vaults[key] || [];
+    const mergedIds = Array.from(new Set([...paidVideoIds, ...existingVaultIds]));
+
+    const newAcc: MemberAccount = {
+      identifier: cleanId,
+      memberKey: key,
+      paidIds: mergedIds,
+      updatedAt: Date.now(),
+    };
+
+    setMemberAccount(newAcc);
+    saveMemberAccount(newAcc);
+    setPaidVideoIds(mergedIds);
+    savePaidVideos(mergedIds);
+    vaults[key] = mergedIds;
+    saveMemberVaults(vaults);
+    setMemberInput("");
+    setMemberStatusMsg(
+      isEn
+        ? `Signed in (${cleanId}). Your paid videos are saved for future visits.`
+        : `Umejisajili/kuingia (${cleanId}). Video zako ulizolipia zimehifadhiwa kwa ajili ya siku zijazo.`
+    );
+
+    await syncRemoteMemberVault(key, mergedIds);
+  };
+
+  const handleOptionalMemberSignOut = () => {
+    setMemberAccount(null);
+    saveMemberAccount(null);
+    setMemberStatusMsg(
+      isEn
+        ? "Signed out of optional account. Free browsing remains open."
+        : "Umetoka kwenye akaunti ya hiari. Utazamaji wa kawaida unaendelea kama kawaida."
+    );
+  };
 
   const ensureOrderForMovie = useCallback(
     (movie: MovieItem): PendingPaymentOrder => {
@@ -623,7 +890,9 @@ export default function HomePage() {
 
       const created: PendingPaymentOrder = {
         orderId: `MK_${idStr}_${Date.now()}`,
-        customerRef: `CUST_${idStr}`,
+        customerRef: memberAccount?.memberKey
+          ? `${memberAccount.memberKey}_${idStr}`
+          : `CUST_${idStr}`,
         amount: parseExactPrice(movie.price),
         updatedAt: Date.now(),
       };
@@ -636,17 +905,8 @@ export default function HomePage() {
 
       return created;
     },
-    [paymentOrders]
+    [paymentOrders, memberAccount]
   );
-
-  const removePaidVideo = useCallback((movieId: string | number) => {
-    const idStr = String(movieId);
-    setPaidVideoIds((prev) => {
-      const next = prev.filter((item) => item !== idStr);
-      savePaidVideos(next);
-      return next;
-    });
-  }, []);
 
   const resetAdultPrompt = (seedOffset: number) => {
     setAgeInput("");
@@ -823,6 +1083,23 @@ export default function HomePage() {
     ? autoUnlockedUrls[activeMovieIdStr]
     : undefined;
 
+  const isCurrentMoviePaid = activeMovie
+    ? isPaidAccess(activeMovie.access)
+    : false;
+  const isCurrentMovieUnlocked = activeMovie
+    ? !isCurrentMoviePaid ||
+      Boolean(activeUnlockedUrl) ||
+      paidVideoIds.includes(activeMovieIdStr)
+    : false;
+
+  const canPlayTeaserOnly = Boolean(
+    activeMovie &&
+      isCurrentMoviePaid &&
+      !isCurrentMovieUnlocked &&
+      playerMode === "TEASER" &&
+      activeMovie.teaserUrl
+  );
+
   const heroMovie =
     activeMovie ||
     bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] ||
@@ -843,43 +1120,44 @@ export default function HomePage() {
   const heroCategoryBadgeText = formatCategoryLabel(heroMovie?.category, isEn);
 
   const rawVideoSource = activeMovie
-    ? activeUnlockedUrl ||
-      (playerMode === "TEASER" && activeMovie.teaserUrl
-        ? activeMovie.teaserUrl
-        : playerMode === "EPISODE" && activeEpisodeUrl
-        ? activeEpisodeUrl
-        : activeMovie.videoUrl ||
-          activeMovie.embedUrl ||
-          activeMovie.fileName ||
-          "")
+    ? isCurrentMovieUnlocked
+      ? activeUnlockedUrl ||
+        (playerMode === "TEASER" && activeMovie.teaserUrl
+          ? activeMovie.teaserUrl
+          : playerMode === "EPISODE" && activeEpisodeUrl
+          ? activeEpisodeUrl
+          : activeMovie.videoUrl ||
+            activeMovie.embedUrl ||
+            activeMovie.fileName ||
+            "")
+      : canPlayTeaserOnly
+      ? activeMovie.teaserUrl || ""
+      : ""
     : "";
 
   const activeVideoSrc = resolveR2VideoUrl(
     rawVideoSource,
-    activeMovie?.fileName
+    isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
 
-  const downloadTarget = activeMovie
-    ? activeMovie.downloadUrl ||
-      activeMovie.videoUrl ||
-      activeMovie.fileName ||
-      activeMovie.episodes?.[0]?.url ||
-      activeVideoSrc ||
-      ""
-    : "";
+  const downloadTarget =
+    activeMovie && isCurrentMovieUnlocked
+      ? activeMovie.downloadUrl ||
+        activeMovie.videoUrl ||
+        activeMovie.fileName ||
+        activeMovie.episodes?.[0]?.url ||
+        activeVideoSrc ||
+        ""
+      : "";
 
   const directDownloadUrl = resolveR2VideoUrl(
     downloadTarget,
-    activeMovie?.fileName
+    isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
   const downloadFileName = buildMp4FileName(activeMovie?.title);
 
   const handleDirectDownload = () => {
-    if (!directDownloadUrl || isDownloading) return;
-
-    if (activeMovie) {
-      addPaidVideoAuto(activeMovie.id);
-    }
+    if (!directDownloadUrl || !isCurrentMovieUnlocked || isDownloading) return;
 
     setIsDownloading(true);
 
@@ -1053,6 +1331,24 @@ export default function HomePage() {
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <button
                 type="button"
+                onClick={() => setMemberBoxOpen((prev) => !prev)}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  memberAccount
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                    : darkMode
+                    ? "border-zinc-700 bg-zinc-900 text-amber-300 hover:bg-zinc-800"
+                    : "border-[#d4cfc4] bg-[#f7f6f2] text-amber-800 hover:bg-[#e5e1d7]"
+                }`}
+              >
+                {memberAccount
+                  ? `👤 ${memberAccount.identifier}`
+                  : isEn
+                  ? "👤 Optional Account"
+                  : "👤 Akaunti (Hiari)"}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleToggleLanguage}
                 className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
                   darkMode
@@ -1082,6 +1378,66 @@ export default function HomePage() {
               </button>
             </div>
           </div>
+
+          {memberBoxOpen && (
+            <div
+              className={`rounded-xl border p-3 space-y-2 ${
+                darkMode
+                  ? "border-amber-500/35 bg-zinc-900/90"
+                  : "border-[#d8d3c8] bg-[#f7f6f2]"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold">
+                  {isEn
+                    ? "Optional Sign-In: keep your paid videos accessible even after years or on another session."
+                    : "Kujisajili ni kwa hiari: hifadhi video zako ulizolipia ili zipatikane hata miaka ikipita au kwenye session nyingine."}
+                </p>
+                {memberAccount && (
+                  <button
+                    type="button"
+                    onClick={handleOptionalMemberSignOut}
+                    className="rounded border border-zinc-700 px-2 py-0.5 text-[10px] font-semibold hover:bg-zinc-800 cursor-pointer shrink-0"
+                  >
+                    {isEn ? "Sign Out" : "Toka"}
+                  </button>
+                )}
+              </div>
+
+              <form
+                onSubmit={handleOptionalMemberSignIn}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <input
+                  type="text"
+                  value={memberInput}
+                  onChange={(e) => setMemberInput(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? "Phone or email (optional, e.g. 0712... or name@email.com)"
+                      : "Simu au email (hiari, mf. 0712... au jina@email.com)"
+                  }
+                  className={`flex-1 rounded-lg border px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-950 text-white placeholder:text-zinc-500"
+                      : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
+                  }`}
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer shrink-0"
+                >
+                  {isEn ? "Save / Sign In" : "Hifadhi / Ingia"}
+                </button>
+              </form>
+
+              {memberStatusMsg && (
+                <p className="text-[11px] font-semibold text-emerald-400">
+                  {memberStatusMsg}
+                </p>
+              )}
+            </div>
+          )}
 
           <input
             type="text"
@@ -1473,7 +1829,7 @@ export default function HomePage() {
                 </button>
               </div>
 
-              {isPaidAccess(activeMovie.access) && !activeUnlockedUrl && activeOrder && (
+              {isCurrentMoviePaid && !isCurrentMovieUnlocked && activeOrder && (
                 <div
                   className={`rounded-xl border px-3 py-2 text-[11px] ${
                     darkMode
@@ -1482,8 +1838,8 @@ export default function HomePage() {
                   }`}
                 >
                   {isEn
-                    ? `Exact amount required: ${activeOrder.amount} TZS · Order: ${activeOrder.orderId} · Unlocks automatically once exact payment is confirmed.`
-                    : `Lipa kiasi kamili: ${activeOrder.amount} TZS · Oda: ${activeOrder.orderId} · Video itafunguka auto mara malipo kamili yakithibitishwa.`}
+                    ? `Exact amount required: ${activeOrder.amount} TZS · Order: ${activeOrder.orderId} · Full video & download unlock automatically once exact payment is confirmed (teaser plays normally if available).`
+                    : `Lipa kiasi kamili: ${activeOrder.amount} TZS · Oda: ${activeOrder.orderId} · Video kamili na Download zitafunguka auto malipo kamili yakithibitishwa (kionjo hucheza kama kawaida kikiwepo).`}
                 </div>
               )}
 
@@ -1494,19 +1850,21 @@ export default function HomePage() {
                     src={activeVideoSrc}
                     poster={resolveImageUrl(activeMovie.poster) || undefined}
                     controls
+                    controlsList={!isCurrentMovieUnlocked ? "nodownload" : undefined}
                     autoPlay={Boolean(activeUnlockedUrl)}
                     playsInline
                     preload="metadata"
-                    onPlay={() => {
-                      if (isPaidAccess(activeMovie.access)) {
-                        addPaidVideoAuto(activeMovie.id);
-                      }
-                    }}
                     className="h-full w-full object-contain"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
-                    {isEn ? "No video link." : "Hakuna video."}
+                    {isCurrentMoviePaid && !isCurrentMovieUnlocked
+                      ? isEn
+                        ? "Full VIP video is locked until exact payment is verified."
+                        : "Video kamili ya VIP imefungwa mpaka malipo ya kiasi kamili yathibitishwe."
+                      : isEn
+                      ? "No video link."
+                      : "Hakuna video."}
                   </div>
                 )}
               </div>
@@ -1530,72 +1888,75 @@ export default function HomePage() {
                     </button>
                   )}
 
+                  {isCurrentMovieUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlayerMode("MAIN");
+                        setPlayTick((prev) => prev + 1);
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        playerMode === "MAIN"
+                          ? "bg-amber-500 text-black"
+                          : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                      }`}
+                    >
+                      {isEn ? "Full" : "Kamili"}
+                    </button>
+                  )}
+                </div>
+
+                {isCurrentMovieUnlocked && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setPlayerMode("MAIN");
-                      setPlayTick((prev) => prev + 1);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                      playerMode === "MAIN"
-                        ? "bg-amber-500 text-black"
-                        : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                    }`}
+                    onClick={handleDirectDownload}
+                    disabled={isDownloading || !directDownloadUrl}
+                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
                   >
-                    {isEn ? "Full" : "Kamili"}
+                    ⬇{" "}
+                    {isDownloading
+                      ? isEn
+                        ? "Downloading..."
+                        : "Inapakua..."
+                      : isEn
+                      ? "Download"
+                      : "Pakua"}
                   </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleDirectDownload}
-                  disabled={isDownloading || !directDownloadUrl}
-                  className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
-                >
-                  ⬇{" "}
-                  {isDownloading
-                    ? isEn
-                      ? "Downloading..."
-                      : "Inapakua..."
-                    : isEn
-                    ? "Download"
-                    : "Pakua"}
-                </button>
+                )}
               </div>
 
-              {activeMovie.episodes && activeMovie.episodes.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {activeMovie.episodes.map((ep, index) => {
-                    const epUrl = resolveR2VideoUrl(ep.url);
-                    const isSelectedEp =
-                      playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
-                    return (
-                      <button
-                        key={ep.id || `${ep.title}-${index}`}
-                        type="button"
-                        onClick={() => {
-                          if (isPaidAccess(activeMovie.access)) {
-                            addPaidVideoAuto(activeMovie.id);
-                          }
-                          setPlayerMode("EPISODE");
-                          setActiveEpisodeUrl(epUrl);
-                          setPlayTick((prev) => prev + 1);
-                        }}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                          isSelectedEp
-                            ? "bg-amber-500 text-black"
-                            : darkMode
-                            ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                            : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
-                        }`}
-                      >
-                        {ep.title ||
-                          `${isEn ? "Ep" : "Kip"} ${index + 1}`}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              {isCurrentMovieUnlocked &&
+                activeMovie.episodes &&
+                activeMovie.episodes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {activeMovie.episodes.map((ep, index) => {
+                      const epUrl = resolveR2VideoUrl(ep.url);
+                      const isSelectedEp =
+                        playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
+                      return (
+                        <button
+                          key={ep.id || `${ep.title}-${index}`}
+                          type="button"
+                          onClick={() => {
+                            setPlayerMode("EPISODE");
+                            setActiveEpisodeUrl(epUrl);
+                            setPlayTick((prev) => prev + 1);
+                          }}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                            isSelectedEp
+                              ? "bg-amber-500 text-black"
+                              : darkMode
+                              ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                              : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
+                          }`}
+                        >
+                          {ep.title ||
+                            `${isEn ? "Ep" : "Kip"} ${index + 1}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
               {activeMovie.description && (
                 <p
@@ -1621,6 +1982,10 @@ export default function HomePage() {
                   description={activeMovie.description}
                   language={settings.language}
                   externalPlayTick={playTick}
+                  isVip={isCurrentMoviePaid}
+                  isPaid={isCurrentMovieUnlocked}
+                  priceAmount={parseExactPrice(activeMovie.price)}
+                  previewUrl={resolveR2VideoUrl(activeMovie.teaserUrl)}
                   orderId={activeOrder?.orderId}
                   customerRef={activeOrder?.customerRef}
                   onVideoUnlocked={(unlockedUrl) => {
