@@ -44,29 +44,43 @@ function hasRedisEnv(): boolean {
   );
 }
 
+async function runUpstashCommand(command: unknown[]): Promise<unknown> {
+  const baseUrl = process.env.UPSTASH_REDIS_REST_URL!.trim().replace(/\/+$/, "");
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN!.trim();
+
+  const res = await fetch(baseUrl, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(command),
+    cache: "no-store",
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Hitilafu ya Upstash Redis (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  if (data?.error) {
+    throw new Error(`Upstash error: ${data.error}`);
+  }
+
+  return data?.result;
+}
+
 async function readPostsFromStore(): Promise<AdminPost[]> {
   if (!hasRedisEnv()) {
     return getMemoryFallback();
   }
 
-  const url = `${process.env.UPSTASH_REDIS_REST_URL}/get/${POSTS_KEY}`;
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
-    },
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    throw new Error("Imeshindwa kusoma machapisho kutoka Redis");
-  }
-
-  const data = await res.json();
-  if (!data?.result) return [];
+  const result = await runUpstashCommand(["GET", POSTS_KEY]);
+  if (!result) return [];
 
   try {
-    const parsed =
-      typeof data.result === "string" ? JSON.parse(data.result) : data.result;
+    const parsed = typeof result === "string" ? JSON.parse(result) : result;
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -79,20 +93,7 @@ async function writePostsToStore(posts: AdminPost[]): Promise<void> {
     return;
   }
 
-  const url = `${process.env.UPSTASH_REDIS_REST_URL}/set/${POSTS_KEY}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(posts),
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    throw new Error("Imeshindwa kuhifadhi machapisho kwenye Redis");
-  }
+  await runUpstashCommand(["SET", POSTS_KEY, JSON.stringify(posts)]);
 }
 
 export async function GET() {
