@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import MovieEngagementBox, {
   EngagementStatsSnapshot,
   formatShortCount,
@@ -170,7 +170,7 @@ function isPaidAccess(access?: string): boolean {
 function parseExactPrice(price?: string): number {
   const numeric = Number(String(price || "").replace(/[^0-9.]/g, ""));
   if (!Number.isFinite(numeric) || numeric < 100) {
-    return 100;
+    return 1500;
   }
   return Math.round(numeric);
 }
@@ -554,6 +554,8 @@ export default function HomePage() {
   >({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
+  const [paymentNotice, setPaymentNotice] = useState("");
+  const engagementSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -905,6 +907,7 @@ export default function HomePage() {
   };
 
   const openMovieDirectly = (movie: MovieItem) => {
+    setPaymentNotice("");
     if (isPaidAccess(movie.access)) {
       ensureOrderForMovie(movie);
     }
@@ -924,6 +927,33 @@ export default function HomePage() {
       return;
     }
     openMovieDirectly(movie);
+  };
+
+  const handlePayVipClick = (movie: MovieItem, amountTzs: number) => {
+    const order = ensureOrderForMovie(movie);
+    const externalPayUrl = (movie.paymentLink || "").trim();
+
+    setPaymentNotice(
+      isEn
+        ? `Payment ready for ${amountTzs.toLocaleString()} TZS (${order.orderId}).`
+        : `Malipo ya ${amountTzs.toLocaleString()} TZS yameandaliwa (${order.orderId}).`
+    );
+
+    if (
+      externalPayUrl &&
+      (externalPayUrl.startsWith("http://") ||
+        externalPayUrl.startsWith("https://"))
+    ) {
+      window.open(externalPayUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    if (engagementSectionRef.current) {
+      engagementSectionRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -1078,6 +1108,9 @@ export default function HomePage() {
       Boolean(activeUnlockedUrl) ||
       paidVideoIds.includes(activeMovieIdStr)
     : false;
+  const currentMoviePriceTzs = activeMovie
+    ? activeOrder?.amount ?? parseExactPrice(activeMovie.price)
+    : 1500;
 
   const canPlayTeaserOnly = Boolean(
     activeMovie &&
@@ -1097,10 +1130,9 @@ export default function HomePage() {
   const isLongHeroTitle = heroHeadingText.length > 18;
 
   const isHeroPaid = heroMovie ? isPaidAccess(heroMovie.access) : false;
+  const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 1500;
   const heroAccessBadgeText = isHeroPaid
-    ? isEn
-      ? "VIP · Paid"
-      : "VIP · Kulipia"
+    ? `VIP · ${heroPriceTzs.toLocaleString()} TZS`
     : isEn
     ? "Free"
     : "Bure";
@@ -1560,9 +1592,7 @@ export default function HomePage() {
             </div>
 
             <h2 className="text-sm sm:text-base font-black">
-              {isEn
-                ? "Adults 18+ only."
-                : "Kwa watu wazima pekee (18+)."}
+              {isEn ? "Adults 18+ only." : "Kwa watu wazima pekee (18+)."}
             </h2>
 
             {isUnderAgeBlocked ? (
@@ -1805,7 +1835,10 @@ export default function HomePage() {
 
                 <button
                   type="button"
-                  onClick={() => setSelectedMovie(null)}
+                  onClick={() => {
+                    setSelectedMovie(null);
+                    setPaymentNotice("");
+                  }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
                       ? "border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
@@ -1816,17 +1849,41 @@ export default function HomePage() {
                 </button>
               </div>
 
-              {isCurrentMoviePaid && !isCurrentMovieUnlocked && activeOrder && (
+              {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
                 <div
-                  className={`rounded-xl border px-3 py-2 text-[11px] ${
+                  className={`relative z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 ${
                     darkMode
-                      ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
-                      : "border-amber-600/35 bg-amber-100/80 text-amber-950"
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-100"
+                      : "border-amber-600/40 bg-amber-100/85 text-amber-950"
                   }`}
                 >
-                  {isEn
-                    ? `Exact amount required: ${activeOrder.amount} TZS · Order: ${activeOrder.orderId} · Full video & download unlock automatically once exact payment is confirmed (teaser plays normally if available).`
-                    : `Lipa kiasi kamili: ${activeOrder.amount} TZS · Oda: ${activeOrder.orderId} · Video kamili na Download zitafunguka auto malipo kamili yakithibitishwa (kionjo hucheza kama kawaida kikiwepo).`}
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="text-xs font-extrabold text-amber-400">
+                      {isEn ? "VIP Content" : "Maudhui ya VIP"}
+                    </p>
+                    <p className="text-[11px]">
+                      {isEn
+                        ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS.`
+                        : `Fungua filamu kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS.`}
+                    </p>
+                    {paymentNotice && (
+                      <p className="text-[11px] font-bold text-emerald-400">
+                        {paymentNotice}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                    }
+                    className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
+                  >
+                    {isEn
+                      ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                  </button>
                 </div>
               )}
 
@@ -1847,8 +1904,8 @@ export default function HomePage() {
                   <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
                     {isCurrentMoviePaid && !isCurrentMovieUnlocked
                       ? isEn
-                        ? "Full VIP video is locked until exact payment is verified."
-                        : "Video kamili ya VIP imefungwa mpaka malipo ya kiasi kamili yathibitishwe."
+                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
                       : isEn
                       ? "No video link."
                       : "Hakuna video."}
@@ -1961,7 +2018,7 @@ export default function HomePage() {
                 </div>
               )}
 
-              <div className="pt-2">
+              <div ref={engagementSectionRef} className="pt-2">
                 <MovieEngagementBox
                   videoId={String(activeMovie.id)}
                   movieTitle={activeMovie.title}
@@ -1971,7 +2028,7 @@ export default function HomePage() {
                   externalPlayTick={playTick}
                   isVip={isCurrentMoviePaid}
                   isPaid={isCurrentMovieUnlocked}
-                  priceAmount={parseExactPrice(activeMovie.price)}
+                  priceAmount={currentMoviePriceTzs}
                   previewUrl={resolveR2VideoUrl(activeMovie.teaserUrl)}
                   orderId={activeOrder?.orderId}
                   customerRef={activeOrder?.customerRef}
@@ -2081,6 +2138,7 @@ export default function HomePage() {
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                 {filteredMovies.map((movie) => {
                   const isPaid = isPaidAccess(movie.access);
+                  const moviePriceTzs = parseExactPrice(movie.price);
                   const viewsCount =
                     viewsMap[String(movie.id)] ?? getSyncedMovieViews(movie);
                   const cardPosterSrc = resolveImageUrl(movie.poster);
@@ -2128,9 +2186,7 @@ export default function HomePage() {
                             }`}
                           >
                             {isPaid
-                              ? isEn
-                                ? "VIP"
-                                : "VIP"
+                              ? `VIP · ${moviePriceTzs.toLocaleString()} TZS`
                               : isEn
                               ? "Free"
                               : "Bure"}
