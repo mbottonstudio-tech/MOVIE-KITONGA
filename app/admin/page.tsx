@@ -59,6 +59,7 @@ type EngagementSummary = {
 
 const ADMIN_PASSCODE = "20031120";
 const ADMIN_AUTH_STORAGE_KEY = "movie_kitonga_admin_unlocked_v1";
+const SERVER_SYNCED_FLAG_KEY = "movie_kitonga_server_synced_v1";
 
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
@@ -166,20 +167,31 @@ function getPlayableTeaserUrl(url?: string): string {
   return url;
 }
 
+function isBlobUrl(url: string): boolean {
+  return url.trim().startsWith("blob:");
+}
+
 function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
   const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
-  const cleanEpisodes: EpisodeItem[] = rawEpisodes.map((ep, epIdx) => {
-    const e = (ep && typeof ep === "object" ? ep : {}) as Record<
-      string,
-      unknown
-    >;
-    return {
-      id: String(e.id ?? `ep_${idx}_${epIdx}`),
-      title: String(e.title ?? `Episode ${epIdx + 1}`),
-      url: String(e.url ?? ""),
-    };
-  });
+  const cleanEpisodes: EpisodeItem[] = rawEpisodes
+    .map((ep, epIdx) => {
+      const e = (ep && typeof ep === "object" ? ep : {}) as Record<
+        string,
+        unknown
+      >;
+      const rawUrl = String(e.url ?? "");
+      return {
+        id: String(e.id ?? `ep_${idx}_${epIdx}`),
+        title: String(e.title ?? `Episode ${epIdx + 1}`),
+        url: isBlobUrl(rawUrl) ? "" : rawUrl,
+      };
+    })
+    .filter((ep) => ep.title.trim() || ep.url.trim());
+
+  const rawPoster = String(item.poster ?? item.thumbnail ?? "");
+  const rawVideo = String(item.videoUrl ?? item.url ?? "");
+  const rawTeaser = String(item.teaserUrl ?? "");
 
   return {
     id: String(item.id ?? `post_${Date.now()}_${idx}`),
@@ -194,9 +206,9 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
     category: cat,
     paymentLink: String(item.paymentLink ?? ""),
     price: String(item.price ?? "TZS 2,000"),
-    poster: String(item.poster ?? item.thumbnail ?? ""),
-    videoUrl: String(item.videoUrl ?? item.url ?? ""),
-    teaserUrl: String(item.teaserUrl ?? ""),
+    poster: isBlobUrl(rawPoster) ? "" : rawPoster,
+    videoUrl: isBlobUrl(rawVideo) ? "" : rawVideo,
+    teaserUrl: isBlobUrl(rawTeaser) ? "" : rawTeaser,
     description: String(item.description ?? ""),
     featuredTop: Boolean(item.featuredTop),
     episodes: cleanEpisodes,
@@ -288,6 +300,7 @@ export default function AdminPage() {
   const [teaserPost, setTeaserPost] = useState<AdminPost | null>(null);
   const [darkMode, setDarkMode] = useState(true);
   const [notice, setNotice] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
 
   const [title, setTitle] = useState("");
   const [season, setSeason] = useState("");
@@ -318,6 +331,8 @@ export default function AdminPage() {
   const [newAdPlacement, setNewAdPlacement] = useState<
     "HEADER" | "BELOW_PLAYER" | "FOOTER"
   >("BELOW_PLAYER");
+
+  const isEn = settings.language === "en";
 
   useEffect(() => {
     let active = true;
@@ -361,15 +376,25 @@ export default function AdminPage() {
           )
         );
 
+        const hasEverSynced =
+          typeof window !== "undefined" &&
+          localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
+
         if (cleanServerPosts.length > 0) {
           setPosts(cleanServerPosts);
           saveAllPosts(cleanServerPosts);
-        } else if (localLoaded.length > 0) {
+          try {
+            localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
+          } catch {}
+        } else if (!hasEverSynced && localLoaded.length > 0) {
           await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ posts: localLoaded }),
           });
+        } else {
+          setPosts([]);
+          saveAllPosts([]);
         }
       } catch {}
     }
@@ -392,30 +417,45 @@ export default function AdminPage() {
     successMsgSw: string,
     successMsgEn: string
   ) {
+    setIsSaving(true);
     setPosts(nextPosts);
     saveAllPosts(nextPosts);
 
     try {
+      const payload = JSON.stringify({ posts: nextPosts });
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ posts: nextPosts }),
+        body: payload,
       });
+
       if (!res.ok) {
+        const extra =
+          res.status === 413
+            ? isEn
+              ? "Payload too large (use image URLs instead of huge files)."
+              : "Data ni kubwa mno (tumia link ya picha badala ya faili kubwa)."
+            : `HTTP ${res.status}`;
         setNotice(
           isEn
-            ? "Saved on this device, but server returned an error."
-            : "Imehifadhiwa kwenye kifaa hiki, lakini server imerudisha hitilafu."
+            ? `Saved locally, but server rejected (${extra}).`
+            : `Imehifadhiwa kwenye kifaa hiki, lakini server imekataa (${extra}).`
         );
         return;
       }
+
+      try {
+        localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
+      } catch {}
       setNotice(isEn ? successMsgEn : successMsgSw);
     } catch {
       setNotice(
         isEn
-          ? "Saved on this device; check connection or /api/posts."
+          ? "Saved locally; check internet connection or /api/posts."
           : "Imehifadhiwa kwenye kifaa hiki; kagua mtandao au /api/posts."
       );
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -442,8 +482,6 @@ export default function AdminPage() {
     setAuthError("");
   };
 
-  const isEn = settings.language === "en";
-
   const handleToggleLanguage = () => {
     const nextLang: "sw" | "en" = settings.language === "sw" ? "en" : "sw";
     const next = { ...settings, language: nextLang };
@@ -459,6 +497,13 @@ export default function AdminPage() {
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 1_200_000) {
+      setNotice(
+        isEn
+          ? "Logo image is large (>1.2MB); prefer a hosted URL so saves stay fast."
+          : "Picha ya logo ni kubwa (>1.2MB); tumia link ya picha ili kuhifadhi haraka."
+      );
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -549,6 +594,13 @@ export default function AdminPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setPosterFileName(file.name);
+    if (file.size > 1_500_000) {
+      setNotice(
+        isEn
+          ? "Poster is over 1.5MB; using an R2/image URL is safer for server sync."
+          : "Picha imezidi 1.5MB; tumia link ya R2 au picha ili server isikatae kuhifadhi."
+      );
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -563,6 +615,11 @@ export default function AdminPage() {
     if (!file) return;
     setVideoFileName(file.name);
     setVideoUrl(URL.createObjectURL(file));
+    setNotice(
+      isEn
+        ? "Local video preview loaded; paste a permanent URL (e.g. R2) before publishing."
+        : "Video ya kwenye kifaa imefunguliwa kwa preview tu; weka link ya kudumu (mfano R2) kabla ya kuchapisha."
+    );
   };
 
   const handleTeaserFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -570,6 +627,11 @@ export default function AdminPage() {
     if (!file) return;
     setTeaserFileName(file.name);
     setTeaserUrl(URL.createObjectURL(file));
+    setNotice(
+      isEn
+        ? "Local teaser preview loaded; paste a permanent URL before publishing."
+        : "Kionjo cha kwenye kifaa kimefunguliwa kwa preview tu; weka link ya kudumu kabla ya kuchapisha."
+    );
   };
 
   const handleAddEpisode = () => {
@@ -659,6 +721,15 @@ export default function AdminPage() {
 
     const cleanCat = normalizeCategoryName(category);
     const cleanSeason = normalizeSeason(cleanCat, season);
+    const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
+    const cleanTeaserUrl = isBlobUrl(teaserUrl) ? "" : teaserUrl.trim();
+    const cleanPosterUrl = isBlobUrl(poster) ? "" : poster.trim();
+    const cleanEpisodes = episodes
+      .map((ep) => ({
+        ...ep,
+        url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
+      }))
+      .filter((ep) => ep.title.trim() || ep.url.trim());
 
     if (editingPostId) {
       const updatedList = posts.map((p) => {
@@ -673,12 +744,12 @@ export default function AdminPage() {
           category: cleanCat,
           paymentLink: paymentLink.trim(),
           price: price.trim() || "TZS 2,000",
-          poster: poster.trim(),
-          videoUrl: videoUrl.trim(),
-          teaserUrl: teaserUrl.trim(),
+          poster: cleanPosterUrl,
+          videoUrl: cleanVideoUrl,
+          teaserUrl: cleanTeaserUrl,
           description: description.trim(),
           featuredTop,
-          episodes: episodes.filter((ep) => ep.title.trim() || ep.url.trim()),
+          episodes: cleanEpisodes,
         };
       });
       const ordered = featuredTop
@@ -707,12 +778,12 @@ export default function AdminPage() {
       category: cleanCat,
       paymentLink: paymentLink.trim(),
       price: price.trim() || "TZS 2,000",
-      poster: poster.trim(),
-      videoUrl: videoUrl.trim(),
-      teaserUrl: teaserUrl.trim(),
+      poster: cleanPosterUrl,
+      videoUrl: cleanVideoUrl,
+      teaserUrl: cleanTeaserUrl,
       description: description.trim(),
       featuredTop,
-      episodes: episodes.filter((ep) => ep.title.trim() || ep.url.trim()),
+      episodes: cleanEpisodes,
       createdAt: new Date().toLocaleString(),
     };
 
@@ -986,6 +1057,12 @@ export default function AdminPage() {
         </aside>
 
         <main className="flex-1 min-w-0 space-y-4">
+          {isSaving && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs font-semibold text-amber-300">
+              {isEn ? "Syncing to server..." : "Inahifadhi kwenye server..."}
+            </div>
+          )}
+
           {notice && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs font-semibold text-amber-200 flex items-center justify-between gap-2">
               <span>{notice}</span>
