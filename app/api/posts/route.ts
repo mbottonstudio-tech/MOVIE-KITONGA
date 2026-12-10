@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 
 export type EpisodeItem = {
   id: string;
@@ -25,123 +26,128 @@ export type AdminPost = {
   createdAt: string;
 };
 
-const POSTS_KEY = "movie_kitonga_posts_v1";
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
 
-const globalForPosts = globalThis as unknown as {
-  __kitongaPostsFallback?: AdminPost[];
+type DbPostRow = {
+  id: string;
+  title: string;
+  category: string | null;
+  download_url: string | null;
+  thumbnail_url: string | null;
+  description: string | null;
+  created_at: string;
 };
 
-function getMemoryFallback(): AdminPost[] {
-  if (!globalForPosts.__kitongaPostsFallback) {
-    globalForPosts.__kitongaPostsFallback = [];
+function getSupabaseClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const key =
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+
+  if (!url || !key) return null;
+  return createClient(url, key, { auth: { persistSession: false } });
+}
+
+function rowToAdminPost(row: DbPostRow): AdminPost {
+  let payload: Partial<AdminPost> | null = null;
+  if (row.description) {
+    try {
+      const parsed = JSON.parse(row.description);
+      if (parsed && typeof parsed === "object" && "title" in parsed) {
+        payload = parsed as Partial<AdminPost>;
+      }
+    } catch {
+      payload = null;
+    }
   }
-  return globalForPosts.__kitongaPostsFallback;
+
+  return {
+    id: String(payload?.id ?? row.id),
+    title: String(payload?.title ?? row.title ?? ""),
+    season: String(payload?.season ?? ""),
+    year: String(payload?.year ?? ""),
+    access: payload?.access === "VIP" ? "VIP" : "Free",
+    status: payload?.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
+    category: String(payload?.category ?? row.category ?? ""),
+    paymentLink: String(payload?.paymentLink ?? ""),
+    price: String(payload?.price ?? ""),
+    poster: String(payload?.poster ?? row.thumbnail_url ?? ""),
+    videoUrl: String(payload?.videoUrl ?? row.download_url ?? ""),
+    teaserUrl: String(payload?.teaserUrl ?? ""),
+    description: String(payload?.description ?? (payload ? "" : row.description ?? "")),
+    featuredTop: Boolean(payload?.featuredTop ?? false),
+    episodes: Array.isArray(payload?.episodes) ? payload.episodes : [],
+    createdAt: String(payload?.createdAt ?? row.created_at ?? new Date().toISOString()),
+  };
 }
 
-function hasRedisEnv(): boolean {
-  return Boolean(
-    process.env.UPSTASH_REDIS_REST_URL?.trim() &&
-      process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
-  );
-}
+function adminPostToRow(post: AdminPost) {
+  const normalized: AdminPost = {
+    id: String(post.id || Date.now()),
+    title: String(post.title || "Untitled"),
+    season: String(post.season || ""),
+    year: String(post.year || ""),
+    access: post.access === "VIP" ? "VIP" : "Free",
+    status: post.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
+    category: String(post.category || ""),
+    paymentLink: String(post.paymentLink || ""),
+    price: String(post.price || ""),
+    poster: String(post.poster || ""),
+    videoUrl: String(post.videoUrl || ""),
+    teaserUrl: String(post.teaserUrl || ""),
+    description: String(post.description || ""),
+    featuredTop: Boolean(post.featuredTop ?? false),
+    episodes: Array.isArray(post.episodes) ? post.episodes : [],
+    createdAt: String(post.createdAt || new Date().toISOString()),
+  };
 
-async function runUpstashCommand(command: unknown[]): Promise<unknown> {
-  const baseUrl = process.env.UPSTASH_REDIS_REST_URL!.trim().replace(/\/+$/, "");
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN!.trim();
-
-  const res = await fetch(baseUrl, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+  return {
+    normalized,
+    row: {
+      title: normalized.title,
+      category: normalized.category || null,
+      download_url: normalized.videoUrl || null,
+      thumbnail_url: normalized.poster || null,
+      description: JSON.stringify(normalized),
     },
-    body: JSON.stringify(command),
-    cache: "no-store",
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`Hitilafu ya Upstash Redis (${res.status}): ${errText}`);
-  }
-
-  const data = await res.json();
-  if (data?.error) {
-    throw new Error(`Upstash error: ${data.error}`);
-  }
-
-  return data?.result;
+  };
 }
 
-function parsePostsResult(result: unknown): AdminPost[] {
-  if (!result) return [];
-  try {
-    const parsed = typeof result === "string" ? JSON.parse(result) : result;
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-async function readPostsFromStore(): Promise<{
+async function readPostsFromSupabase(): Promise<{
   posts: AdminPost[];
   persistent: boolean;
   warning?: string;
 }> {
-  if (!hasRedisEnv()) {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
     return {
-      posts: getMemoryFallback(),
+      posts: [],
       persistent: false,
-      warning: "Upstash Redis haikusanidiwa; inatumia hifadhi ya muda.",
+      warning: "NEXT_PUBLIC_SUPABASE_URL au KEY hazijawekwa.",
     };
   }
 
-  try {
-    const result = await runUpstashCommand(["GET", POSTS_KEY]);
-    const posts = parsePostsResult(result);
-    globalForPosts.__kitongaPostsFallback = posts;
-    return { posts, persistent: true };
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Hitilafu ya kusoma Upstash Redis";
-    return {
-      posts: getMemoryFallback(),
-      persistent: false,
-      warning: message,
-    };
-  }
-}
+  const { data, error } = await supabase
+    .from("posts")
+    .select("*")
+    .order("created_at", { ascending: false });
 
-async function writePostsToStore(posts: AdminPost[]): Promise<{
-  persistent: boolean;
-  warning?: string;
-}> {
-  globalForPosts.__kitongaPostsFallback = posts;
-
-  if (!hasRedisEnv()) {
+  if (error) {
     return {
+      posts: [],
       persistent: false,
-      warning: "Upstash Redis haikusanidiwa; mabadiliko yapo kwenye kumbukumbu ya muda.",
+      warning: error.message,
     };
   }
 
-  try {
-    await runUpstashCommand(["SET", POSTS_KEY, JSON.stringify(posts)]);
-    return { persistent: true };
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Hitilafu ya kuandika Upstash Redis";
-    return {
-      persistent: false,
-      warning: message,
-    };
-  }
+  const posts = (data ?? []).map((row) => rowToAdminPost(row as DbPostRow));
+  return { posts, persistent: true };
 }
 
 export async function GET() {
-  const store = await readPostsFromStore();
+  const store = await readPostsFromSupabase();
   return NextResponse.json(
     {
       posts: store.posts,
@@ -155,45 +161,64 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const currentStore = await readPostsFromStore();
-    const current = currentStore.posts;
+    const supabase = getSupabaseClient();
+
+    if (!supabase) {
+      return NextResponse.json(
+        { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
 
     if (Array.isArray(body?.posts)) {
-      const sanitizedPosts = body.posts.filter(
+      const incomingList = body.posts.filter(
         (item: unknown): item is AdminPost =>
           Boolean(item && typeof item === "object")
       );
-      const writeStatus = await writePostsToStore(sanitizedPosts);
+
+      const { error: delError } = await supabase.from("posts").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      if (delError) {
+        return NextResponse.json({ error: delError.message }, { status: 500, headers: NO_STORE_HEADERS });
+      }
+
+      const rows = incomingList.map((item) => adminPostToRow(item).row);
+      if (rows.length > 0) {
+        const { error: insError } = await supabase.from("posts").insert(rows);
+        if (insError) {
+          return NextResponse.json({ error: insError.message }, { status: 500, headers: NO_STORE_HEADERS });
+        }
+      }
+
+      const latest = await readPostsFromSupabase();
       return NextResponse.json(
         {
-          posts: sanitizedPosts,
-          persistent: writeStatus.persistent,
-          ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+          posts: latest.posts,
+          persistent: true,
         },
         { status: 200, headers: NO_STORE_HEADERS }
       );
     }
 
     if (body?.post && typeof body.post === "object") {
-      const incoming: AdminPost = {
+      const { normalized, row } = adminPostToRow({
         ...(body.post as AdminPost),
         id: String((body.post as AdminPost).id ?? Date.now()),
-      };
-      const existsIndex = current.findIndex(
-        (p) => String(p.id) === String(incoming.id)
-      );
-      const next =
-        existsIndex >= 0
-          ? current.map((p, i) => (i === existsIndex ? incoming : p))
-          : [incoming, ...current];
+      });
 
-      const writeStatus = await writePostsToStore(next);
+      const { error } = await supabase.from("posts").insert([row]);
+      if (error) {
+        return NextResponse.json(
+          { error: error.message },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      const latest = await readPostsFromSupabase();
       return NextResponse.json(
         {
-          post: incoming,
-          posts: next,
-          persistent: writeStatus.persistent,
-          ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+          post: normalized,
+          posts: latest.posts,
+          persistent: true,
         },
         { status: 201, headers: NO_STORE_HEADERS }
       );
@@ -224,16 +249,28 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const currentStore = await readPostsFromStore();
-    const next = currentStore.posts.filter((p) => String(p.id) !== String(id));
-    const writeStatus = await writePostsToStore(next);
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      return NextResponse.json(
+        { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
 
+    const { error } = await supabase.from("posts").delete().eq("id", id);
+    if (error) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const latest = await readPostsFromSupabase();
     return NextResponse.json(
       {
         deletedId: id,
-        posts: next,
-        persistent: writeStatus.persistent,
-        ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+        posts: latest.posts,
+        persistent: true,
       },
       { status: 200, headers: NO_STORE_HEADERS }
     );
