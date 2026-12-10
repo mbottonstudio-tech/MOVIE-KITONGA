@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+export const dynamic = "force-dynamic";
+
 export type EpisodeItem = {
   id: string;
   title: string;
@@ -26,6 +28,9 @@ export type AdminPost = {
 };
 
 const POSTS_KEY = "movie_kitonga_posts_v1";
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
 
 const globalForPosts = globalThis as unknown as {
   __kitongaPostsFallback?: AdminPost[];
@@ -99,11 +104,20 @@ async function writePostsToStore(posts: AdminPost[]): Promise<void> {
 export async function GET() {
   try {
     const posts = await readPostsFromStore();
-    return NextResponse.json({ posts }, { status: 200 });
+    return NextResponse.json(
+      {
+        posts,
+        persistent: hasRedisEnv(),
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Hitilafu ya kusoma machapisho";
-    return NextResponse.json({ error: message, posts: [] }, { status: 500 });
+    return NextResponse.json(
+      { error: message, posts: [] },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }
 
@@ -114,29 +128,43 @@ export async function POST(request: Request) {
 
     if (Array.isArray(body?.posts)) {
       await writePostsToStore(body.posts);
-      return NextResponse.json({ posts: body.posts }, { status: 200 });
+      return NextResponse.json(
+        { posts: body.posts, persistent: hasRedisEnv() },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
     }
 
     if (body?.post && typeof body.post === "object") {
-      const incoming: AdminPost = body.post;
-      const existsIndex = current.findIndex((p) => p.id === incoming.id);
+      const incoming: AdminPost = {
+        ...(body.post as AdminPost),
+        id: String((body.post as AdminPost).id ?? Date.now()),
+      };
+      const existsIndex = current.findIndex(
+        (p) => String(p.id) === String(incoming.id)
+      );
       const next =
         existsIndex >= 0
           ? current.map((p, i) => (i === existsIndex ? incoming : p))
           : [incoming, ...current];
 
       await writePostsToStore(next);
-      return NextResponse.json({ post: incoming, posts: next }, { status: 201 });
+      return NextResponse.json(
+        { post: incoming, posts: next, persistent: hasRedisEnv() },
+        { status: 201, headers: NO_STORE_HEADERS }
+      );
     }
 
     return NextResponse.json(
       { error: "Muundo wa data si sahihi" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Imeshindwa kuhifadhi chapisho";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }
 
@@ -147,18 +175,24 @@ export async function DELETE(request: Request) {
     if (!id) {
       return NextResponse.json(
         { error: "ID ya chapisho inahitajika" },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
     const current = await readPostsFromStore();
-    const next = current.filter((p) => p.id !== id);
+    const next = current.filter((p) => String(p.id) !== String(id));
     await writePostsToStore(next);
 
-    return NextResponse.json({ deletedId: id, posts: next }, { status: 200 });
+    return NextResponse.json(
+      { deletedId: id, posts: next, persistent: hasRedisEnv() },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Imeshindwa kufuta chapisho";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
   }
 }
