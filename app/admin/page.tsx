@@ -392,9 +392,9 @@ export default function AdminPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ posts: localLoaded }),
           });
-        } else {
-          setPosts([]);
-          saveAllPosts([]);
+        } else if (data?.persistent === true) {
+          setPosts(cleanServerPosts);
+          saveAllPosts(cleanServerPosts);
         }
       } catch {}
     }
@@ -444,10 +444,20 @@ export default function AdminPage() {
         return;
       }
 
+      const resultData = await res.json().catch(() => ({}));
       try {
         localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
       } catch {}
-      setNotice(isEn ? successMsgEn : successMsgSw);
+
+      if (resultData?.persistent === false && resultData?.warning) {
+        setNotice(
+          isEn
+            ? `${successMsgEn} (Memory fallback active: ${resultData.warning})`
+            : `${successMsgSw} (Hifadhi ya muda inatumika: ${resultData.warning})`
+        );
+      } else {
+        setNotice(isEn ? successMsgEn : successMsgSw);
+      }
     } catch {
       setNotice(
         isEn
@@ -762,8 +772,8 @@ export default function AdminPage() {
       setIsModalOpen(false);
       await syncPostsToServer(
         ordered,
-        "Mabadiliko ya chapisho yamehifadhiwa kwenye server!",
-        "Post updated and synced to server!"
+        "Mabadiliko ya chapisho yamehifadhiwa!",
+        "Post updated!"
       );
       return;
     }
@@ -792,8 +802,8 @@ export default function AdminPage() {
     setIsModalOpen(false);
     await syncPostsToServer(
       updated,
-      "Chapisho limehifadhiwa kwenye server! Sasa linaonekana kwenye vifaa vyote.",
-      "Post published and synced to server! Visible across devices."
+      "Chapisho limehifadhiwa na kusawazishwa!",
+      "Post published and synced!"
     );
   };
 
@@ -808,8 +818,8 @@ export default function AdminPage() {
     }
     await syncPostsToServer(
       updated,
-      "Chapisho limefutwa kwenye server!",
-      "Post deleted and synced to server!"
+      "Chapisho limefutwa!",
+      "Post deleted!"
     );
   };
 
@@ -1039,7 +1049,7 @@ export default function AdminPage() {
             className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
               activeSection === "SETTINGS"
                 ? "bg-amber-500 text-black"
-                : "bg-zinc-950 text-amber-300 border border-amber-500/30 hover:bg-zinc-900"
+                : "bg-zinc-950 text-amber-300 border border-zinc-800 hover:bg-zinc-900"
             }`}
           >
             ⚙️{" "}
