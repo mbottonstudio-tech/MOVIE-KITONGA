@@ -43,7 +43,8 @@ function getMemoryFallback(): AdminPost[] {
 
 function hasRedisEnv(): boolean {
   return Boolean(
-    process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
+    process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+      process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
   );
 }
 
@@ -74,14 +75,8 @@ async function runUpstashCommand(command: unknown[]): Promise<unknown> {
   return data?.result;
 }
 
-async function readPostsFromStore(): Promise<AdminPost[]> {
-  if (!hasRedisEnv()) {
-    return getMemoryFallback();
-  }
-
-  const result = await runUpstashCommand(["GET", POSTS_KEY]);
+function parsePostsResult(result: unknown): AdminPost[] {
   if (!result) return [];
-
   try {
     const parsed = typeof result === "string" ? JSON.parse(result) : result;
     return Array.isArray(parsed) ? parsed : [];
@@ -90,44 +85,91 @@ async function readPostsFromStore(): Promise<AdminPost[]> {
   }
 }
 
-async function writePostsToStore(posts: AdminPost[]): Promise<void> {
+async function readPostsFromStore(): Promise<{
+  posts: AdminPost[];
+  persistent: boolean;
+  warning?: string;
+}> {
   if (!hasRedisEnv()) {
-    globalForPosts.__kitongaPostsFallback = posts;
-    return;
+    return {
+      posts: getMemoryFallback(),
+      persistent: false,
+      warning: "Upstash Redis haikusanidiwa; inatumia hifadhi ya muda.",
+    };
   }
 
-  await runUpstashCommand(["SET", POSTS_KEY, JSON.stringify(posts)]);
+  try {
+    const result = await runUpstashCommand(["GET", POSTS_KEY]);
+    const posts = parsePostsResult(result);
+    globalForPosts.__kitongaPostsFallback = posts;
+    return { posts, persistent: true };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Hitilafu ya kusoma Upstash Redis";
+    return {
+      posts: getMemoryFallback(),
+      persistent: false,
+      warning: message,
+    };
+  }
+}
+
+async function writePostsToStore(posts: AdminPost[]): Promise<{
+  persistent: boolean;
+  warning?: string;
+}> {
+  globalForPosts.__kitongaPostsFallback = posts;
+
+  if (!hasRedisEnv()) {
+    return {
+      persistent: false,
+      warning: "Upstash Redis haikusanidiwa; mabadiliko yapo kwenye kumbukumbu ya muda.",
+    };
+  }
+
+  try {
+    await runUpstashCommand(["SET", POSTS_KEY, JSON.stringify(posts)]);
+    return { persistent: true };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Hitilafu ya kuandika Upstash Redis";
+    return {
+      persistent: false,
+      warning: message,
+    };
+  }
 }
 
 export async function GET() {
-  try {
-    const posts = await readPostsFromStore();
-    return NextResponse.json(
-      {
-        posts,
-        persistent: hasRedisEnv(),
-      },
-      { status: 200, headers: NO_STORE_HEADERS }
-    );
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Hitilafu ya kusoma machapisho";
-    return NextResponse.json(
-      { error: message, posts: [] },
-      { status: 500, headers: NO_STORE_HEADERS }
-    );
-  }
+  const store = await readPostsFromStore();
+  return NextResponse.json(
+    {
+      posts: store.posts,
+      persistent: store.persistent,
+      ...(store.warning ? { warning: store.warning } : {}),
+    },
+    { status: 200, headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const current = await readPostsFromStore();
+    const currentStore = await readPostsFromStore();
+    const current = currentStore.posts;
 
     if (Array.isArray(body?.posts)) {
-      await writePostsToStore(body.posts);
+      const sanitizedPosts = body.posts.filter(
+        (item: unknown): item is AdminPost =>
+          Boolean(item && typeof item === "object")
+      );
+      const writeStatus = await writePostsToStore(sanitizedPosts);
       return NextResponse.json(
-        { posts: body.posts, persistent: hasRedisEnv() },
+        {
+          posts: sanitizedPosts,
+          persistent: writeStatus.persistent,
+          ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+        },
         { status: 200, headers: NO_STORE_HEADERS }
       );
     }
@@ -145,9 +187,14 @@ export async function POST(request: Request) {
           ? current.map((p, i) => (i === existsIndex ? incoming : p))
           : [incoming, ...current];
 
-      await writePostsToStore(next);
+      const writeStatus = await writePostsToStore(next);
       return NextResponse.json(
-        { post: incoming, posts: next, persistent: hasRedisEnv() },
+        {
+          post: incoming,
+          posts: next,
+          persistent: writeStatus.persistent,
+          ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+        },
         { status: 201, headers: NO_STORE_HEADERS }
       );
     }
@@ -158,10 +205,10 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kuhifadhi chapisho";
+      err instanceof Error ? err.message : "Imeshindwa kusoma ombi la POST";
     return NextResponse.json(
       { error: message },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 }
@@ -177,12 +224,17 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const current = await readPostsFromStore();
-    const next = current.filter((p) => String(p.id) !== String(id));
-    await writePostsToStore(next);
+    const currentStore = await readPostsFromStore();
+    const next = currentStore.posts.filter((p) => String(p.id) !== String(id));
+    const writeStatus = await writePostsToStore(next);
 
     return NextResponse.json(
-      { deletedId: id, posts: next, persistent: hasRedisEnv() },
+      {
+        deletedId: id,
+        posts: next,
+        persistent: writeStatus.persistent,
+        ...(writeStatus.warning ? { warning: writeStatus.warning } : {}),
+      },
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
@@ -190,7 +242,7 @@ export async function DELETE(request: Request) {
       err instanceof Error ? err.message : "Imeshindwa kufuta chapisho";
     return NextResponse.json(
       { error: message },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 }
