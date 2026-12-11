@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 
 export type EpisodeItem = {
   id: string;
@@ -40,14 +39,26 @@ type DbPostRow = {
   created_at: string;
 };
 
-function getSupabaseClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+function getSupabaseConfig() {
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
+  const url = rawUrl.replace(/\/+$/, "");
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    "";
 
   if (!url || !key) return null;
-  return createClient(url, key, { auth: { persistSession: false } });
+  return { url, key };
+}
+
+function supabaseHeaders(key: string, prefer?: string) {
+  return {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    ...(prefer ? { Prefer: prefer } : {}),
+  };
 }
 
 function rowToAdminPost(row: DbPostRow): AdminPost {
@@ -120,8 +131,8 @@ async function readPostsFromSupabase(): Promise<{
   persistent: boolean;
   warning?: string;
 }> {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
     return {
       posts: [],
       persistent: false,
@@ -129,20 +140,26 @@ async function readPostsFromSupabase(): Promise<{
     };
   }
 
-  const { data, error } = await supabase
-    .from("posts")
-    .select("*")
-    .order("created_at", { ascending: false });
+  const res = await fetch(
+    `${cfg.url}/rest/v1/posts?select=*&order=created_at.desc`,
+    {
+      method: "GET",
+      headers: supabaseHeaders(cfg.key),
+      cache: "no-store",
+    }
+  );
 
-  if (error) {
+  if (!res.ok) {
+    const errText = await res.text();
     return {
       posts: [],
       persistent: false,
-      warning: error.message,
+      warning: errText || `Supabase GET error (${res.status})`,
     };
   }
 
-  const posts = (data ?? []).map((row) => rowToAdminPost(row as DbPostRow));
+  const data = (await res.json()) as DbPostRow[];
+  const posts = (Array.isArray(data) ? data : []).map((row) => rowToAdminPost(row));
   return { posts, persistent: true };
 }
 
@@ -161,9 +178,9 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const supabase = getSupabaseClient();
+    const cfg = getSupabaseConfig();
 
-    if (!supabase) {
+    if (!cfg) {
       return NextResponse.json(
         { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
         { status: 500, headers: NO_STORE_HEADERS }
@@ -176,16 +193,38 @@ export async function POST(request: Request) {
           Boolean(item && typeof item === "object")
       );
 
-      const { error: delError } = await supabase.from("posts").delete().neq("id", "00000000-0000-0000-0000-000000000000");
-      if (delError) {
-        return NextResponse.json({ error: delError.message }, { status: 500, headers: NO_STORE_HEADERS });
+      const delRes = await fetch(
+        `${cfg.url}/rest/v1/posts?id=neq.00000000-0000-0000-0000-000000000000`,
+        {
+          method: "DELETE",
+          headers: supabaseHeaders(cfg.key, "return=minimal"),
+          cache: "no-store",
+        }
+      );
+
+      if (!delRes.ok) {
+        const errText = await delRes.text();
+        return NextResponse.json(
+          { error: errText || "Imeshindwa kufuta machapisho ya zamani." },
+          { status: 500, headers: NO_STORE_HEADERS }
+        );
       }
 
       const rows = incomingList.map((item) => adminPostToRow(item).row);
       if (rows.length > 0) {
-        const { error: insError } = await supabase.from("posts").insert(rows);
-        if (insError) {
-          return NextResponse.json({ error: insError.message }, { status: 500, headers: NO_STORE_HEADERS });
+        const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
+          method: "POST",
+          headers: supabaseHeaders(cfg.key, "return=minimal"),
+          body: JSON.stringify(rows),
+          cache: "no-store",
+        });
+
+        if (!insRes.ok) {
+          const errText = await insRes.text();
+          return NextResponse.json(
+            { error: errText || "Imeshindwa kuhifadhi machapisho." },
+            { status: 500, headers: NO_STORE_HEADERS }
+          );
         }
       }
 
@@ -205,10 +244,17 @@ export async function POST(request: Request) {
         id: String((body.post as AdminPost).id ?? Date.now()),
       });
 
-      const { error } = await supabase.from("posts").insert([row]);
-      if (error) {
+      const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
+        method: "POST",
+        headers: supabaseHeaders(cfg.key, "return=minimal"),
+        body: JSON.stringify([row]),
+        cache: "no-store",
+      });
+
+      if (!insRes.ok) {
+        const errText = await insRes.text();
         return NextResponse.json(
-          { error: error.message },
+          { error: errText || "Imeshindwa kuhifadhi chapisho." },
           { status: 500, headers: NO_STORE_HEADERS }
         );
       }
@@ -249,18 +295,27 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const supabase = getSupabaseClient();
-    if (!supabase) {
+    const cfg = getSupabaseConfig();
+    if (!cfg) {
       return NextResponse.json(
         { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
 
-    const { error } = await supabase.from("posts").delete().eq("id", id);
-    if (error) {
+    const delRes = await fetch(
+      `${cfg.url}/rest/v1/posts?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: supabaseHeaders(cfg.key, "return=minimal"),
+        cache: "no-store",
+      }
+    );
+
+    if (!delRes.ok) {
+      const errText = await delRes.text();
       return NextResponse.json(
-        { error: error.message },
+        { error: errText || "Imeshindwa kufuta chapisho." },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
