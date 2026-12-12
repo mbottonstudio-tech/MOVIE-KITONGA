@@ -87,10 +87,14 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
     poster: String(payload?.poster ?? row.thumbnail_url ?? ""),
     videoUrl: String(payload?.videoUrl ?? row.download_url ?? ""),
     teaserUrl: String(payload?.teaserUrl ?? ""),
-    description: String(payload?.description ?? (payload ? "" : row.description ?? "")),
+    description: String(
+      payload?.description ?? (payload ? "" : row.description ?? "")
+    ),
     featuredTop: Boolean(payload?.featuredTop ?? false),
     episodes: Array.isArray(payload?.episodes) ? payload.episodes : [],
-    createdAt: String(payload?.createdAt ?? row.created_at ?? new Date().toISOString()),
+    createdAt: String(
+      payload?.createdAt ?? row.created_at ?? new Date().toISOString()
+    ),
   };
 }
 
@@ -159,7 +163,9 @@ async function readPostsFromSupabase(): Promise<{
   }
 
   const data = (await res.json()) as DbPostRow[];
-  const posts = (Array.isArray(data) ? data : []).map((row) => rowToAdminPost(row));
+  const posts = (Array.isArray(data) ? data : []).map((row) =>
+    rowToAdminPost(row)
+  );
   return { posts, persistent: true };
 }
 
@@ -182,7 +188,7 @@ export async function POST(request: Request) {
 
     if (!cfg) {
       return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
+        { error: "Supabase environment variables hazijawekwa." },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
@@ -210,7 +216,9 @@ export async function POST(request: Request) {
         );
       }
 
-      const rows = incomingList.map((item) => adminPostToRow(item).row);
+      const rows = incomingList.map((item: AdminPost) =>
+        adminPostToRow(item).row
+      );
       if (rows.length > 0) {
         const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
           method: "POST",
@@ -298,7 +306,7 @@ export async function DELETE(request: Request) {
     const cfg = getSupabaseConfig();
     if (!cfg) {
       return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa kwenye Vercel." },
+        { error: "Supabase environment variables hazijawekwa." },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
