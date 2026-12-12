@@ -4,6 +4,9 @@ export type EpisodeItem = {
   id: string;
   title: string;
   url: string;
+  access?: "Free" | "VIP";
+  price?: string;
+  paymentLink?: string;
 };
 
 export type AdminPost = {
@@ -38,6 +41,51 @@ type DbPostRow = {
   description: string | null;
   created_at: string;
 };
+
+function normalizeEpisodes(
+  rawEpisodes: unknown,
+  fallbackAccess: "Free" | "VIP" = "Free",
+  fallbackPrice = "",
+  fallbackPaymentLink = ""
+): EpisodeItem[] {
+  if (!Array.isArray(rawEpisodes)) return [];
+
+  return rawEpisodes
+    .filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === "object")
+    )
+    .map((ep, index) => {
+      const access: "Free" | "VIP" =
+        ep.access === "VIP"
+          ? "VIP"
+          : ep.access === "Free"
+          ? "Free"
+          : fallbackAccess;
+
+      const price =
+        typeof ep.price === "string" && ep.price.trim()
+          ? ep.price.trim()
+          : access === "VIP"
+          ? fallbackPrice
+          : "";
+
+      const paymentLink =
+        typeof ep.paymentLink === "string" && ep.paymentLink.trim()
+          ? ep.paymentLink.trim()
+          : access === "VIP"
+          ? fallbackPaymentLink
+          : "";
+
+      return {
+        id: String(ep.id ?? `${Date.now()}-${index + 1}`),
+        title: String(ep.title ?? `Episode ${index + 1}`),
+        url: String(ep.url ?? ""),
+        access,
+        price,
+        paymentLink,
+      };
+    });
+}
 
 function getSupabaseConfig() {
   const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
@@ -74,16 +122,20 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
     }
   }
 
+  const access: "Free" | "VIP" = payload?.access === "VIP" ? "VIP" : "Free";
+  const price = String(payload?.price ?? "");
+  const paymentLink = String(payload?.paymentLink ?? "");
+
   return {
-    id: String(payload?.id ?? row.id),
+    id: String(row.id ?? payload?.id ?? ""),
     title: String(payload?.title ?? row.title ?? ""),
     season: String(payload?.season ?? ""),
     year: String(payload?.year ?? ""),
-    access: payload?.access === "VIP" ? "VIP" : "Free",
+    access,
     status: payload?.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
     category: String(payload?.category ?? row.category ?? ""),
-    paymentLink: String(payload?.paymentLink ?? ""),
-    price: String(payload?.price ?? ""),
+    paymentLink,
+    price,
     poster: String(payload?.poster ?? row.thumbnail_url ?? ""),
     videoUrl: String(payload?.videoUrl ?? row.download_url ?? ""),
     teaserUrl: String(payload?.teaserUrl ?? ""),
@@ -91,7 +143,12 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
       payload?.description ?? (payload ? "" : row.description ?? "")
     ),
     featuredTop: Boolean(payload?.featuredTop ?? false),
-    episodes: Array.isArray(payload?.episodes) ? payload.episodes : [],
+    episodes: normalizeEpisodes(
+      payload?.episodes,
+      access,
+      price,
+      paymentLink
+    ),
     createdAt: String(
       payload?.createdAt ?? row.created_at ?? new Date().toISOString()
     ),
@@ -99,22 +156,26 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
 }
 
 function adminPostToRow(post: AdminPost) {
+  const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
+  const price = String(post.price || "");
+  const paymentLink = String(post.paymentLink || "");
+
   const normalized: AdminPost = {
     id: String(post.id || Date.now()),
     title: String(post.title || "Untitled"),
     season: String(post.season || ""),
     year: String(post.year || ""),
-    access: post.access === "VIP" ? "VIP" : "Free",
+    access,
     status: post.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
     category: String(post.category || ""),
-    paymentLink: String(post.paymentLink || ""),
-    price: String(post.price || ""),
+    paymentLink,
+    price,
     poster: String(post.poster || ""),
     videoUrl: String(post.videoUrl || ""),
     teaserUrl: String(post.teaserUrl || ""),
     description: String(post.description || ""),
     featuredTop: Boolean(post.featuredTop ?? false),
-    episodes: Array.isArray(post.episodes) ? post.episodes : [],
+    episodes: normalizeEpisodes(post.episodes, access, price, paymentLink),
     createdAt: String(post.createdAt || new Date().toISOString()),
   };
 
