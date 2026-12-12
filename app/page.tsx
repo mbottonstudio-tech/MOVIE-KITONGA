@@ -766,7 +766,8 @@ export default function HomePage() {
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
-  const hasSupportEmail = Boolean(SUPPORT_EMAIL.trim());
+  const cleanSupportEmail = SUPPORT_EMAIL.trim();
+  const hasSupportEmail = Boolean(cleanSupportEmail);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1061,7 +1062,7 @@ export default function HomePage() {
   const handleEmailClick = () => {
     if (!hasSupportEmail) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(SUPPORT_EMAIL.trim()).catch(() => {});
+      navigator.clipboard.writeText(cleanSupportEmail).catch(() => {});
     }
     setEmailCopied(true);
     window.setTimeout(() => setEmailCopied(false), 3000);
@@ -2413,9 +2414,18 @@ export default function HomePage() {
                 </ul>
                 {hasSupportEmail && (
                   <p className="font-semibold text-amber-400">
-                    {isEn
-                      ? `Support Email: ${SUPPORT_EMAIL.trim()}`
-                      : `Barua pepe ya msaada: ${SUPPORT_EMAIL.trim()}`}
+                    {isEn ? "Support Email: " : "Barua pepe ya msaada: "}
+                    <a
+                      href={buildMailtoHref(
+                        siteTitle,
+                        isEn
+                          ? `Hello ${siteTitle} Support`
+                          : `Habari msaada wa ${siteTitle}`
+                      )}
+                      className="underline hover:text-amber-300"
+                    >
+                      {cleanSupportEmail}
+                    </a>
                   </p>
                 )}
               </div>
@@ -2473,11 +2483,14 @@ export default function HomePage() {
               <a
                 href={buildMailtoHref(
                   siteTitle,
-                  isEn ? "Hello Movie Kitonga" : "Habari Movie Kitonga"
+                  isEn
+                    ? `Hello ${siteTitle} Support`
+                    : `Habari msaada wa ${siteTitle}`
                 )}
-                className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-400 transition"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
               >
-                ✉ {isEn ? "Email" : "Barua pepe"} ({SUPPORT_EMAIL.trim()})
+                <span>✉</span>
+                <span>{cleanSupportEmail}</span>
               </a>
 
               <button
