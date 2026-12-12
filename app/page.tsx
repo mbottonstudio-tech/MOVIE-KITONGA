@@ -99,7 +99,8 @@ const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
 const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
-const DEFAULT_LOGO_PATH = "/GridArt_20260310_173005331_3.png";
+
+const DEFAULT_LOGO_PATH = "/Gemini_Generated_Image_tx43s8tx43s8tx43.png";
 const SUPPORT_EMAIL = "mbottonstudio@gmail.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
@@ -333,10 +334,13 @@ function loadSiteSettings(): SiteSettings {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
+    const savedLogo = String(parsed.siteLogo || "").trim();
+    const safeLogo =
+      savedLogo && !savedLogo.startsWith("data:") ? savedLogo : DEFAULT_LOGO_PATH;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
-      siteLogo: parsed.siteLogo || DEFAULT_LOGO_PATH,
+      siteLogo: safeLogo,
       language: parsed.language === "sw" ? "sw" : "en",
       customAds: Array.isArray(parsed.customAds) ? parsed.customAds : [],
     };
@@ -484,7 +488,10 @@ function resolveImageUrl(rawPoster?: string): string {
   }
   const cleanKey = candidate.replace(/^\/+/, "");
   try {
-    return `${R2_PUBLIC_BASE}/${encodeURI(decodeURI(cleanKey)).replace(/#/g, "%23")}`;
+    return `${R2_PUBLIC_BASE}/${encodeURI(decodeURI(cleanKey)).replace(
+      /#/g,
+      "%23"
+    )}`;
   } catch {
     return `${R2_PUBLIC_BASE}/${encodeURIComponent(cleanKey)}`;
   }
@@ -532,6 +539,7 @@ export default function HomePage() {
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
+  const [logoSrc, setLogoSrc] = useState<string>(DEFAULT_LOGO_PATH);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("Zote");
   const [accessFilter, setAccessFilter] = useState("Zote");
@@ -644,6 +652,9 @@ export default function HomePage() {
   const syncFromStorage = useCallback(async () => {
     const loadedSettings = loadSiteSettings();
     setSettings(loadedSettings);
+    const resolvedLogo =
+      resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+    setLogoSrc(resolvedLogo);
     document.documentElement.lang = loadedSettings.language;
 
     const savedMember = loadMemberAccount();
@@ -652,7 +663,8 @@ export default function HomePage() {
     let activePaidIds = loadPaidVideos();
     if (savedMember) {
       const vaults = loadMemberVaults();
-      const memberSavedIds = vaults[savedMember.memberKey] || savedMember.paidIds || [];
+      const memberSavedIds =
+        vaults[savedMember.memberKey] || savedMember.paidIds || [];
       activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
       savePaidVideos(activePaidIds);
     }
@@ -749,7 +761,6 @@ export default function HomePage() {
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
-  const activeLogo = resolveImageUrl(settings.siteLogo) || DEFAULT_LOGO_PATH;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1231,7 +1242,9 @@ export default function HomePage() {
             <img
               src={adImgSrc}
               alt={ad.title}
-              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
               className="h-11 w-16 shrink-0 rounded-lg object-cover border border-zinc-700/40"
             />
           )}
@@ -1304,17 +1317,24 @@ export default function HomePage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className={`relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border shadow-xs ${
+                className={`relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border shadow-xs flex items-center justify-center ${
                   darkMode
-                    ? "bg-[#f4f2ec] border-amber-500/50"
+                    ? "bg-zinc-900 border-amber-500/50"
                     : "bg-[#f7f6f2] border-amber-600/50"
                 }`}
               >
                 <img
-                  src={activeLogo}
+                  src={logoSrc}
                   alt={`${siteTitle} Logo`}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover scale-125 -translate-x-1"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (img.src.endsWith(DEFAULT_LOGO_PATH)) {
+                      img.style.display = "none";
+                      return;
+                    }
+                    img.src = DEFAULT_LOGO_PATH;
+                  }}
+                  className="h-full w-full object-contain"
                 />
               </div>
 
@@ -1709,7 +1729,9 @@ export default function HomePage() {
               <img
                 src={heroPosterSrc}
                 alt={heroMovie?.title || siteTitle}
-                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[50%_18%]"
               />
             )}
@@ -1894,7 +1916,9 @@ export default function HomePage() {
                     src={activeVideoSrc}
                     poster={resolveImageUrl(activeMovie.poster) || undefined}
                     controls
-                    controlsList={!isCurrentMovieUnlocked ? "nodownload" : undefined}
+                    controlsList={
+                      !isCurrentMovieUnlocked ? "nodownload" : undefined
+                    }
                     autoPlay={Boolean(activeUnlockedUrl)}
                     playsInline
                     preload="metadata"
@@ -2158,7 +2182,9 @@ export default function HomePage() {
                           <img
                             src={cardPosterSrc}
                             alt={movie.title}
-                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
                             className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-105"
                           />
                         ) : (
