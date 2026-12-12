@@ -508,12 +508,24 @@ function buildMp4FileName(title?: string): string {
   return base.toLowerCase().endsWith(".mp4") ? base : `${base}.mp4`;
 }
 
-function buildMailtoHref(subject: string, body: string): string {
-  const cleanEmail = SUPPORT_EMAIL.trim();
+function buildMailtoHref(toEmail: string, subject: string, body: string): string {
+  const cleanEmail = toEmail.trim();
   if (!cleanEmail) return "";
   return `mailto:${cleanEmail}?subject=${encodeURIComponent(
     subject
   )}&body=${encodeURIComponent(body)}`;
+}
+
+function buildGmailComposeHref(
+  toEmail: string,
+  subject: string,
+  body: string
+): string {
+  const cleanEmail = toEmail.trim();
+  if (!cleanEmail) return "";
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+    cleanEmail
+  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 function bumpRotationStep(add = 1): number {
@@ -555,6 +567,11 @@ export default function HomePage() {
   const [activeEpisodeUrl, setActiveEpisodeUrl] = useState("");
   const [bannerIndex, setBannerIndex] = useState(0);
   const [emailCopied, setEmailCopied] = useState(false);
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [senderEmail, setSenderEmail] = useState("");
+  const [messageSubject, setMessageSubject] = useState("");
+  const [messageBody, setMessageBody] = useState("");
+  const [contactFeedback, setContactFeedback] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
   const [viewsMap, setViewsMap] = useState<Record<string, number>>({});
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
@@ -1066,6 +1083,64 @@ export default function HomePage() {
     }
     setEmailCopied(true);
     window.setTimeout(() => setEmailCopied(false), 3000);
+  };
+
+  const openContactBox = () => {
+    if (!hasSupportEmail) return;
+    setContactFeedback("");
+    if (!messageSubject.trim()) {
+      setMessageSubject(
+        isEn ? `${siteTitle} Support Inquiry` : `Ujumbe kwa ${siteTitle}`
+      );
+    }
+    setContactModalOpen(true);
+  };
+
+  const formattedMessageBody = () => {
+    const cleanSender = senderEmail.trim();
+    const cleanBody = messageBody.trim();
+    return cleanSender
+      ? `${cleanBody}\n\nFrom: ${cleanSender}`
+      : cleanBody;
+  };
+
+  const handleSendMessageForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasSupportEmail) return;
+
+    const cleanBody = messageBody.trim();
+    if (!cleanBody) {
+      setContactFeedback(
+        isEn
+          ? "Please type your message before sending."
+          : "Tafadhali andika ujumbe wako kabla ya kutuma."
+      );
+      return;
+    }
+
+    const subj =
+      messageSubject.trim() ||
+      (isEn ? `${siteTitle} Support` : `Msaada ${siteTitle}`);
+    const fullBody = formattedMessageBody();
+    const mailtoUrl = buildMailtoHref(cleanSupportEmail, subj, fullBody);
+
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard
+        .writeText(
+          `To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`
+        )
+        .catch(() => {});
+    }
+
+    setContactFeedback(
+      isEn
+        ? `Opening mail app or use Gmail Compose below. Your message is also copied to clipboard for ${cleanSupportEmail}.`
+        : `Inafungua app ya email au tumia Gmail hapa chini. Ujumbe wako umenakiliwa pia kwa ajili ya ${cleanSupportEmail}.`
+    );
+
+    if (typeof window !== "undefined" && mailtoUrl) {
+      window.location.href = mailtoUrl;
+    }
   };
 
   const filteredMovies = movies.filter((m) => {
@@ -2310,6 +2385,142 @@ export default function HomePage() {
         )}
       </main>
 
+      {contactModalOpen && hasSupportEmail && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={() => setContactModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-lg rounded-2xl border p-4 sm:p-6 space-y-4 ${
+              darkMode
+                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
+                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-amber-400">
+                  {isEn ? "Send Message" : "Tuma ujumbe"}
+                </h3>
+                <p className="text-[11px] opacity-80">{cleanSupportEmail}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setContactModalOpen(false)}
+                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕ {isEn ? "Close" : "Funga"}
+              </button>
+            </div>
+
+            <form onSubmit={handleSendMessageForm} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold mb-1">
+                  {isEn ? "Your Email (optional)" : "Email yako (hiari)"}
+                </label>
+                <input
+                  type="email"
+                  value={senderEmail}
+                  onChange={(e) => setSenderEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
+                      : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold mb-1">
+                  {isEn ? "Subject" : "Mada"}
+                </label>
+                <input
+                  type="text"
+                  value={messageSubject}
+                  onChange={(e) => setMessageSubject(e.target.value)}
+                  placeholder={
+                    isEn ? "How can we help?" : "Tukusaidie vipi?"
+                  }
+                  className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
+                      : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold mb-1">
+                  {isEn ? "Message" : "Ujumbe"}
+                </label>
+                <textarea
+                  rows={4}
+                  value={messageBody}
+                  onChange={(e) => setMessageBody(e.target.value)}
+                  placeholder={
+                    isEn
+                      ? "Write your message here..."
+                      : "Andika ujumbe wako hapa..."
+                  }
+                  className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
+                      : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
+                  }`}
+                />
+              </div>
+
+              {contactFeedback && (
+                <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[11px] font-semibold text-emerald-300">
+                  {contactFeedback}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={buildGmailComposeHref(
+                      cleanSupportEmail,
+                      messageSubject.trim() ||
+                        (isEn ? `${siteTitle} Support` : `Msaada ${siteTitle}`),
+                      formattedMessageBody()
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/25 transition"
+                  >
+                    {isEn ? "Open Gmail ↗" : "Fungua Gmail ↗"}
+                  </a>
+
+                  <a
+                    href={buildMailtoHref(
+                      cleanSupportEmail,
+                      messageSubject.trim() ||
+                        (isEn ? `${siteTitle} Support` : `Msaada ${siteTitle}`),
+                      formattedMessageBody()
+                    )}
+                    className="rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-semibold hover:bg-zinc-800 transition"
+                  >
+                    {isEn ? "Mail App" : "App ya Email"}
+                  </a>
+                </div>
+
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                >
+                  ✉ {isEn ? "Send Message" : "Tuma ujumbe"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {activeLegalModal && (
         <div
           role="dialog"
@@ -2415,17 +2626,16 @@ export default function HomePage() {
                 {hasSupportEmail && (
                   <p className="font-semibold text-amber-400">
                     {isEn ? "Support Email: " : "Barua pepe ya msaada: "}
-                    <a
-                      href={buildMailtoHref(
-                        siteTitle,
-                        isEn
-                          ? `Hello ${siteTitle} Support`
-                          : `Habari msaada wa ${siteTitle}`
-                      )}
-                      className="underline hover:text-amber-300"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveLegalModal(null);
+                        openContactBox();
+                      }}
+                      className="underline hover:text-amber-300 cursor-pointer"
                     >
                       {cleanSupportEmail}
-                    </a>
+                    </button>
                   </p>
                 )}
               </div>
@@ -2480,18 +2690,14 @@ export default function HomePage() {
 
           {hasSupportEmail && (
             <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={buildMailtoHref(
-                  siteTitle,
-                  isEn
-                    ? `Hello ${siteTitle} Support`
-                    : `Habari msaada wa ${siteTitle}`
-                )}
+              <button
+                type="button"
+                onClick={openContactBox}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
               >
                 <span>✉</span>
                 <span>{cleanSupportEmail}</span>
-              </a>
+              </button>
 
               <button
                 type="button"
