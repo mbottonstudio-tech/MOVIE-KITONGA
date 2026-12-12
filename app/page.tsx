@@ -85,6 +85,8 @@ type MemberAccount = {
   updatedAt: number;
 };
 
+type LegalModalType = "PRIVACY" | "TERMS" | "HELP" | null;
+
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
   "movie_kitonga_movies_v1",
@@ -101,7 +103,7 @@ const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
 
 const DEFAULT_LOGO_PATH = "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png";
-const SUPPORT_EMAIL = "mbottonstudio@gmail.com";
+const SUPPORT_EMAIL = "info@moviekitonga.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
 
@@ -507,7 +509,9 @@ function buildMp4FileName(title?: string): string {
 }
 
 function buildMailtoHref(subject: string, body: string): string {
-  return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
+  const cleanEmail = SUPPORT_EMAIL.trim();
+  if (!cleanEmail) return "";
+  return `mailto:${cleanEmail}?subject=${encodeURIComponent(
     subject
   )}&body=${encodeURIComponent(body)}`;
 }
@@ -563,6 +567,7 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
+  const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
@@ -761,6 +766,7 @@ export default function HomePage() {
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
+  const hasSupportEmail = Boolean(SUPPORT_EMAIL.trim());
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1053,8 +1059,9 @@ export default function HomePage() {
   };
 
   const handleEmailClick = () => {
+    if (!hasSupportEmail) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(SUPPORT_EMAIL).catch(() => {});
+      navigator.clipboard.writeText(SUPPORT_EMAIL.trim()).catch(() => {});
     }
     setEmailCopied(true);
     window.setTimeout(() => setEmailCopied(false), 3000);
@@ -2302,6 +2309,121 @@ export default function HomePage() {
         )}
       </main>
 
+      {activeLegalModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={() => setActiveLegalModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl border p-4 sm:p-6 space-y-4 ${
+              darkMode
+                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
+                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
+              <h3 className="text-sm sm:text-base font-black text-amber-400">
+                {activeLegalModal === "PRIVACY"
+                  ? isEn
+                    ? "Privacy Policy"
+                    : "Sera ya faragha"
+                  : activeLegalModal === "TERMS"
+                  ? isEn
+                    ? "Terms of Use"
+                    : "Masharti ya matumizi"
+                  : isEn
+                  ? "Help Center"
+                  : "Kituo cha msaada"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal(null)}
+                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕ {isEn ? "Close" : "Funga"}
+              </button>
+            </div>
+
+            {activeLegalModal === "PRIVACY" && (
+              <div className="space-y-3 text-xs leading-relaxed">
+                <p>
+                  {isEn
+                    ? `${siteTitle} respects your privacy and limits personal data collection to what is necessary to run the streaming platform, remember your preferences, and keep unlocked VIP titles accessible.`
+                    : `${siteTitle} inaheshimu faragha yako na inakusanya taarifa chache zinazohitajika kuendesha huduma ya utazamaji, kuhifadhi mipangilio yako, na kuwezesha video za VIP ulizofungua kuendelea kupatikana.`}
+                </p>
+                <p>
+                  {isEn
+                    ? "Data stored locally in your browser (such as display language, dark/light mode, optional member identifier, and unlocked VIP titles) helps maintain your experience without selling personal profiles to third parties."
+                    : "Taarifa zinazohifadhiwa kwenye kifaa chako au akaunti ya hiari (kama lugha, muonekano, utambulisho wa hiari wa mwanachama, na orodha ya video ulizolipia) hutumika kuboresha huduma na haziuzwi kwa wahusika wengine kinyume na sheria."}
+                </p>
+                <p>
+                  {isEn
+                    ? "Adults 18+ sections use age and verification checks to protect minors and promote responsible community viewing."
+                    : "Sehemu za Wakubwa 18+ hutumia uthibitisho wa umri na maswali ili kulinda watoto na kudumisha maadili ya jamii."}
+                </p>
+              </div>
+            )}
+
+            {activeLegalModal === "TERMS" && (
+              <div className="space-y-3 text-xs leading-relaxed">
+                <p>
+                  {isEn
+                    ? `By accessing or using ${siteTitle}, you agree to use the service lawfully, respect intellectual property and content rights, and refrain from unauthorized copying, redistribution, or bypassing access controls on VIP content.`
+                    : `Kwa kutumia ${siteTitle}, unakubali kutumia huduma kwa njia halali, kuheshimu haki miliki na maudhui yaliyochapishwa, na kutonakili, kusambaza bila idhini, au kujaribu kukwepa vizuizi vya maudhui ya VIP.`}
+                </p>
+                <p>
+                  {isEn
+                    ? "VIP payments unlock designated paid titles according to the displayed price and terms. Content availability, schedules, and prices may be updated from time to time."
+                    : "Malipo ya VIP hufungua maudhui yaliyotengwa kulingana na bei na masharti yanayoonekana. Upatikanaji wa filamu, season, simulizi, cartoon, na bei unaweza kubadilika mara kwa mara."}
+                </p>
+                <p>
+                  {isEn
+                    ? "Viewers must meet age requirements (18+ for adult categories) and accept full responsibility for how they view content on their own devices."
+                    : "Mtazamaji anapaswa kuzingatia vigezo vya umri (miaka 18+ kwa maudhui ya wakubwa) na kuwajibika na matumizi ya kifaa chake."}
+                </p>
+              </div>
+            )}
+
+            {activeLegalModal === "HELP" && (
+              <div className="space-y-3 text-xs leading-relaxed">
+                <p>
+                  {isEn
+                    ? `Need help with playback, VIP unlocking, downloads, or your account on ${siteTitle}? Use the guidance below or reach out to support.`
+                    : `Unahitaji msaada kuhusu uchezaji wa video, kufungua VIP, kupakua, au akaunti yako kwenye ${siteTitle}? Tumia maelezo hapa chini au wasiliana nasi.`}
+                </p>
+                <ul className="list-disc pl-5 space-y-1.5">
+                  <li>
+                    {isEn
+                      ? "Video not playing or buffering: check your internet connection, switch between Teaser and Full/Episode, or refresh the page."
+                      : "Video haichezi au inachelewa: hakiki intaneti yako, jaribu kubadili kati ya Kionjo na Kamili/Kipindi, au refresh ukurasa."}
+                  </li>
+                  <li>
+                    {isEn
+                      ? "VIP access: complete the listed payment for the title and use the Optional Account feature if you want your unlocked list synced across sessions."
+                      : "Ufikiaji wa VIP: kamilisha malipo yaliyoainishwa kwenye maudhui husika na tumia sehemu ya Akaunti (Hiari) ikiwa unataka orodha ya video zako ihifadhiwe."}
+                  </li>
+                  <li>
+                    {isEn
+                      ? "Age protection (18+): enter an age of 18 or above and answer the verification prompts accurately to access 18+ titles."
+                      : "Ulinzi wa umri (18+): weka umri wa miaka 18 au zaidi na ujibu maswali ya uthibitisho kwa usahihi ili kufungua sehemu ya 18+."}
+                  </li>
+                </ul>
+                {hasSupportEmail && (
+                  <p className="font-semibold text-amber-400">
+                    {isEn
+                      ? `Support Email: ${SUPPORT_EMAIL.trim()}`
+                      : `Barua pepe ya msaada: ${SUPPORT_EMAIL.trim()}`}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <footer
         className={`mt-10 border-t px-3 py-6 text-xs transition-colors ${
           darkMode
@@ -2309,8 +2431,8 @@ export default function HomePage() {
             : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-600"
         }`}
       >
-        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="space-y-0.5">
+        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
             <p
               className={`font-bold ${
                 darkMode ? "text-zinc-200" : "text-zinc-800"
@@ -2321,37 +2443,62 @@ export default function HomePage() {
             <p className="text-[11px]">
               {isEn ? "All rights reserved." : "Haki zote zimehifadhiwa."}
             </p>
+            <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("PRIVACY")}
+                className="hover:text-amber-400 underline-offset-2 hover:underline transition cursor-pointer"
+              >
+                {isEn ? "Privacy Policy" : "Sera ya faragha"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("TERMS")}
+                className="hover:text-amber-400 underline-offset-2 hover:underline transition cursor-pointer"
+              >
+                {isEn ? "Terms of Use" : "Masharti ya matumizi"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLegalModal("HELP")}
+                className="hover:text-amber-400 underline-offset-2 hover:underline transition cursor-pointer"
+              >
+                {isEn ? "Help Center" : "Kituo cha msaada"}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={buildMailtoHref(
-                siteTitle,
-                isEn ? "Hello Movie Kitonga" : "Habari Movie Kitonga"
-              )}
-              className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-400 transition"
-            >
-              ✉ {isEn ? "Email" : "Barua pepe"} ({SUPPORT_EMAIL})
-            </a>
+          {hasSupportEmail && (
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={buildMailtoHref(
+                  siteTitle,
+                  isEn ? "Hello Movie Kitonga" : "Habari Movie Kitonga"
+                )}
+                className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-400 transition"
+              >
+                ✉ {isEn ? "Email" : "Barua pepe"} ({SUPPORT_EMAIL.trim()})
+              </a>
 
-            <button
-              type="button"
-              onClick={handleEmailClick}
-              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
-                darkMode
-                  ? "border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-amber-500/50"
-                  : "border-[#d4cfc4] bg-[#f7f6f2] text-zinc-800 hover:border-amber-600/50"
-              }`}
-            >
-              {emailCopied
-                ? isEn
-                  ? "✓ Copied"
-                  : "✓ Imenakiliwa"
-                : isEn
-                ? "Copy"
-                : "Nakili"}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleEmailClick}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer ${
+                  darkMode
+                    ? "border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-amber-500/50"
+                    : "border-[#d4cfc4] bg-[#f7f6f2] text-zinc-800 hover:border-amber-600/50"
+                }`}
+              >
+                {emailCopied
+                  ? isEn
+                    ? "✓ Copied"
+                    : "✓ Imenakiliwa"
+                  : isEn
+                  ? "Copy"
+                  : "Nakili"}
+              </button>
+            </div>
+          )}
         </div>
       </footer>
     </div>
