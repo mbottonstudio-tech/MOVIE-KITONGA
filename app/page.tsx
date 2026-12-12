@@ -100,7 +100,7 @@ const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
 
-const DEFAULT_LOGO_PATH = "/Gemini_Generated_Image_tx43s8tx43s8tx43.png";
+const DEFAULT_LOGO_PATH = "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png";
 const SUPPORT_EMAIL = "mbottonstudio@gmail.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
