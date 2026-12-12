@@ -9,6 +9,7 @@ type EpisodeItem = {
   access?: "Free" | "VIP";
   price?: string;
   paymentLink?: string;
+  packName?: string;
 };
 
 type AdminPost = {
@@ -194,14 +195,11 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
           : e.access === "Free"
           ? "Free"
           : postAccess;
-      const epPrice =
-        epAccess === "VIP"
-          ? String(e.price ?? postPrice)
-          : "";
+      const epPrice = epAccess === "VIP" ? String(e.price ?? postPrice) : "";
       const epPaymentLink =
-        epAccess === "VIP"
-          ? String(e.paymentLink ?? postPaymentLink)
-          : "";
+        epAccess === "VIP" ? String(e.paymentLink ?? postPaymentLink) : "";
+      const epPackName =
+        epAccess === "VIP" ? String(e.packName ?? "") : "";
 
       return {
         id: String(e.id ?? `ep_${idx}_${epIdx}`),
@@ -210,6 +208,7 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
         access: epAccess,
         price: epPrice,
         paymentLink: epPaymentLink,
+        packName: epPackName,
       };
     })
     .filter((ep) => ep.title.trim() || ep.url.trim());
@@ -679,13 +678,14 @@ export default function AdminPage() {
         access: "Free",
         price: "",
         paymentLink: "",
+        packName: "",
       },
     ]);
   };
 
   const handleEpisodeChange = (
     id: string,
-    field: "title" | "url" | "access" | "price" | "paymentLink",
+    field: "title" | "url" | "access" | "price" | "paymentLink" | "packName",
     value: string
   ) => {
     setEpisodes((prev) =>
@@ -697,17 +697,50 @@ export default function AdminPage() {
             ...ep,
             access: nextAccess,
             price:
-              nextAccess === "VIP"
-                ? ep.price || price || "TZS 2,000"
-                : "",
+              nextAccess === "VIP" ? ep.price || price || "TZS 2,000" : "",
             paymentLink:
-              nextAccess === "VIP"
-                ? ep.paymentLink || paymentLink || ""
-                : "",
+              nextAccess === "VIP" ? ep.paymentLink || paymentLink || "" : "",
+            packName: nextAccess === "VIP" ? ep.packName || "" : "",
           };
         }
         return { ...ep, [field]: value };
       })
+    );
+  };
+
+  const handleApplyPackToMatchingEpisodes = (sourceEp: EpisodeItem) => {
+    const targetPack = (sourceEp.packName || "").trim();
+    if (!targetPack) {
+      setNotice(
+        isEn
+          ? "Enter a Pack / Group name first before applying to a group."
+          : "Weka kwanza Jina la Kundi / Pack kabla ya kutumia kwa kundi zima."
+      );
+      return;
+    }
+
+    setEpisodes((prev) =>
+      prev.map((ep) => {
+        if (ep.access !== "VIP") return ep;
+        const epPack = (ep.packName || "").trim();
+        if (epPack === targetPack || ep.id === sourceEp.id) {
+          return {
+            ...ep,
+            access: "VIP",
+            packName: targetPack,
+            price: (sourceEp.price || "").trim() || price || "TZS 2,000",
+            paymentLink:
+              (sourceEp.paymentLink || "").trim() || paymentLink || "",
+          };
+        }
+        return ep;
+      })
+    );
+
+    setNotice(
+      isEn
+        ? `Pack "${targetPack}" price & link synced to matching VIP episodes.`
+        : `Bei na link ya kundi "${targetPack}" zimeunganishwa kwenye VIP episodes za kundi hilo.`
     );
   };
 
@@ -775,6 +808,7 @@ export default function AdminPage() {
               price: epAccess === "VIP" ? ep.price || postPrice : "",
               paymentLink:
                 epAccess === "VIP" ? ep.paymentLink || postPaymentLink : "",
+              packName: epAccess === "VIP" ? ep.packName || "" : "",
             };
           })
         : []
@@ -810,13 +844,12 @@ export default function AdminPage() {
           url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
           access: epAccess,
           price:
-            epAccess === "VIP"
-              ? (ep.price || "").trim() || cleanPrice
-              : "",
+            epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "",
           paymentLink:
             epAccess === "VIP"
               ? (ep.paymentLink || "").trim() || cleanPaymentLink
               : "",
+          packName: epAccess === "VIP" ? (ep.packName || "").trim() : "",
         };
       })
       .filter((ep) => ep.title.trim() || ep.url.trim());
@@ -2333,39 +2366,79 @@ export default function AdminPage() {
                       </div>
 
                       {epAccess === "VIP" && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-                          <input
-                            type="text"
-                            value={ep.price ?? ""}
-                            onChange={(e) =>
-                              handleEpisodeChange(ep.id, "price", e.target.value)
-                            }
-                            placeholder={
-                              price ||
-                              (isEn
-                                ? "VIP price (e.g. TZS 1,000)"
-                                : "Bei ya VIP (mfano: TZS 1,000)")
-                            }
-                            className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
-                          />
-                          <input
-                            type="text"
-                            value={ep.paymentLink ?? ""}
-                            onChange={(e) =>
-                              handleEpisodeChange(
-                                ep.id,
-                                "paymentLink",
-                                e.target.value
-                              )
-                            }
-                            placeholder={
-                              paymentLink ||
-                              (isEn
-                                ? "VIP payment link (https://...)"
-                                : "Link ya kulipia episode hii (https://...)")
-                            }
-                            className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
-                          />
+                        <div className="space-y-2 pt-0.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={ep.packName ?? ""}
+                              onChange={(e) =>
+                                handleEpisodeChange(
+                                  ep.id,
+                                  "packName",
+                                  e.target.value
+                                )
+                              }
+                              placeholder={
+                                isEn
+                                  ? "Group / Pack (e.g. Pack 1: Ep 1-5)"
+                                  : "Kundi / Pack (mfano: Kundi 1: Ep 1-5)"
+                              }
+                              className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={ep.price ?? ""}
+                              onChange={(e) =>
+                                handleEpisodeChange(
+                                  ep.id,
+                                  "price",
+                                  e.target.value
+                                )
+                              }
+                              placeholder={
+                                price ||
+                                (isEn
+                                  ? "Group/VIP price (e.g. TZS 3,000)"
+                                  : "Bei ya kundi/VIP (mfano: TZS 3,000)")
+                              }
+                              className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={ep.paymentLink ?? ""}
+                              onChange={(e) =>
+                                handleEpisodeChange(
+                                  ep.id,
+                                  "paymentLink",
+                                  e.target.value
+                                )
+                              }
+                              placeholder={
+                                paymentLink ||
+                                (isEn
+                                  ? "Group payment link (https://...)"
+                                  : "Link ya kulipia kundi (https://...)")
+                              }
+                              className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                            <span>
+                              {isEn
+                                ? "Episodes with the same Pack name belong to one payment bundle."
+                                : "Vipande vyenye jina la Kundi linalofanana hulipiwa pamoja kama kundi moja."}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyPackToMatchingEpisodes(ep)}
+                              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer shrink-0"
+                            >
+                              {isEn
+                                ? "Sync to Group"
+                                : "Sawazisha Kundi"}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
