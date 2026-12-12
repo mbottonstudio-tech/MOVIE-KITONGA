@@ -6,6 +6,9 @@ type EpisodeItem = {
   id: string;
   title: string;
   url: string;
+  access?: "Free" | "VIP";
+  price?: string;
+  paymentLink?: string;
 };
 
 type AdminPost = {
@@ -173,6 +176,10 @@ function isBlobUrl(url: string): boolean {
 
 function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
+  const postAccess: "Free" | "VIP" = item.access === "VIP" ? "VIP" : "Free";
+  const postPrice = String(item.price ?? "TZS 2,000");
+  const postPaymentLink = String(item.paymentLink ?? "");
+
   const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
   const cleanEpisodes: EpisodeItem[] = rawEpisodes
     .map((ep, epIdx) => {
@@ -181,10 +188,28 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
         unknown
       >;
       const rawUrl = String(e.url ?? "");
+      const epAccess: "Free" | "VIP" =
+        e.access === "VIP"
+          ? "VIP"
+          : e.access === "Free"
+          ? "Free"
+          : postAccess;
+      const epPrice =
+        epAccess === "VIP"
+          ? String(e.price ?? postPrice)
+          : "";
+      const epPaymentLink =
+        epAccess === "VIP"
+          ? String(e.paymentLink ?? postPaymentLink)
+          : "";
+
       return {
         id: String(e.id ?? `ep_${idx}_${epIdx}`),
         title: String(e.title ?? `Episode ${epIdx + 1}`),
         url: isBlobUrl(rawUrl) ? "" : rawUrl,
+        access: epAccess,
+        price: epPrice,
+        paymentLink: epPaymentLink,
       };
     })
     .filter((ep) => ep.title.trim() || ep.url.trim());
@@ -198,14 +223,14 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
     title: String(item.title ?? item.name ?? ""),
     season: normalizeSeason(cat, String(item.season ?? "")),
     year: String(item.year ?? "2026"),
-    access: item.access === "VIP" ? "VIP" : "Free",
+    access: postAccess,
     status:
       String(item.status ?? "PUBLISHED").toUpperCase() === "DRAFT"
         ? "DRAFT"
         : "PUBLISHED",
     category: cat,
-    paymentLink: String(item.paymentLink ?? ""),
-    price: String(item.price ?? "TZS 2,000"),
+    paymentLink: postPaymentLink,
+    price: postPrice,
     poster: isBlobUrl(rawPoster) ? "" : rawPoster,
     videoUrl: isBlobUrl(rawVideo) ? "" : rawVideo,
     teaserUrl: isBlobUrl(rawTeaser) ? "" : rawTeaser,
@@ -651,17 +676,38 @@ export default function AdminPage() {
         id: `ep_${Date.now()}_${prev.length + 1}`,
         title: `Episode ${prev.length + 1}`,
         url: "",
+        access: "Free",
+        price: "",
+        paymentLink: "",
       },
     ]);
   };
 
   const handleEpisodeChange = (
     id: string,
-    field: "title" | "url",
+    field: "title" | "url" | "access" | "price" | "paymentLink",
     value: string
   ) => {
     setEpisodes((prev) =>
-      prev.map((ep) => (ep.id === id ? { ...ep, [field]: value } : ep))
+      prev.map((ep) => {
+        if (ep.id !== id) return ep;
+        if (field === "access") {
+          const nextAccess: "Free" | "VIP" = value === "VIP" ? "VIP" : "Free";
+          return {
+            ...ep,
+            access: nextAccess,
+            price:
+              nextAccess === "VIP"
+                ? ep.price || price || "TZS 2,000"
+                : "",
+            paymentLink:
+              nextAccess === "VIP"
+                ? ep.paymentLink || paymentLink || ""
+                : "",
+          };
+        }
+        return { ...ep, [field]: value };
+      })
     );
   };
 
@@ -697,15 +743,19 @@ export default function AdminPage() {
 
   const handleEditPost = (post: AdminPost) => {
     const cleanCat = normalizeCategoryName(post.category);
+    const postAccess: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
+    const postPrice = post.price || "TZS 2,000";
+    const postPaymentLink = post.paymentLink || "";
+
     setEditingPostId(post.id);
     setTitle(post.title);
     setSeason(normalizeSeason(cleanCat, post.season));
     setYear(post.year || "2026");
-    setAccess(post.access === "VIP" ? "VIP" : "Free");
+    setAccess(postAccess);
     setStatus(post.status === "DRAFT" ? "DRAFT" : "PUBLISHED");
     setCategory(cleanCat);
-    setPaymentLink(post.paymentLink || "");
-    setPrice(post.price || "TZS 2,000");
+    setPaymentLink(postPaymentLink);
+    setPrice(postPrice);
     setPoster(post.poster || "");
     setPosterFileName("");
     setVideoUrl(post.videoUrl || "");
@@ -714,7 +764,21 @@ export default function AdminPage() {
     setTeaserFileName("");
     setDescription(post.description || "");
     setFeaturedTop(Boolean(post.featuredTop));
-    setEpisodes(Array.isArray(post.episodes) ? post.episodes : []);
+    setEpisodes(
+      Array.isArray(post.episodes)
+        ? post.episodes.map((ep) => {
+            const epAccess: "Free" | "VIP" =
+              ep.access === "VIP" ? "VIP" : "Free";
+            return {
+              ...ep,
+              access: epAccess,
+              price: epAccess === "VIP" ? ep.price || postPrice : "",
+              paymentLink:
+                epAccess === "VIP" ? ep.paymentLink || postPaymentLink : "",
+            };
+          })
+        : []
+    );
     setIsModalOpen(true);
   };
 
@@ -734,11 +798,27 @@ export default function AdminPage() {
     const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
     const cleanTeaserUrl = isBlobUrl(teaserUrl) ? "" : teaserUrl.trim();
     const cleanPosterUrl = isBlobUrl(poster) ? "" : poster.trim();
-    const cleanEpisodes = episodes
-      .map((ep) => ({
-        ...ep,
-        url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
-      }))
+    const cleanPrice = price.trim() || "TZS 2,000";
+    const cleanPaymentLink = paymentLink.trim();
+
+    const cleanEpisodes: EpisodeItem[] = episodes
+      .map((ep) => {
+        const epAccess: "Free" | "VIP" = ep.access === "VIP" ? "VIP" : "Free";
+        return {
+          ...ep,
+          title: ep.title.trim(),
+          url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
+          access: epAccess,
+          price:
+            epAccess === "VIP"
+              ? (ep.price || "").trim() || cleanPrice
+              : "",
+          paymentLink:
+            epAccess === "VIP"
+              ? (ep.paymentLink || "").trim() || cleanPaymentLink
+              : "",
+        };
+      })
       .filter((ep) => ep.title.trim() || ep.url.trim());
 
     if (editingPostId) {
@@ -752,8 +832,8 @@ export default function AdminPage() {
           access,
           status,
           category: cleanCat,
-          paymentLink: paymentLink.trim(),
-          price: price.trim() || "TZS 2,000",
+          paymentLink: cleanPaymentLink,
+          price: cleanPrice,
           poster: cleanPosterUrl,
           videoUrl: cleanVideoUrl,
           teaserUrl: cleanTeaserUrl,
@@ -786,8 +866,8 @@ export default function AdminPage() {
       access,
       status,
       category: cleanCat,
-      paymentLink: paymentLink.trim(),
-      price: price.trim() || "TZS 2,000",
+      paymentLink: cleanPaymentLink,
+      price: cleanPrice,
       poster: cleanPosterUrl,
       videoUrl: cleanVideoUrl,
       teaserUrl: cleanTeaserUrl,
@@ -2192,39 +2272,105 @@ export default function AdminPage() {
                 </button>
               </div>
 
-              <div className="space-y-2">
-                {episodes.map((ep) => (
-                  <div
-                    key={ep.id}
-                    className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={ep.title}
-                      onChange={(e) =>
-                        handleEpisodeChange(ep.id, "title", e.target.value)
-                      }
-                      placeholder={isEn ? "Part title" : "Jina la kipande"}
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={ep.url}
-                      onChange={(e) =>
-                        handleEpisodeChange(ep.id, "url", e.target.value)
-                      }
-                      placeholder="https://..."
-                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveEpisode(ep.id)}
-                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-400 cursor-pointer"
+              <div className="space-y-2.5">
+                {episodes.map((ep, idx) => {
+                  const epAccess: "Free" | "VIP" =
+                    ep.access === "VIP" ? "VIP" : "Free";
+                  return (
+                    <div
+                      key={ep.id}
+                      className="rounded-lg border border-zinc-800 bg-zinc-950/90 p-2.5 space-y-2"
                     >
-                      ✕
-                    </button>
-                  </div>
-                ))}
+                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto_auto] gap-2 items-center">
+                        <input
+                          type="text"
+                          value={ep.title}
+                          onChange={(e) =>
+                            handleEpisodeChange(ep.id, "title", e.target.value)
+                          }
+                          placeholder={
+                            isEn ? `Episode ${idx + 1}` : `Episode ${idx + 1}`
+                          }
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={ep.url}
+                          onChange={(e) =>
+                            handleEpisodeChange(ep.id, "url", e.target.value)
+                          }
+                          placeholder="https://..."
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                        />
+                        <select
+                          value={epAccess}
+                          onChange={(e) =>
+                            handleEpisodeChange(ep.id, "access", e.target.value)
+                          }
+                          aria-label={
+                            isEn
+                              ? `Episode ${idx + 1} access`
+                              : `Aina ya kipande ${idx + 1}`
+                          }
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold focus:outline-none cursor-pointer ${
+                            epAccess === "VIP"
+                              ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                              : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          <option value="Free">
+                            {isEn ? "Free" : "Bure (Free)"}
+                          </option>
+                          <option value="VIP">VIP</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEpisode(ep.id)}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-400 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      {epAccess === "VIP" && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                          <input
+                            type="text"
+                            value={ep.price ?? ""}
+                            onChange={(e) =>
+                              handleEpisodeChange(ep.id, "price", e.target.value)
+                            }
+                            placeholder={
+                              price ||
+                              (isEn
+                                ? "VIP price (e.g. TZS 1,000)"
+                                : "Bei ya VIP (mfano: TZS 1,000)")
+                            }
+                            className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={ep.paymentLink ?? ""}
+                            onChange={(e) =>
+                              handleEpisodeChange(
+                                ep.id,
+                                "paymentLink",
+                                e.target.value
+                              )
+                            }
+                            placeholder={
+                              paymentLink ||
+                              (isEn
+                                ? "VIP payment link (https://...)"
+                                : "Link ya kulipia episode hii (https://...)")
+                            }
+                            className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
