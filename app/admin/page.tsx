@@ -12,6 +12,13 @@ type EpisodeItem = {
   packName?: string;
 };
 
+type PostCommentItem = {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+};
+
 type AdminPost = {
   id: string;
   title: string;
@@ -29,6 +36,9 @@ type AdminPost = {
   featuredTop: boolean;
   episodes: EpisodeItem[];
   createdAt: string;
+  views?: number;
+  likes?: number;
+  comments?: PostCommentItem[];
 };
 
 type CustomAdItem = {
@@ -104,25 +114,6 @@ function setPageMeta(siteName: string, description: string) {
   metaDesc.setAttribute("content", description);
 }
 
-function clearEngagementStorage() {
-  if (typeof window === "undefined") return;
-  try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (!key) continue;
-      const lower = key.toLowerCase();
-      if (
-        lower.includes("engagement") ||
-        lower.includes("views") ||
-        lower.includes("likes") ||
-        lower.includes("comments")
-      ) {
-        localStorage.removeItem(key);
-      }
-    }
-  } catch {}
-}
-
 function normalizeCategoryName(rawCategory: string): string {
   const clean = (rawCategory || "Single movie").trim();
   const lower = clean.toLowerCase();
@@ -158,8 +149,37 @@ function formatCompactCount(num: number): string {
   return String(n);
 }
 
-function getPostEngagement(_postId: string): EngagementSummary {
-  return { views: 0, likes: 0, comments: 0 };
+function sanitizeComments(raw: unknown): PostCommentItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((c, idx) => {
+      const item = (c && typeof c === "object" ? c : {}) as Record<
+        string,
+        unknown
+      >;
+      const text = String(item.text ?? item.comment ?? "").trim();
+      if (!text) return null;
+      return {
+        id: String(item.id ?? `cmt_${idx}`),
+        author: String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
+        text,
+        createdAt: String(item.createdAt ?? ""),
+      };
+    })
+    .filter((c): c is PostCommentItem => Boolean(c));
+}
+
+function getPostEngagement(post: {
+  views?: number;
+  likes?: number;
+  comments?: PostCommentItem[] | number;
+}): EngagementSummary {
+  const views = Math.max(0, Number(post.views) || 0);
+  const likes = Math.max(0, Number(post.likes) || 0);
+  const comments = Array.isArray(post.comments)
+    ? post.comments.length
+    : Math.max(0, Number(post.comments) || 0);
+  return { views, likes, comments };
 }
 
 function getPlayableTeaserUrl(url?: string): string {
@@ -198,8 +218,7 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
       const epPrice = epAccess === "VIP" ? String(e.price ?? postPrice) : "";
       const epPaymentLink =
         epAccess === "VIP" ? String(e.paymentLink ?? postPaymentLink) : "";
-      const epPackName =
-        epAccess === "VIP" ? String(e.packName ?? "") : "";
+      const epPackName = epAccess === "VIP" ? String(e.packName ?? "") : "";
 
       return {
         id: String(e.id ?? `ep_${idx}_${epIdx}`),
@@ -216,6 +235,9 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
   const rawPoster = String(item.poster ?? item.thumbnail ?? "");
   const rawVideo = String(item.videoUrl ?? item.url ?? "");
   const rawTeaser = String(item.teaserUrl ?? "");
+  const cleanViews = Math.max(0, Number(item.views) || 0);
+  const cleanLikes = Math.max(0, Number(item.likes) || 0);
+  const cleanComments = sanitizeComments(item.comments);
 
   return {
     id: String(item.id ?? `post_${Date.now()}_${idx}`),
@@ -237,6 +259,9 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
     featuredTop: Boolean(item.featuredTop),
     episodes: cleanEpisodes,
     createdAt: String(item.createdAt ?? new Date().toLocaleString()),
+    views: cleanViews,
+    likes: cleanLikes,
+    comments: cleanComments,
   };
 }
 
@@ -371,7 +396,6 @@ export default function AdminPage() {
       setAuthChecked(true);
     }
 
-    clearEngagementStorage();
     const localLoaded = loadSavedPosts();
     setPosts(localLoaded);
     saveAllPosts(localLoaded);
@@ -908,6 +932,9 @@ export default function AdminPage() {
       featuredTop,
       episodes: cleanEpisodes,
       createdAt: new Date().toLocaleString(),
+      views: 0,
+      likes: 0,
+      comments: [],
     };
 
     const updated = [newPost, ...posts];
@@ -1015,7 +1042,7 @@ export default function AdminPage() {
 
   const totalStats = posts.reduce(
     (acc, p) => {
-      const s = getPostEngagement(p.id);
+      const s = getPostEngagement(p);
       return {
         views: acc.views + s.views,
         likes: acc.likes + s.likes,
@@ -1666,7 +1693,7 @@ export default function AdminPage() {
                     {formatCompactCount(totalStats.views)}
                   </p>
                   <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Per video" : "Kila video kivyake"}
+                    {isEn ? "Real play counts" : "Halisi (akicheza tu)"}
                   </p>
                 </div>
 
@@ -1757,7 +1784,7 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   filteredPosts.map((post) => {
-                    const stats = getPostEngagement(post.id);
+                    const stats = getPostEngagement(post);
                     const hasPlayableVideo = Boolean(
                       post.teaserUrl ||
                         post.videoUrl ||
