@@ -33,7 +33,7 @@ const NO_STORE_HEADERS = {
 };
 
 type DbPostRow = {
-  id: string;
+  id: string | number;
   title: string;
   category: string | null;
   download_url: string | null;
@@ -125,9 +125,10 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
   const access: "Free" | "VIP" = payload?.access === "VIP" ? "VIP" : "Free";
   const price = String(payload?.price ?? "");
   const paymentLink = String(payload?.paymentLink ?? "");
+  const dbId = String(row.id ?? payload?.id ?? "");
 
   return {
-    id: String(row.id ?? payload?.id ?? ""),
+    id: dbId,
     title: String(payload?.title ?? row.title ?? ""),
     season: String(payload?.season ?? ""),
     year: String(payload?.year ?? ""),
@@ -159,9 +160,10 @@ function adminPostToRow(post: AdminPost) {
   const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
   const price = String(post.price || "");
   const paymentLink = String(post.paymentLink || "");
+  const id = String(post.id || Date.now());
 
   const normalized: AdminPost = {
-    id: String(post.id || Date.now()),
+    id,
     title: String(post.title || "Untitled"),
     season: String(post.season || ""),
     year: String(post.year || ""),
@@ -260,26 +262,10 @@ export async function POST(request: Request) {
           Boolean(item && typeof item === "object")
       );
 
-      const delRes = await fetch(
-        `${cfg.url}/rest/v1/posts?id=neq.00000000-0000-0000-0000-000000000000`,
-        {
-          method: "DELETE",
-          headers: supabaseHeaders(cfg.key, "return=minimal"),
-          cache: "no-store",
-        }
-      );
-
-      if (!delRes.ok) {
-        const errText = await delRes.text();
-        return NextResponse.json(
-          { error: errText || "Imeshindwa kufuta machapisho ya zamani." },
-          { status: 500, headers: NO_STORE_HEADERS }
-        );
-      }
-
       const rows = incomingList.map((item: AdminPost) =>
         adminPostToRow(item).row
       );
+
       if (rows.length > 0) {
         const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
           method: "POST",
@@ -356,7 +342,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id");
+    const id = searchParams.get("id")?.trim();
     if (!id) {
       return NextResponse.json(
         { error: "ID ya chapisho inahitajika" },
