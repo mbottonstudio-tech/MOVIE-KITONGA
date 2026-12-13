@@ -28,6 +28,8 @@ export type AdminPost = {
   createdAt: string;
 };
 
+const MEDIA_POSTS_API_URL = "https://media.moviekitonga.com/api/posts.php";
+
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
   "Access-Control-Allow-Origin": "*",
@@ -88,28 +90,6 @@ function normalizeEpisodes(
         paymentLink,
       };
     });
-}
-
-function getSupabaseConfig() {
-  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
-  const url = rawUrl.replace(/\/+$/, "");
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-    "";
-
-  if (!url || !key) return null;
-  return { url, key };
-}
-
-function supabaseHeaders(key: string, prefer?: string) {
-  return {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
-    "Content-Type": "application/json",
-    ...(prefer ? { Prefer: prefer } : {}),
-  };
 }
 
 function rowToAdminPost(row: DbPostRow): AdminPost {
@@ -187,6 +167,7 @@ function adminPostToRow(post: Partial<AdminPost>) {
   return {
     normalized,
     row: {
+      id: normalized.id,
       title: normalized.title,
       category: normalized.category || null,
       download_url: normalized.videoUrl || null,
@@ -196,42 +177,79 @@ function adminPostToRow(post: Partial<AdminPost>) {
   };
 }
 
-async function readPostsFromSupabase(): Promise<{
+async function fetchMediaApi(
+  init?: RequestInit,
+  queryParams?: Record<string, string>
+): Promise<{ ok: boolean; status: number; data: unknown; rawText: string }> {
+  const url = new URL(MEDIA_POSTS_API_URL);
+  if (queryParams) {
+    for (const [k, v] of Object.entries(queryParams)) {
+      url.searchParams.set(k, v);
+    }
+  }
+
+  const res = await fetch(url.toString(), {
+    ...init,
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+  });
+
+  const rawText = await res.text();
+  let data: unknown = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    data = null;
+  }
+
+  return { ok: res.ok, status: res.status, data, rawText };
+}
+
+async function readPostsFromMediaApi(): Promise<{
   posts: AdminPost[];
   persistent: boolean;
   warning?: string;
 }> {
-  const cfg = getSupabaseConfig();
-  if (!cfg) {
-    return {
-      posts: [],
-      persistent: false,
-      warning: "NEXT_PUBLIC_SUPABASE_URL au KEY hazijawekwa.",
-    };
-  }
-
-  const res = await fetch(
-    `${cfg.url}/rest/v1/posts?select=*&order=created_at.desc`,
-    {
-      method: "GET",
-      headers: supabaseHeaders(cfg.key),
-      cache: "no-store",
-    }
-  );
+  const res = await fetchMediaApi({ method: "GET" });
 
   if (!res.ok) {
-    const errText = await res.text();
+    const errMsg =
+      res.data && typeof res.data === "object" && "error" in res.data
+        ? String((res.data as { error?: unknown }).error)
+        : res.rawText || `Media API GET error (${res.status})`;
+
     return {
       posts: [],
       persistent: false,
-      warning: errText || `Supabase GET error (${res.status})`,
+      warning: errMsg,
     };
   }
 
-  const data = (await res.json()) as DbPostRow[];
-  const posts = (Array.isArray(data) ? data : []).map((row) =>
-    rowToAdminPost(row)
-  );
+  const obj =
+    res.data && typeof res.data === "object"
+      ? (res.data as { posts?: unknown })
+      : null;
+
+  const rawList = Array.isArray(obj?.posts)
+    ? obj.posts
+    : Array.isArray(res.data)
+    ? res.data
+    : [];
+
+  const posts = rawList
+    .filter((item): item is Record<string, unknown> =>
+      Boolean(item && typeof item === "object")
+    )
+    .map((item) => {
+      if ("download_url" in item || "thumbnail_url" in item || "created_at" in item) {
+        return rowToAdminPost(item as unknown as DbPostRow);
+      }
+      return adminPostToRow(item as Partial<AdminPost>).normalized;
+    });
+
   return { posts, persistent: true };
 }
 
@@ -241,7 +259,7 @@ export async function OPTIONS() {
 
 export async function GET() {
   try {
-    const store = await readPostsFromSupabase();
+    const store = await readPostsFromMediaApi();
     return NextResponse.json(
       {
         posts: store.posts,
@@ -263,14 +281,6 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const cfg = getSupabaseConfig();
-
-    if (!cfg) {
-      return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
 
     if (Array.isArray(body?.posts)) {
       const incomingList = body.posts.filter(
@@ -278,26 +288,26 @@ export async function POST(request: Request) {
           Boolean(item && typeof item === "object")
       );
 
-      const rows = incomingList.map((item) => adminPostToRow(item).row);
-
-      if (rows.length > 0) {
-        const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
+      for (const item of incomingList) {
+        const { row } = adminPostToRow(item);
+        const insRes = await fetchMediaApi({
           method: "POST",
-          headers: supabaseHeaders(cfg.key, "return=minimal"),
-          body: JSON.stringify(rows),
-          cache: "no-store",
+          body: JSON.stringify(row),
         });
 
         if (!insRes.ok) {
-          const errText = await insRes.text();
+          const errMsg =
+            insRes.data && typeof insRes.data === "object" && "error" in insRes.data
+              ? String((insRes.data as { error?: unknown }).error)
+              : insRes.rawText || "Imeshindwa kuhifadhi machapisho.";
           return NextResponse.json(
-            { error: errText || "Imeshindwa kuhifadhi machapisho." },
+            { error: errMsg },
             { status: 500, headers: NO_STORE_HEADERS }
           );
         }
       }
 
-      const latest = await readPostsFromSupabase();
+      const latest = await readPostsFromMediaApi();
       return NextResponse.json(
         {
           posts: latest.posts,
@@ -316,22 +326,23 @@ export async function POST(request: Request) {
         id: String((rawPost as Partial<AdminPost>).id ?? Date.now()),
       });
 
-      const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
+      const insRes = await fetchMediaApi({
         method: "POST",
-        headers: supabaseHeaders(cfg.key, "return=minimal"),
-        body: JSON.stringify([row]),
-        cache: "no-store",
+        body: JSON.stringify(row),
       });
 
       if (!insRes.ok) {
-        const errText = await insRes.text();
+        const errMsg =
+          insRes.data && typeof insRes.data === "object" && "error" in insRes.data
+            ? String((insRes.data as { error?: unknown }).error)
+            : insRes.rawText || "Imeshindwa kuhifadhi chapisho.";
         return NextResponse.json(
-          { error: errText || "Imeshindwa kuhifadhi chapisho." },
+          { error: errMsg },
           { status: 500, headers: NO_STORE_HEADERS }
         );
       }
 
-      const latest = await readPostsFromSupabase();
+      const latest = await readPostsFromMediaApi();
       return NextResponse.json(
         {
           post: normalized,
@@ -359,15 +370,6 @@ export async function POST(request: Request) {
 async function handleUpdatePost(request: Request) {
   try {
     const body = await request.json();
-    const cfg = getSupabaseConfig();
-
-    if (!cfg) {
-      return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
-
     const rawPost =
       body?.post && typeof body.post === "object" ? body.post : body;
     const id = String(rawPost?.id ?? "").trim();
@@ -384,25 +386,26 @@ async function handleUpdatePost(request: Request) {
       id,
     });
 
-    const updRes = await fetch(
-      `${cfg.url}/rest/v1/posts?id=eq.${encodeURIComponent(id)}`,
+    const updRes = await fetchMediaApi(
       {
-        method: "PATCH",
-        headers: supabaseHeaders(cfg.key, "return=minimal"),
+        method: "PUT",
         body: JSON.stringify(row),
-        cache: "no-store",
-      }
+      },
+      { id }
     );
 
     if (!updRes.ok) {
-      const errText = await updRes.text();
+      const errMsg =
+        updRes.data && typeof updRes.data === "object" && "error" in updRes.data
+          ? String((updRes.data as { error?: unknown }).error)
+          : updRes.rawText || "Imeshindwa kusasisha chapisho.";
       return NextResponse.json(
-        { error: errText || "Imeshindwa kusasisha chapisho." },
+        { error: errMsg },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
 
-    const latest = await readPostsFromSupabase();
+    const latest = await readPostsFromMediaApi();
     return NextResponse.json(
       {
         post: normalized,
@@ -440,32 +443,20 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const cfg = getSupabaseConfig();
-    if (!cfg) {
-      return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const delRes = await fetch(
-      `${cfg.url}/rest/v1/posts?id=eq.${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-        headers: supabaseHeaders(cfg.key, "return=minimal"),
-        cache: "no-store",
-      }
-    );
+    const delRes = await fetchMediaApi({ method: "DELETE" }, { id });
 
     if (!delRes.ok) {
-      const errText = await delRes.text();
+      const errMsg =
+        delRes.data && typeof delRes.data === "object" && "error" in delRes.data
+          ? String((delRes.data as { error?: unknown }).error)
+          : delRes.rawText || "Imeshindwa kufuta chapisho.";
       return NextResponse.json(
-        { error: errText || "Imeshindwa kufuta chapisho." },
+        { error: errMsg },
         { status: 500, headers: NO_STORE_HEADERS }
       );
     }
 
-    const latest = await readPostsFromSupabase();
+    const latest = await readPostsFromMediaApi();
     return NextResponse.json(
       {
         deletedId: id,
