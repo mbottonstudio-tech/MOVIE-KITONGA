@@ -139,14 +139,18 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
   };
 }
 
-function adminPostToRow(post: Partial<AdminPost>) {
+function adminPostToRow(post: Partial<AdminPost>, explicitId?: string) {
   const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
   const price = String(post.price || "");
   const paymentLink = String(post.paymentLink || "");
-  const id = String(post.id || Date.now());
+  const resolvedId = String(
+    (explicitId && explicitId.trim()) ||
+      (post.id && String(post.id).trim()) ||
+      Date.now()
+  );
 
   const normalized: AdminPost = {
-    id,
+    id: resolvedId,
     title: String(post.title || "Untitled"),
     season: String(post.season || ""),
     year: String(post.year || ""),
@@ -244,7 +248,11 @@ async function readPostsFromMediaApi(): Promise<{
       Boolean(item && typeof item === "object")
     )
     .map((item) => {
-      if ("download_url" in item || "thumbnail_url" in item || "created_at" in item) {
+      if (
+        "download_url" in item ||
+        "thumbnail_url" in item ||
+        "created_at" in item
+      ) {
         return rowToAdminPost(item as unknown as DbPostRow);
       }
       return adminPostToRow(item as Partial<AdminPost>).normalized;
@@ -321,10 +329,7 @@ export async function POST(request: Request) {
       body?.post && typeof body.post === "object" ? body.post : body;
 
     if (rawPost && typeof rawPost === "object" && "title" in rawPost) {
-      const { normalized, row } = adminPostToRow({
-        ...(rawPost as Partial<AdminPost>),
-        id: String((rawPost as Partial<AdminPost>).id ?? Date.now()),
-      });
+      const { normalized, row } = adminPostToRow(rawPost as Partial<AdminPost>);
 
       const insRes = await fetchMediaApi({
         method: "POST",
@@ -369,10 +374,12 @@ export async function POST(request: Request) {
 
 async function handleUpdatePost(request: Request) {
   try {
+    const { searchParams } = new URL(request.url);
+    const queryId = searchParams.get("id")?.trim() || "";
     const body = await request.json();
     const rawPost =
       body?.post && typeof body.post === "object" ? body.post : body;
-    const id = String(rawPost?.id ?? "").trim();
+    const id = String(rawPost?.id ?? queryId ?? "").trim();
 
     if (!id) {
       return NextResponse.json(
@@ -381,10 +388,10 @@ async function handleUpdatePost(request: Request) {
       );
     }
 
-    const { normalized, row } = adminPostToRow({
-      ...(rawPost as Partial<AdminPost>),
-      id,
-    });
+    const { normalized, row } = adminPostToRow(
+      rawPost as Partial<AdminPost>,
+      id
+    );
 
     const updRes = await fetchMediaApi(
       {
