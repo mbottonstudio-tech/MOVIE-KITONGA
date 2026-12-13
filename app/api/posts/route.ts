@@ -30,6 +30,9 @@ export type AdminPost = {
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
 type DbPostRow = {
@@ -156,7 +159,7 @@ function rowToAdminPost(row: DbPostRow): AdminPost {
   };
 }
 
-function adminPostToRow(post: AdminPost) {
+function adminPostToRow(post: Partial<AdminPost>) {
   const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
   const price = String(post.price || "");
   const paymentLink = String(post.paymentLink || "");
@@ -232,16 +235,29 @@ async function readPostsFromSupabase(): Promise<{
   return { posts, persistent: true };
 }
 
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: NO_STORE_HEADERS });
+}
+
 export async function GET() {
-  const store = await readPostsFromSupabase();
-  return NextResponse.json(
-    {
-      posts: store.posts,
-      persistent: store.persistent,
-      ...(store.warning ? { warning: store.warning } : {}),
-    },
-    { status: 200, headers: NO_STORE_HEADERS }
-  );
+  try {
+    const store = await readPostsFromSupabase();
+    return NextResponse.json(
+      {
+        posts: store.posts,
+        persistent: store.persistent,
+        ...(store.warning ? { warning: store.warning } : {}),
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Imeshindwa kusoma machapisho.";
+    return NextResponse.json(
+      { error: message, posts: [], persistent: false },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
 }
 
 export async function POST(request: Request) {
@@ -258,13 +274,11 @@ export async function POST(request: Request) {
 
     if (Array.isArray(body?.posts)) {
       const incomingList = body.posts.filter(
-        (item: unknown): item is AdminPost =>
+        (item: unknown): item is Partial<AdminPost> =>
           Boolean(item && typeof item === "object")
       );
 
-      const rows = incomingList.map((item: AdminPost) =>
-        adminPostToRow(item).row
-      );
+      const rows = incomingList.map((item) => adminPostToRow(item).row);
 
       if (rows.length > 0) {
         const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
@@ -293,10 +307,13 @@ export async function POST(request: Request) {
       );
     }
 
-    if (body?.post && typeof body.post === "object") {
+    const rawPost =
+      body?.post && typeof body.post === "object" ? body.post : body;
+
+    if (rawPost && typeof rawPost === "object" && "title" in rawPost) {
       const { normalized, row } = adminPostToRow({
-        ...(body.post as AdminPost),
-        id: String((body.post as AdminPost).id ?? Date.now()),
+        ...(rawPost as Partial<AdminPost>),
+        id: String((rawPost as Partial<AdminPost>).id ?? Date.now()),
       });
 
       const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
@@ -337,6 +354,79 @@ export async function POST(request: Request) {
       { status: 400, headers: NO_STORE_HEADERS }
     );
   }
+}
+
+async function handleUpdatePost(request: Request) {
+  try {
+    const body = await request.json();
+    const cfg = getSupabaseConfig();
+
+    if (!cfg) {
+      return NextResponse.json(
+        { error: "Supabase environment variables hazijawekwa." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const rawPost =
+      body?.post && typeof body.post === "object" ? body.post : body;
+    const id = String(rawPost?.id ?? "").trim();
+
+    if (!id) {
+      return NextResponse.json(
+        { error: "ID ya chapisho inahitajika kwa kusasisha" },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const { normalized, row } = adminPostToRow({
+      ...(rawPost as Partial<AdminPost>),
+      id,
+    });
+
+    const updRes = await fetch(
+      `${cfg.url}/rest/v1/posts?id=eq.${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        headers: supabaseHeaders(cfg.key, "return=minimal"),
+        body: JSON.stringify(row),
+        cache: "no-store",
+      }
+    );
+
+    if (!updRes.ok) {
+      const errText = await updRes.text();
+      return NextResponse.json(
+        { error: errText || "Imeshindwa kusasisha chapisho." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    const latest = await readPostsFromSupabase();
+    return NextResponse.json(
+      {
+        post: normalized,
+        posts: latest.posts,
+        persistent: true,
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Imeshindwa kusasisha chapisho";
+    return NextResponse.json(
+      { error: message },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  return handleUpdatePost(request);
+}
+
+export async function PUT(request: Request) {
+  return handleUpdatePost(request);
 }
 
 export async function DELETE(request: Request) {
