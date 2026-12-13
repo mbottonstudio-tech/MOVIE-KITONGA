@@ -161,7 +161,8 @@ function sanitizeComments(raw: unknown): PostCommentItem[] {
       if (!text) return null;
       return {
         id: String(item.id ?? `cmt_${idx}`),
-        author: String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
+        author:
+          String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
         text,
         createdAt: String(item.createdAt ?? ""),
       };
@@ -195,7 +196,10 @@ function isBlobUrl(url: string): boolean {
   return url.trim().startsWith("blob:");
 }
 
-function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
+function sanitizePostItem(
+  item: Record<string, unknown>,
+  idx: number
+): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
   const postAccess: "Free" | "VIP" = item.access === "VIP" ? "VIP" : "Free";
   const postPrice = String(item.price ?? "TZS 2,000");
@@ -327,6 +331,38 @@ function saveSettings(settings: SiteSettings) {
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
   } catch {}
+}
+
+async function parseServerErrorDetail(
+  res: Response,
+  isEn: boolean
+): Promise<string> {
+  if (res.status === 413) {
+    return isEn
+      ? "Payload too large (use image URLs instead of huge files)."
+      : "Data ni kubwa mno (tumia link ya picha badala ya faili kubwa).";
+  }
+
+  const rawText = await res.text().catch(() => "");
+  if (!rawText.trim()) {
+    return `HTTP ${res.status}`;
+  }
+
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: unknown;
+      details?: unknown;
+      message?: unknown;
+    };
+    const combined = [parsed.error, parsed.details, parsed.message]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .join(" - ");
+    if (combined) {
+      return `HTTP ${res.status}: ${combined.slice(0, 180)}`;
+    }
+  } catch {}
+
+  return `HTTP ${res.status}: ${rawText.trim().slice(0, 180)}`;
 }
 
 export default function AdminPage() {
@@ -478,16 +514,11 @@ export default function AdminPage() {
       });
 
       if (!res.ok) {
-        const extra =
-          res.status === 413
-            ? isEn
-              ? "Payload too large (use image URLs instead of huge files)."
-              : "Data ni kubwa mno (tumia link ya picha badala ya faili kubwa)."
-            : `HTTP ${res.status}`;
+        const detail = await parseServerErrorDetail(res, isEn);
         setNotice(
           isEn
-            ? `Saved locally, but server rejected (${extra}).`
-            : `Imehifadhiwa kwenye kifaa hiki, lakini server imekataa (${extra}).`
+            ? `Saved locally, but server rejected (${detail}).`
+            : `Imehifadhiwa kwenye kifaa hiki, lakini server imekataa (${detail}).`
         );
         return;
       }
@@ -655,8 +686,8 @@ export default function AdminPage() {
     if (file.size > 1_500_000) {
       setNotice(
         isEn
-          ? "Poster is over 1.5MB; using an R2/image URL is safer for server sync."
-          : "Picha imezidi 1.5MB; tumia link ya R2 au picha ili server isikatae kuhifadhi."
+          ? "Poster is over 1.5MB; using an image URL is safer for server sync."
+          : "Picha imezidi 1.5MB; tumia link ya picha ili server isikatae kuhifadhi."
       );
     }
     const reader = new FileReader();
@@ -675,8 +706,8 @@ export default function AdminPage() {
     setVideoUrl(URL.createObjectURL(file));
     setNotice(
       isEn
-        ? "Local video preview loaded; paste a permanent URL (e.g. R2) before publishing."
-        : "Video ya kwenye kifaa imefunguliwa kwa preview tu; weka link ya kudumu (mfano R2) kabla ya kuchapisha."
+        ? "Local video preview loaded; paste a permanent URL before publishing."
+        : "Video ya kwenye kifaa imefunguliwa kwa preview tu; weka link ya kudumu kabla ya kuchapisha."
     );
   };
 
@@ -956,11 +987,7 @@ export default function AdminPage() {
     if (teaserPost?.id === id) {
       setTeaserPost(null);
     }
-    await syncPostsToServer(
-      updated,
-      "Chapisho limefutwa!",
-      "Post deleted!"
-    );
+    await syncPostsToServer(updated, "Chapisho limefutwa!", "Post deleted!");
   };
 
   if (!authChecked) {
@@ -1376,7 +1403,7 @@ export default function AdminPage() {
                           domainName: e.target.value,
                         }))
                       }
-                      placeholder="mfano: moviekitonga.co.tz au moviekitonga.com"
+                      placeholder="mfano: moviekitonga.com au media.moviekitonga.com"
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
@@ -1394,7 +1421,7 @@ export default function AdminPage() {
                           hostingProvider: e.target.value,
                         }))
                       }
-                      placeholder="mfano: Vercel, VPS, Namecheap, Truehost..."
+                      placeholder="mfano: Cloudflare, Truehost..."
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
@@ -2348,9 +2375,7 @@ export default function AdminPage() {
                           onChange={(e) =>
                             handleEpisodeChange(ep.id, "title", e.target.value)
                           }
-                          placeholder={
-                            isEn ? `Episode ${idx + 1}` : `Episode ${idx + 1}`
-                          }
+                          placeholder={`Episode ${idx + 1}`}
                           className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                         <input
@@ -2461,9 +2486,7 @@ export default function AdminPage() {
                               onClick={() => handleApplyPackToMatchingEpisodes(ep)}
                               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer shrink-0"
                             >
-                              {isEn
-                                ? "Sync to Group"
-                                : "Sawazisha Kundi"}
+                              {isEn ? "Sync to Group" : "Sawazisha Kundi"}
                             </button>
                           </div>
                         </div>
