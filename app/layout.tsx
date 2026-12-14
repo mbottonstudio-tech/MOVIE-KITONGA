@@ -11,7 +11,6 @@ const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
 });
-import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: {
@@ -19,7 +18,7 @@ export const metadata: Metadata = {
     template: "%s | MOVIE KITONGA",
   },
   description:
-    "Tazama na pakua filamu, season, simulizi, na cartoon kwenye Movie Kitonga. Streaming rahisi na ya haraka wakati wowote.",
+    "Tazama na pakua filamu, season, simulizi, cartoon, na maudhui ya VIP kwenye MOVIE KITONGA. Streaming rahisi na ya haraka wakati wowote.",
   keywords: [
     "movie kitonga",
     "kitonga",
@@ -28,6 +27,7 @@ export const metadata: Metadata = {
     "season mpya",
     "simulizi",
     "cartoon",
+    "vip",
   ],
   alternates: {
     canonical: "https://moviekitonga.com",
@@ -35,7 +35,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "MOVIE KITONGA — Filamu, Season, Simulizi & Cartoon",
     description:
-      "Tazama na pakua filamu, season, simulizi, na cartoon kwenye Movie Kitonga.",
+      "Tazama na pakua filamu, season, simulizi, cartoon, na maudhui ya VIP kwenye MOVIE KITONGA.",
     url: "https://moviekitonga.com",
     siteName: "MOVIE KITONGA",
     type: "website",
@@ -44,11 +44,6 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
-};
-export const metadata: Metadata = {
-  title: "MOVIE KITONGA · Filamu, Season, Simulizi & Cartoon",
-  description:
-    "Tazama filamu, season, simulizi, cartoon, na maudhui ya VIP kwenye MOVIE KITONGA.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
