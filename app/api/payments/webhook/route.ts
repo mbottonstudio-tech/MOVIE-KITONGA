@@ -3,16 +3,6 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 
-export type OrderRecord = {
-  orderId: string;
-  postId: string;
-  expectedAmountTzs: number;
-  amountPaidTzs: number;
-  status: string;
-  unlocked: boolean;
-  updatedAt: string;
-};
-
 const TMP_STORE_PATH = path.join("/tmp", "moviekitonga-infinitypay-orders.json");
 
 function getKvConfig() {
@@ -27,7 +17,7 @@ function getKvConfig() {
   return { url: url.replace(/\/+$/, ""), token };
 }
 
-async function readLocalStore(): Promise<Record<string, OrderRecord>> {
+async function readLocalStore(): Promise<Record<string, Record<string, unknown>>> {
   try {
     const raw = await fs.readFile(TMP_STORE_PATH, "utf8");
     const parsed = JSON.parse(raw);
@@ -37,37 +27,32 @@ async function readLocalStore(): Promise<Record<string, OrderRecord>> {
   }
 }
 
-async function writeLocalStore(data: Record<string, OrderRecord>): Promise<void> {
+async function writeLocalStore(data: Record<string, Record<string, unknown>>): Promise<void> {
   try {
     await fs.writeFile(TMP_STORE_PATH, JSON.stringify(data, null, 2), "utf8");
   } catch (err) {
-    console.error("Local store write error:", err);
+    console.error("Webhook local store write error:", err);
   }
 }
 
-export async function getPersistentOrder(orderId: string): Promise<OrderRecord | null> {
+async function getOrder(orderId: string): Promise<Record<string, unknown> | null> {
   if (!orderId) return null;
   const { url, token } = getKvConfig();
 
   if (url && token) {
     try {
-      const res = await fetch(
-        `${url}/get/${encodeURIComponent(`order:${orderId}`)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        }
-      );
+      const res = await fetch(`${url}/get/${encodeURIComponent(`order:${orderId}`)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
       if (res.ok) {
         const json = await res.json();
         if (json?.result) {
-          return typeof json.result === "string"
-            ? (JSON.parse(json.result) as OrderRecord)
-            : (json.result as OrderRecord);
+          return typeof json.result === "string" ? JSON.parse(json.result) : json.result;
         }
       }
     } catch (err) {
-      console.error("KV read error:", err);
+      console.error("Webhook KV read error:", err);
     }
   }
 
@@ -75,30 +60,27 @@ export async function getPersistentOrder(orderId: string): Promise<OrderRecord |
   return localMap[orderId] ?? null;
 }
 
-export async function savePersistentOrder(record: OrderRecord): Promise<void> {
-  if (!record.orderId) return;
+async function saveOrder(orderId: string, record: Record<string, unknown>): Promise<void> {
+  if (!orderId) return;
   const { url, token } = getKvConfig();
 
   if (url && token) {
     try {
-      await fetch(
-        `${url}/set/${encodeURIComponent(`order:${record.orderId}`)}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(record),
-        }
-      );
+      await fetch(`${url}/set/${encodeURIComponent(`order:${orderId}`)}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(record),
+      });
     } catch (err) {
-      console.error("KV write error:", err);
+      console.error("Webhook KV write error:", err);
     }
   }
 
   const localMap = await readLocalStore();
-  localMap[record.orderId] = record;
+  localMap[orderId] = record;
   await writeLocalStore(localMap);
 }
 
@@ -111,16 +93,10 @@ function verifySignature(
   if (!signatureHeader) return false;
 
   const cleanSig = signatureHeader.replace(/^sha256=/i, "").trim();
-  const expected = crypto
-    .createHmac("sha256", secret)
-    .update(rawBody)
-    .digest("hex");
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
 
   try {
-    return crypto.timingSafeEqual(
-      Buffer.from(cleanSig),
-      Buffer.from(expected)
-    );
+    return crypto.timingSafeEqual(Buffer.from(cleanSig), Buffer.from(expected));
   } catch {
     return false;
   }
@@ -134,12 +110,8 @@ export async function POST(req: Request) {
       req.headers.get("x-signature") ||
       req.headers.get("signature");
 
-    const webhookSecret = process.env.INFINITYPAY_WEBHOOK_SECRET;
-    if (!verifySignature(rawBody, signature, webhookSecret)) {
-      return NextResponse.json(
-        { ok: false, error: "Invalid signature" },
-        { status: 401 }
-      );
+    if (!verifySignature(rawBody, signature, process.env.INFINITYPAY_WEBHOOK_SECRET)) {
+      return NextResponse.json({ ok: false, error: "Invalid signature" }, { status: 401 });
     }
 
     const body = rawBody ? JSON.parse(rawBody) : {};
@@ -155,24 +127,20 @@ export async function POST(req: Request) {
         ""
     ).trim();
 
+    const existing = orderId ? await getOrder(orderId) : null;
+
     const postId = String(
       data.postId ||
         data.post_id ||
         data.slug ||
-        body.postId ||
-        body.post_id ||
+        existing?.postId ||
         ""
     ).trim();
 
     const amountPaidTzs = Number(
-      data.amountPaidTzs ??
-        data.amount_paid ??
-        data.amount ??
-        body.amount ??
-        0
+      data.amountPaidTzs ?? data.amount_paid ?? data.amount ?? body.amount ?? 0
     );
 
-    const existing = orderId ? await getPersistentOrder(orderId) : null;
     const expectedAmountTzs = Number(
       data.expectedAmountTzs ??
         data.expected_amount ??
@@ -180,61 +148,42 @@ export async function POST(req: Request) {
         amountPaidTzs
     );
 
-    const status = String(data.status || body.event || "paid").toLowerCase();
+    const statusText = String(data.status || body.event || "paid").toLowerCase();
     const isPaid =
-      status.includes("paid") ||
-      status.includes("success") ||
-      status.includes("completed");
+      statusText.includes("paid") ||
+      statusText.includes("success") ||
+      statusText.includes("completed");
 
     const unlocked =
       Boolean(isPaid) &&
       amountPaidTzs > 0 &&
-      amountPaidTzs >= expectedAmountTzs;
+      (expectedAmountTzs <= 0 || amountPaidTzs >= expectedAmountTzs);
 
-    const record: OrderRecord = {
+    const updatedRecord = {
+      ...(existing || {}),
       orderId,
-      postId: postId || existing?.postId || "",
+      postId,
+      videoId: postId,
       expectedAmountTzs,
       amountPaidTzs,
-      status: unlocked ? "paid" : status,
+      status: unlocked ? "paid" : statusText,
       unlocked,
       updatedAt: new Date().toISOString(),
     };
 
     if (orderId) {
-      await savePersistentOrder(record);
+      await saveOrder(orderId, updatedRecord);
     }
 
-    return NextResponse.json(
-      {
-        ok: true,
-        received: true,
-        orderId: orderId || null,
-        postId: record.postId || null,
-        expectedAmountTzs,
-        amountPaidTzs,
-        unlocked,
-        persistent: Boolean(getKvConfig().url && getKvConfig().token),
-      },
-      { status: 200 }
-    );
+    return NextResponse.json({
+      ok: true,
+      received: true,
+      orderId: orderId || null,
+      postId: postId || null,
+      unlocked,
+    });
   } catch (err) {
     console.error("Webhook error:", err);
-    return NextResponse.json(
-      { ok: false, error: "Webhook processing failed" },
-      { status: 500 }
-    );
+    return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
-}
-
-export async function GET() {
-  const { url, token } = getKvConfig();
-  return NextResponse.json(
-    {
-      ok: true,
-      endpoint: "/api/payments/webhook",
-      persistentKvConfigured: Boolean(url && token),
-    },
-    { status: 200 }
-  );
 }
