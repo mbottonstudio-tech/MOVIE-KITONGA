@@ -919,16 +919,23 @@ export default function HomePage() {
       return updated || null;
     });
 
-    setViewsMap((prev) => {
-      const next: Record<string, number> = { ...prev };
-      for (const m of finalMovies) {
-        const key = String(m.id);
-        if (typeof next[key] !== "number") {
-          next[key] = getSyncedMovieViews(m);
-        }
+    try {
+      const engRes = await fetch("/api/engagement", { cache: "no-store" });
+      if (engRes.ok) {
+        const engData = await engRes.json();
+        const records = engData?.records || {};
+        setViewsMap((prev) => {
+          const next: Record<string, number> = { ...prev };
+          for (const m of finalMovies) {
+            const key = String(m.id);
+            const serverViews = Number(records?.[key]?.views) || 0;
+            const localViews = getSyncedMovieViews(m);
+            next[key] = Math.max(serverViews, localViews, next[key] || 0);
+          }
+          return next;
+        });
       }
-      return next;
-    });
+    } catch {}
 
     if (savedMember?.memberKey) {
       syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
@@ -1464,10 +1471,6 @@ export default function HomePage() {
 
   const isCurrentContentUnlocked =
     playerMode === "EPISODE" ? isSelectedEpisodeUnlocked : isMovieLevelUnlocked;
-
-  const isLockedVipContent = Boolean(
-    activeMovie && !isCurrentContentUnlocked && playerMode !== "TEASER"
-  );
 
   const currentChargeAmountTzs =
     playerMode === "EPISODE" && activeEpisode
