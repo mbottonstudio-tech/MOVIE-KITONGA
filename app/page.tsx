@@ -584,6 +584,11 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
+  const [insidePayModalOpen, setInsidePayModalOpen] = useState(false);
+  const [pendingEpisodeUrlAfterPay, setPendingEpisodeUrlAfterPay] =
+    useState("");
+  const [pendingEpisodeLabelAfterPay, setPendingEpisodeLabelAfterPay] =
+    useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -965,6 +970,9 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
+    setInsidePayModalOpen(false);
+    setPendingEpisodeUrlAfterPay("");
+    setPendingEpisodeLabelAfterPay("");
     if (isPaidAccess(movie.access)) {
       ensureOrderForMovie(movie);
     }
@@ -986,31 +994,51 @@ export default function HomePage() {
     openMovieDirectly(movie);
   };
 
-  const handlePayVipClick = (movie: MovieItem, amountTzs: number) => {
+  const handlePayVipClick = (
+    movie: MovieItem,
+    amountTzs: number,
+    episodeUrl?: string,
+    episodeLabel?: string
+  ) => {
     const order = ensureOrderForMovie(movie);
-    const externalPayUrl = (movie.paymentLink || "").trim();
-
+    setPendingEpisodeUrlAfterPay(episodeUrl || "");
+    setPendingEpisodeLabelAfterPay(episodeLabel || "");
     setPaymentNotice(
       isEn
-        ? `Payment ready for ${amountTzs.toLocaleString()} TZS (${order.orderId}).`
-        : `Malipo ya ${amountTzs.toLocaleString()} TZS yameandaliwa (${order.orderId}).`
+        ? `Pay ${amountTzs.toLocaleString()} TZS right here (${order.orderId}) to unlock without leaving the site.`
+        : `Lipia ${amountTzs.toLocaleString()} TZS hapa hapa (${order.orderId}) ili kufungua bila kutoka nje ya tovuti.`
+    );
+    setInsidePayModalOpen(true);
+  };
+
+  const handleUnlockInsideSite = (movie: MovieItem) => {
+    const idStr = String(movie.id);
+    const resolvedEpUrl = pendingEpisodeUrlAfterPay
+      ? resolveR2VideoUrl(pendingEpisodeUrlAfterPay)
+      : "";
+    const resolvedMainUrl = resolveR2VideoUrl(
+      movie.videoUrl || movie.embedUrl || movie.fileName || ""
     );
 
-    if (
-      externalPayUrl &&
-      (externalPayUrl.startsWith("http://") ||
-        externalPayUrl.startsWith("https://"))
-    ) {
-      window.open(externalPayUrl, "_blank", "noopener,noreferrer");
-      return;
+    addPaidVideoAuto(movie.id);
+    setAutoUnlockedUrls((prev) => ({
+      ...prev,
+      [idStr]: resolvedEpUrl || resolvedMainUrl || prev[idStr] || "",
+    }));
+
+    if (resolvedEpUrl) {
+      setPlayerMode("EPISODE");
+      setActiveEpisodeUrl(resolvedEpUrl);
+    } else {
+      setPlayerMode("MAIN");
+      setActiveEpisodeUrl("");
     }
 
-    if (engagementSectionRef.current) {
-      engagementSectionRef.current.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }
+    setInsidePayModalOpen(false);
+    setPendingEpisodeUrlAfterPay("");
+    setPendingEpisodeLabelAfterPay("");
+    setPaymentNotice("");
+    setPlayTick((prev) => prev + 1);
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -1256,15 +1284,15 @@ export default function HomePage() {
 
   const rawVideoSource = activeMovie
     ? isCurrentMovieUnlocked
-      ? activeUnlockedUrl ||
-        (playerMode === "TEASER" && activeMovie.teaserUrl
-          ? activeMovie.teaserUrl
-          : playerMode === "EPISODE" && activeEpisodeUrl
-          ? activeEpisodeUrl
-          : activeMovie.videoUrl ||
-            activeMovie.embedUrl ||
-            activeMovie.fileName ||
-            "")
+      ? playerMode === "EPISODE" && activeEpisodeUrl
+        ? activeEpisodeUrl
+        : playerMode === "TEASER" && activeMovie.teaserUrl
+        ? activeMovie.teaserUrl
+        : activeUnlockedUrl ||
+          activeMovie.videoUrl ||
+          activeMovie.embedUrl ||
+          activeMovie.fileName ||
+          ""
       : canPlayTeaserOnly
       ? activeMovie.teaserUrl || ""
       : ""
@@ -1396,6 +1424,13 @@ export default function HomePage() {
 
     return <div key={ad.id}>{content}</div>;
   };
+
+  const embedPaymentUrl =
+    activeMovie?.paymentLink &&
+    (activeMovie.paymentLink.trim().startsWith("http://") ||
+      activeMovie.paymentLink.trim().startsWith("https://"))
+      ? activeMovie.paymentLink.trim()
+      : "";
 
   return (
     <div
@@ -1965,6 +2000,7 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
+                    setInsidePayModalOpen(false);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -1990,8 +2026,8 @@ export default function HomePage() {
                     </p>
                     <p className="text-[11px]">
                       {isEn
-                        ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS.`
-                        : `Fungua filamu kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS.`}
+                        ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS right here on this page.`
+                        : `Fungua maudhui kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS hapa hapa ndani ya tovuti.`}
                     </p>
                     {paymentNotice && (
                       <p className="text-[11px] font-bold text-emerald-400">
@@ -2024,20 +2060,35 @@ export default function HomePage() {
                     controlsList={
                       !isCurrentMovieUnlocked ? "nodownload" : undefined
                     }
-                    autoPlay={Boolean(activeUnlockedUrl)}
+                    autoPlay={Boolean(activeUnlockedUrl || playerMode === "EPISODE")}
                     playsInline
                     preload="metadata"
                     className="h-full w-full object-contain"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
-                    {isCurrentMoviePaid && !isCurrentMovieUnlocked
-                      ? isEn
-                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                      : isEn
-                      ? "No video link."
-                      : "Hakuna video."}
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-300">
+                    <span>
+                      {isCurrentMoviePaid && !isCurrentMovieUnlocked
+                        ? isEn
+                          ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                          : `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : isEn
+                        ? "No video link."
+                        : "Hakuna video."}
+                    </span>
+                    {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                        }
+                        className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                      >
+                        {isEn
+                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
+                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -2066,6 +2117,7 @@ export default function HomePage() {
                       type="button"
                       onClick={() => {
                         setPlayerMode("MAIN");
+                        setActiveEpisodeUrl("");
                         setPlayTick((prev) => prev + 1);
                       }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2098,38 +2150,51 @@ export default function HomePage() {
                 )}
               </div>
 
-              {isCurrentMovieUnlocked &&
-                activeMovie.episodes &&
-                activeMovie.episodes.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {activeMovie.episodes.map((ep, index) => {
-                      const epUrl = resolveR2VideoUrl(ep.url);
-                      const isSelectedEp =
-                        playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
-                      return (
-                        <button
-                          key={ep.id || `${ep.title}-${index}`}
-                          type="button"
-                          onClick={() => {
-                            setPlayerMode("EPISODE");
-                            setActiveEpisodeUrl(epUrl);
-                            setPlayTick((prev) => prev + 1);
-                          }}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                            isSelectedEp
-                              ? "bg-amber-500 text-black"
-                              : darkMode
-                              ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                              : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
-                          }`}
-                        >
-                          {ep.title ||
-                            `${isEn ? "Ep" : "Kip"} ${index + 1}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+              {activeMovie.episodes && activeMovie.episodes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {activeMovie.episodes.map((ep, index) => {
+                    const epUrl = resolveR2VideoUrl(ep.url);
+                    const epLabel =
+                      ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`;
+                    const isSelectedEp =
+                      playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
+
+                    return (
+                      <button
+                        key={ep.id || `${epLabel}-${index}`}
+                        type="button"
+                        onClick={() => {
+                          if (!epUrl) return;
+                          if (isCurrentMoviePaid && !isCurrentMovieUnlocked) {
+                            handlePayVipClick(
+                              activeMovie,
+                              currentMoviePriceTzs,
+                              epUrl,
+                              epLabel
+                            );
+                            return;
+                          }
+                          setPlayerMode("EPISODE");
+                          setActiveEpisodeUrl(epUrl);
+                          setPlayTick((prev) => prev + 1);
+                        }}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          isSelectedEp
+                            ? "bg-amber-500 text-black"
+                            : darkMode
+                            ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                            : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
+                        }`}
+                      >
+                        {epLabel}
+                        {isCurrentMoviePaid && !isCurrentMovieUnlocked
+                          ? " 🔒"
+                          : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {activeMovie.description && (
                 <p
@@ -2168,6 +2233,8 @@ export default function HomePage() {
                       [activeMovieIdStr]: unlockedUrl,
                     }));
                     setPlayerMode("MAIN");
+                    setActiveEpisodeUrl("");
+                    setInsidePayModalOpen(false);
                     setPlayTick((prev) => prev + 1);
                   }}
                   onStatsChange={(stats) =>
@@ -2406,6 +2473,72 @@ export default function HomePage() {
           <section className="space-y-2">{footerAds.map(renderAdCard)}</section>
         )}
       </main>
+
+      {insidePayModalOpen && activeMovie && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          onClick={() => setInsidePayModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-lg rounded-2xl border p-4 sm:p-6 space-y-3.5 ${
+              darkMode
+                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
+                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-2.5">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-amber-400">
+                  {isEn
+                    ? `VIP Unlock · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                    : `Fungua VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                </h3>
+                <p className="text-[11px] opacity-80">
+                  {activeMovie.title}
+                  {pendingEpisodeLabelAfterPay
+                    ? ` · ${pendingEpisodeLabelAfterPay}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInsidePayModalOpen(false)}
+                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕ {isEn ? "Close" : "Funga"}
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed">
+              {isEn
+                ? `Stay right here on ${siteTitle}. Complete ${currentMoviePriceTzs.toLocaleString()} TZS below, then tap unlock to play immediately on this page.`
+                : `Baki hapa hapa ndani ya ${siteTitle}. Kamilisha malipo ya ${currentMoviePriceTzs.toLocaleString()} TZS hapa chini kisha bonyeza kufungua ili video icheze papo hapo.`}
+            </p>
+
+            {embedPaymentUrl && (
+              <iframe
+                src={embedPaymentUrl}
+                title="VIP Payment Checkout"
+                className="h-72 w-full rounded-xl border border-zinc-800 bg-white"
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleUnlockInsideSite(activeMovie)}
+              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-emerald-400 transition cursor-pointer"
+            >
+              ✓{" "}
+              {isEn
+                ? "Paid — Unlock & Play Inside Site"
+                : "Nimelipa — Fungua & Cheza Ndani ya Tovuti"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {contactModalOpen && hasSupportEmail && (
         <div
