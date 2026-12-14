@@ -12,6 +12,14 @@ export interface VipPaymentButtonProps {
   onBeforeRedirect?: () => void;
 }
 
+function normalizePaymentHref(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/")) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export function VipPaymentButton({
   paymentUrl,
   amount = 200,
@@ -21,9 +29,9 @@ export function VipPaymentButton({
   className = "",
   onBeforeRedirect,
 }: VipPaymentButtonProps) {
-  const buttonText = label ?? `Lipia ${amount} ${currency}`;
-  const cleanUrl = paymentUrl?.trim() ?? "";
-  const hasValidUrl = cleanUrl.length > 0;
+  const buttonText = label ?? `Lipia ${Number(amount || 200).toLocaleString()} ${currency}`;
+  const href = normalizePaymentHref(paymentUrl);
+  const hasValidUrl = href.length > 0;
 
   const handleClick = (e: React.MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
     if (!hasValidUrl) {
@@ -52,7 +60,7 @@ export function VipPaymentButton({
 
   return (
     <a
-      href={cleanUrl}
+      href={href}
       target={openInNewTab ? "_blank" : "_self"}
       rel={openInNewTab ? "noopener noreferrer" : undefined}
       onClick={handleClick}
