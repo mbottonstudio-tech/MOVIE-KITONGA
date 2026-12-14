@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { VipPaymentButton } from "@/components/VipPaymentButton";
+import { VipPaymentButton } from "./VipPaymentButton";
 
 export interface MovieItem {
   id: string;
@@ -26,13 +26,13 @@ interface MoviePlayerSectionProps {
 }
 
 function resolvePrice(rawPrice?: number | string): number {
-  if (typeof rawPrice === "number" && !Number.isNaN(rawPrice) && rawPrice > 0) {
-    return rawPrice;
+  if (typeof rawPrice === "number" && Number.isFinite(rawPrice) && rawPrice > 0) {
+    return Math.round(rawPrice);
   }
   if (typeof rawPrice === "string") {
     const numeric = Number(rawPrice.replace(/[^0-9.]/g, ""));
-    if (!Number.isNaN(numeric) && numeric > 0) {
-      return numeric;
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return Math.round(numeric);
     }
   }
   return 200;
@@ -47,10 +47,10 @@ function resolvePaymentUrl(movie: MovieItem): string {
     movie.checkoutUrl ||
     movie.checkout_url ||
     "";
-
-  const trimmed = raw.trim();
+  const trimmed = String(raw).trim();
   if (!trimmed) return "";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/")) return trimmed;
   return `https://${trimmed}`;
 }
 
@@ -68,7 +68,7 @@ export function MoviePlayerSection({
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
           <span className="inline-block rounded bg-amber-500/15 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-400">
-            {movie.isVip ? `Maudhui ya VIP · ${price} TZS` : "Bure"}
+            {movie.isVip ? `Maudhui ya VIP · ${price.toLocaleString()} TZS` : "Bure"}
           </span>
           <h2 className="mt-1 text-xl font-bold text-white">{movie.title}</h2>
           {movie.description ? (
@@ -80,7 +80,7 @@ export function MoviePlayerSection({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-neutral-200 transition hover:bg-neutral-800"
+            className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-neutral-200 transition hover:bg-neutral-800 cursor-pointer"
           >
             ✕ Funga
           </button>
@@ -112,7 +112,7 @@ export function MoviePlayerSection({
         ) : (
           <div className="flex aspect-video w-full flex-col items-center justify-center p-6 text-center">
             <p className="text-base font-bold text-amber-400">
-              Video Kamili ya VIP Imefungwa · Lipa {price} TZS kufungua
+              Video Kamili ya VIP Imefungwa · Lipa {price.toLocaleString()} TZS kufungua
             </p>
             <p className="mt-1 max-w-md text-xs text-neutral-400">
               Bofya kitufe cha malipo hapa chini ili kwenda moja kwa moja kwenye link ya malipo.
@@ -126,7 +126,7 @@ export function MoviePlayerSection({
         <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/30 bg-neutral-900/90 p-4">
           <div>
             <p className="text-sm font-bold text-white">
-              Fungua {movie.title} kwa {price} TZS
+              Fungua {movie.title} kwa {price.toLocaleString()} TZS
             </p>
             <p className="text-xs text-neutral-300">
               Utapelekwa moja kwa moja kwenye link ya malipo bila kujaza namba ndani ya popup.
