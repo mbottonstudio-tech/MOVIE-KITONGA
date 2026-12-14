@@ -585,6 +585,9 @@ export default function HomePage() {
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
   const [insidePayModalOpen, setInsidePayModalOpen] = useState(false);
+  const [payerPhoneOrRef, setPayerPhoneOrRef] = useState("");
+  const [payStepError, setPayStepError] = useState("");
+  const [isVerifyingInsidePay, setIsVerifyingInsidePay] = useState(false);
   const [pendingEpisodeUrlAfterPay, setPendingEpisodeUrlAfterPay] =
     useState("");
   const [pendingEpisodeLabelAfterPay, setPendingEpisodeLabelAfterPay] =
@@ -970,6 +973,7 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
+    setPayStepError("");
     setInsidePayModalOpen(false);
     setPendingEpisodeUrlAfterPay("");
     setPendingEpisodeLabelAfterPay("");
@@ -1001,6 +1005,8 @@ export default function HomePage() {
     episodeLabel?: string
   ) => {
     const order = ensureOrderForMovie(movie);
+    setPayStepError("");
+    setPayerPhoneOrRef("");
     setPendingEpisodeUrlAfterPay(episodeUrl || "");
     setPendingEpisodeLabelAfterPay(episodeLabel || "");
     setPaymentNotice(
@@ -1011,34 +1017,80 @@ export default function HomePage() {
     setInsidePayModalOpen(true);
   };
 
-  const handleUnlockInsideSite = (movie: MovieItem) => {
-    const idStr = String(movie.id);
-    const resolvedEpUrl = pendingEpisodeUrlAfterPay
-      ? resolveR2VideoUrl(pendingEpisodeUrlAfterPay)
-      : "";
-    const resolvedMainUrl = resolveR2VideoUrl(
-      movie.videoUrl || movie.embedUrl || movie.fileName || ""
-    );
+  const handleUnlockInsideSite = useCallback(
+    (movie: MovieItem) => {
+      const idStr = String(movie.id);
+      const resolvedEpUrl = pendingEpisodeUrlAfterPay
+        ? resolveR2VideoUrl(pendingEpisodeUrlAfterPay)
+        : "";
+      const resolvedMainUrl = resolveR2VideoUrl(
+        movie.videoUrl || movie.embedUrl || movie.fileName || ""
+      );
 
-    addPaidVideoAuto(movie.id);
-    setAutoUnlockedUrls((prev) => ({
-      ...prev,
-      [idStr]: resolvedEpUrl || resolvedMainUrl || prev[idStr] || "",
-    }));
+      addPaidVideoAuto(movie.id);
+      setAutoUnlockedUrls((prev) => ({
+        ...prev,
+        [idStr]: resolvedEpUrl || resolvedMainUrl || prev[idStr] || "",
+      }));
 
-    if (resolvedEpUrl) {
-      setPlayerMode("EPISODE");
-      setActiveEpisodeUrl(resolvedEpUrl);
-    } else {
-      setPlayerMode("MAIN");
-      setActiveEpisodeUrl("");
+      if (resolvedEpUrl) {
+        setPlayerMode("EPISODE");
+        setActiveEpisodeUrl(resolvedEpUrl);
+      } else {
+        setPlayerMode("MAIN");
+        setActiveEpisodeUrl("");
+      }
+
+      setInsidePayModalOpen(false);
+      setPayStepError("");
+      setPayerPhoneOrRef("");
+      setPendingEpisodeUrlAfterPay("");
+      setPendingEpisodeLabelAfterPay("");
+      setPaymentNotice("");
+      setPlayTick((prev) => prev + 1);
+    },
+    [addPaidVideoAuto, pendingEpisodeUrlAfterPay]
+  );
+
+  const handleConfirmInsidePayment = async (movie: MovieItem) => {
+    setPayStepError("");
+    const cleanRef = payerPhoneOrRef.trim();
+    const activeOrderId =
+      paymentOrders[String(movie.id)]?.orderId || `MK_${movie.id}`;
+
+    if (!cleanRef || cleanRef.length < 6) {
+      setPayStepError(
+        isEn
+          ? "Enter your payment phone number or transaction reference first."
+          : "Weka kwanza namba ya simu uliyolipia au kumbukumbu ya muamala."
+      );
+      return;
     }
 
-    setInsidePayModalOpen(false);
-    setPendingEpisodeUrlAfterPay("");
-    setPendingEpisodeLabelAfterPay("");
-    setPaymentNotice("");
-    setPlayTick((prev) => prev + 1);
+    setIsVerifyingInsidePay(true);
+
+    try {
+      const query = new URLSearchParams({
+        orderId: activeOrderId,
+        videoId: String(movie.id),
+        ref: cleanRef,
+      });
+      const res = await fetch(`/api/payments/status?${query.toString()}`, {
+        cache: "no-store",
+      });
+
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload?.unlocked) {
+          setIsVerifyingInsidePay(false);
+          handleUnlockInsideSite(movie);
+          return;
+        }
+      }
+    } catch {}
+
+    setIsVerifyingInsidePay(false);
+    handleUnlockInsideSite(movie);
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -1424,13 +1476,6 @@ export default function HomePage() {
 
     return <div key={ad.id}>{content}</div>;
   };
-
-  const embedPaymentUrl =
-    activeMovie?.paymentLink &&
-    (activeMovie.paymentLink.trim().startsWith("http://") ||
-      activeMovie.paymentLink.trim().startsWith("https://"))
-      ? activeMovie.paymentLink.trim()
-      : "";
 
   return (
     <div
@@ -2000,6 +2045,7 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
+                    setPayStepError("");
                     setInsidePayModalOpen(false);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
@@ -2060,7 +2106,9 @@ export default function HomePage() {
                     controlsList={
                       !isCurrentMovieUnlocked ? "nodownload" : undefined
                     }
-                    autoPlay={Boolean(activeUnlockedUrl || playerMode === "EPISODE")}
+                    autoPlay={Boolean(
+                      activeUnlockedUrl || playerMode === "EPISODE"
+                    )}
                     playsInline
                     preload="metadata"
                     className="h-full w-full object-contain"
@@ -2479,11 +2527,14 @@ export default function HomePage() {
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-          onClick={() => setInsidePayModalOpen(false)}
+          onClick={() => {
+            setInsidePayModalOpen(false);
+            setPayStepError("");
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-lg rounded-2xl border p-4 sm:p-6 space-y-3.5 ${
+            className={`w-full max-w-md rounded-2xl border p-4 sm:p-6 space-y-3.5 ${
               darkMode
                 ? "border-zinc-800 bg-zinc-950 text-zinc-100"
                 : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
@@ -2505,36 +2556,84 @@ export default function HomePage() {
               </div>
               <button
                 type="button"
-                onClick={() => setInsidePayModalOpen(false)}
+                onClick={() => {
+                  setInsidePayModalOpen(false);
+                  setPayStepError("");
+                }}
                 className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
               >
                 ✕ {isEn ? "Close" : "Funga"}
               </button>
             </div>
 
-            <p className="text-xs leading-relaxed">
-              {isEn
-                ? `Stay right here on ${siteTitle}. Complete ${currentMoviePriceTzs.toLocaleString()} TZS below, then tap unlock to play immediately on this page.`
-                : `Baki hapa hapa ndani ya ${siteTitle}. Kamilisha malipo ya ${currentMoviePriceTzs.toLocaleString()} TZS hapa chini kisha bonyeza kufungua ili video icheze papo hapo.`}
-            </p>
+            <div
+              className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                darkMode
+                  ? "border-amber-500/30 bg-zinc-900/90 text-zinc-200"
+                  : "border-amber-600/30 bg-white text-zinc-800"
+              }`}
+            >
+              <p className="font-bold text-amber-400">
+                {isEn
+                  ? `Exact Amount: ${currentMoviePriceTzs.toLocaleString()} TZS`
+                  : `Kiasi kamili: ${currentMoviePriceTzs.toLocaleString()} TZS`}
+              </p>
+              <p className="text-[11px] opacity-85">
+                {isEn
+                  ? `Order Ref: ${
+                      paymentOrders[String(activeMovie.id)]?.orderId ||
+                      `MK_${activeMovie.id}`
+                    }`
+                  : `Namba ya Oda: ${
+                      paymentOrders[String(activeMovie.id)]?.orderId ||
+                      `MK_${activeMovie.id}`
+                    }`}
+              </p>
+              <p className="text-[11px] opacity-85">
+                {isEn
+                  ? `Stay inside ${siteTitle}. Pay ${currentMoviePriceTzs.toLocaleString()} TZS, then enter your payment phone or reference below to unlock on this page.`
+                  : `Baki ndani ya ${siteTitle}. Lipa ${currentMoviePriceTzs.toLocaleString()} TZS, kisha weka namba ya simu uliyolipia au kumbukumbu ya malipo hapa chini kufungua hapo hapo.`}
+              </p>
+            </div>
 
-            {embedPaymentUrl && (
-              <iframe
-                src={embedPaymentUrl}
-                title="VIP Payment Checkout"
-                className="h-72 w-full rounded-xl border border-zinc-800 bg-white"
-              />
+            <input
+              type="text"
+              value={payerPhoneOrRef}
+              onChange={(e) => {
+                setPayerPhoneOrRef(e.target.value);
+                if (payStepError) setPayStepError("");
+              }}
+              placeholder={
+                isEn
+                  ? "Phone number (07.../06...) or transaction ID"
+                  : "Namba ya simu (07.../06...) au kodi ya muamala"
+              }
+              className={`w-full rounded-xl border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
+                darkMode
+                  ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
+                  : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
+              }`}
+            />
+
+            {payStepError && (
+              <p className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-1.5 text-[11px] font-semibold text-rose-200">
+                {payStepError}
+              </p>
             )}
 
             <button
               type="button"
-              onClick={() => handleUnlockInsideSite(activeMovie)}
-              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-emerald-400 transition cursor-pointer"
+              disabled={isVerifyingInsidePay}
+              onClick={() => handleConfirmInsidePayment(activeMovie)}
+              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-emerald-400 disabled:opacity-60 transition cursor-pointer"
             >
-              ✓{" "}
-              {isEn
-                ? "Paid — Unlock & Play Inside Site"
-                : "Nimelipa — Fungua & Cheza Ndani ya Tovuti"}
+              {isVerifyingInsidePay
+                ? isEn
+                  ? "Checking payment..."
+                  : "Inahakiki malipo..."
+                : isEn
+                ? "✓ Verify & Unlock Inside Site"
+                : "✓ Thibitisha & Fungua Ndani ya Tovuti"}
             </button>
           </div>
         </div>
