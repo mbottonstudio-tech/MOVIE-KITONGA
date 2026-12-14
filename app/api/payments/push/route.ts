@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import path from "path";
 
 const TMP_STORE_PATH = path.join("/tmp", "moviekitonga-infinitypay-orders.json");
+const DEFAULT_COLLECTION_URL = "https://infinitypay.me/pay/_zOr6QhHXqcJ2zEzFDnn5A";
 
 function getKvConfig() {
   const url =
@@ -66,109 +67,132 @@ function normalizePhone(rawPhone: string): string {
   return digits;
 }
 
+function buildCollectionCheckoutUrl(params: {
+  baseCollectionUrl: string;
+  orderId: string;
+  postId: string;
+  amountTzs: number;
+  phone: string;
+}): string {
+  const rawBase =
+    params.baseCollectionUrl ||
+    process.env.INFINITYPAY_COLLECTION_URL ||
+    DEFAULT_COLLECTION_URL;
+
+  try {
+    const url = new URL(rawBase);
+    url.searchParams.set("orderId", params.orderId);
+    if (params.postId) url.searchParams.set("postId", params.postId);
+    if (params.amountTzs > 0) url.searchParams.set("amount", String(params.amountTzs));
+    if (params.phone) url.searchParams.set("phone", params.phone);
+    return url.toString();
+  } catch {
+    const sep = rawBase.includes("?") ? "&" : "?";
+    return `${rawBase}${sep}orderId=${encodeURIComponent(params.orderId)}&postId=${encodeURIComponent(params.postId)}&amount=${params.amountTzs}`;
+  }
+}
+
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const phone = normalizePhone(String(body.phone || body.phoneNumber || ""));
+    const body = await req.json().catch(() => ({}));
+    const rawPhone = String(body.phone || body.phoneNumber || "");
+    const phone = normalizePhone(rawPhone);
     const postId = String(body.postId || body.videoId || body.slug || "").trim();
     const title = String(body.title || body.description || postId || "MOVIE KITONGA VIP").trim();
-    const amountTzs = Number(body.amountTzs ?? body.amount ?? body.priceTzs ?? 0);
+    const amountTzs = Number(body.amountTzs ?? body.amount ?? body.priceTzs ?? 200);
     const videoUrl = body.videoUrl ? String(body.videoUrl) : null;
     const customerRef = String(body.customerRef || phone || "").trim();
-
-    if (!phone || phone.length < 12) {
-      return NextResponse.json(
-        { ok: false, error: "Namba ya simu si sahihi (mfano 0780550919)" },
-        { status: 400 }
-      );
-    }
-
-    if (!Number.isFinite(amountTzs) || amountTzs <= 0) {
-      return NextResponse.json(
-        { ok: false, error: "Kiasi cha malipo (amountTzs) kinahitajika" },
-        { status: 400 }
-      );
-    }
+    const collectionUrlInput = String(body.collectionUrl || body.paymentUrl || "");
 
     const orderId = `MK-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const checkoutUrl = buildCollectionCheckoutUrl({
+      baseCollectionUrl: collectionUrlInput,
+      orderId,
+      postId,
+      amountTzs: Number.isFinite(amountTzs) && amountTzs > 0 ? amountTzs : 200,
+      phone,
+    });
+
+    const record = {
+      orderId,
+      postId,
+      videoId: postId,
+      title,
+      phone,
+      customerRef,
+      expectedAmountTzs: Number.isFinite(amountTzs) && amountTzs > 0 ? amountTzs : 200,
+      amountPaidTzs: 0,
+      status: "pending_collection",
+      unlocked: false,
+      checkoutUrl,
+      videoUrl,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await saveOrderRecord(orderId, record);
+
     const secretKey = process.env.INFINITYPAY_SECRET_KEY || "";
     const apiBase = (process.env.INFINITYPAY_API_URL || "https://api.infinitypay.me").replace(/\/+$/, "");
     const webhookUrl =
       process.env.INFINITYPAY_WEBHOOK_URL ||
       "https://moviekitonga.com/api/payments/webhook";
 
-    // Hifadhi oda ya awali kwenye hifadhi ya kudumu kabla ya kutuma ombi
-    const initialRecord = {
-      orderId,
-      postId,
-      videoId: postId,
-      title,
-      customerRef,
-      expectedAmountTzs: amountTzs,
-      amountPaidTzs: 0,
-      status: "pending",
-      unlocked: false,
-      videoUrl,
-      updatedAt: new Date().toISOString(),
-    };
-    await saveOrderRecord(orderId, initialRecord);
+    if (secretKey && phone.length >= 12) {
+      try {
+        const res = await fetch(`${apiBase}/api/v1/collections/push`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            phone,
+            amount: record.expectedAmountTzs,
+            currency: "TZS",
+            reference: orderId,
+            orderId,
+            description: `${title} - ${record.expectedAmountTzs} TZS`,
+            callbackUrl: webhookUrl,
+            webhookUrl,
+          }),
+        });
 
-    if (!secretKey) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "INFINITYPAY_SECRET_KEY haijawekwa kwenye Environment Variables",
-          orderId,
-        },
-        { status: 500 }
-      );
+        const providerData = await res.json().catch(() => ({}));
+        if (res.ok) {
+          return NextResponse.json({
+            ok: true,
+            mode: "push_and_collection",
+            orderId,
+            phone,
+            amountTzs: record.expectedAmountTzs,
+            checkoutUrl,
+            embedInSite: true,
+            status: "pending",
+            message: "Ombi limetumwa. Weka PIN kwenye simu au kamilisha kupitia dirisha la malipo hapa hapa.",
+            providerResponse: providerData,
+          });
+        }
+      } catch (err) {
+        console.error("Optional STK push failed, falling back to collection link:", err);
+      }
     }
 
-    const res = await fetch(`${apiBase}/api/v1/collections/push`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${secretKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        phone,
-        amount: amountTzs,
-        currency: "TZS",
-        reference: orderId,
-        orderId,
-        description: `${title} - ${amountTzs} TZS`,
-        callbackUrl: webhookUrl,
-        webhookUrl,
-      }),
-    });
-
-    const providerData = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      return NextResponse.json(
-        {
-          ok: false,
-          orderId,
-          error: providerData?.message || providerData?.error || "Imeshindwa kutuma ombi la malipo",
-          providerResponse: providerData,
-        },
-        { status: res.status || 502 }
-      );
-    }
-
+    // Hata kama push API haikufanya kazi, rudi na link ya collection ili malipo yaendelee ndani ya tovuti
     return NextResponse.json({
       ok: true,
+      mode: "collection_link",
       orderId,
       phone,
-      amountTzs,
-      status: "pending",
-      message: "Ombi limetumwa. Weka PIN kwenye simu kukamilisha muamala.",
-      providerResponse: providerData,
+      amountTzs: record.expectedAmountTzs,
+      checkoutUrl,
+      embedInSite: true,
+      status: "pending_collection",
+      message: "Kamilisha malipo kupitia link ya malipo hapa hapa ili video ifunguke.",
     });
   } catch (err) {
     console.error("Push route error:", err);
     return NextResponse.json(
-      { ok: false, error: "Hitilafu ya seva wakati wa kutuma ombi la malipo" },
+      { ok: false, error: "Hitilafu ya seva wakati wa kuandaa malipo" },
       { status: 500 }
     );
   }
