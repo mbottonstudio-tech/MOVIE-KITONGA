@@ -1005,7 +1005,7 @@ export default function HomePage() {
     if (!directLink) {
       setPaymentNotice(
         isEn
-          ? "Payment link is not configured for this title yet."
+          ? "Payment link is not set for this title yet."
           : "Link ya malipo haijawekwa kwenye chapisho hili bado."
       );
       return;
@@ -2061,8 +2061,9 @@ export default function HomePage() {
                         ? "No video link."
                         : "Hakuna video."}
                     </span>
-                    {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
-                      activeDirectPaymentLink ? (
+                    {isCurrentMoviePaid &&
+                      !isCurrentMovieUnlocked &&
+                      (activeDirectPaymentLink ? (
                         <a
                           href={activeDirectPaymentLink}
                           target="_blank"
@@ -2086,8 +2087,7 @@ export default function HomePage() {
                             ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
                             : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
                         </button>
-                      )
-                    )}
+                      ))}
                   </div>
                 )}
               </div>
@@ -2810,8 +2810,3 @@ export default function HomePage() {
     </div>
   );
 }
-```[cite: 1]
-
-### Kumbuka baada ya kuweka
-* Hakikisha kwenye [MOVIE KITONGA · Admin](https://github.com/copilot) chapisho la **babalao** (na machapisho mengine ya VIP) lina `paymentLink` iliyojazwa kikamilifu.
-* Ukishai-commit kwenye GitHub, subiri *deployment* ya [MOVIE KITONGA](https://github.com/mbottonstudio-tech/MOVIE-KITONGA) ikamilike, kisha fanya *hard refresh* (`Ctrl + Shift + R`) kwenye ukurasa wa tovuti[cite: 1].
