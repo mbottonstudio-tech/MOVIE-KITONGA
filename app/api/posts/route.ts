@@ -29,6 +29,7 @@ export type AdminPost = {
 };
 
 const MEDIA_POSTS_API_URL = "https://media.moviekitonga.com/api/posts.php";
+const FETCH_TIMEOUT_MS = 8000;
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -46,6 +47,14 @@ type DbPostRow = {
   description: string | null;
   created_at: string;
 };
+
+function cleanErrorMessage(rawText: string, status: number): string {
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
+    return `Media server unavailable (HTTP ${status}). Check https://media.moviekitonga.com/api/posts.php`;
+  }
+  return trimmed.slice(0, 240);
+}
 
 function normalizeEpisodes(
   rawEpisodes: unknown,
@@ -192,24 +201,33 @@ async function fetchMediaApi(
     }
   }
 
-  const res = await fetch(url.toString(), {
-    ...init,
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-  const rawText = await res.text();
-  let data: unknown = null;
   try {
-    data = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    data = null;
-  }
+    const res = await fetch(url.toString(), {
+      ...init,
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(init?.headers || {}),
+      },
+    });
 
-  return { ok: res.ok, status: res.status, data, rawText };
+    const rawText = await res.text();
+    let data: unknown = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    return { ok: res.ok, status: res.status, data, rawText };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 async function readPostsFromMediaApi(): Promise<{
@@ -223,7 +241,7 @@ async function readPostsFromMediaApi(): Promise<{
     const errMsg =
       res.data && typeof res.data === "object" && "error" in res.data
         ? String((res.data as { error?: unknown }).error)
-        : res.rawText || `Media API GET error (${res.status})`;
+        : cleanErrorMessage(res.rawText, res.status);
 
     return {
       posts: [],
@@ -307,10 +325,10 @@ export async function POST(request: Request) {
           const errMsg =
             insRes.data && typeof insRes.data === "object" && "error" in insRes.data
               ? String((insRes.data as { error?: unknown }).error)
-              : insRes.rawText || "Imeshindwa kuhifadhi machapisho.";
+              : cleanErrorMessage(insRes.rawText, insRes.status);
           return NextResponse.json(
             { error: errMsg },
-            { status: 500, headers: NO_STORE_HEADERS }
+            { status: 502, headers: NO_STORE_HEADERS }
           );
         }
       }
@@ -340,10 +358,10 @@ export async function POST(request: Request) {
         const errMsg =
           insRes.data && typeof insRes.data === "object" && "error" in insRes.data
             ? String((insRes.data as { error?: unknown }).error)
-            : insRes.rawText || "Imeshindwa kuhifadhi chapisho.";
+            : cleanErrorMessage(insRes.rawText, insRes.status);
         return NextResponse.json(
           { error: errMsg },
-          { status: 500, headers: NO_STORE_HEADERS }
+          { status: 502, headers: NO_STORE_HEADERS }
         );
       }
 
@@ -405,10 +423,10 @@ async function handleUpdatePost(request: Request) {
       const errMsg =
         updRes.data && typeof updRes.data === "object" && "error" in updRes.data
           ? String((updRes.data as { error?: unknown }).error)
-          : updRes.rawText || "Imeshindwa kusasisha chapisho.";
+          : cleanErrorMessage(updRes.rawText, updRes.status);
       return NextResponse.json(
         { error: errMsg },
-        { status: 500, headers: NO_STORE_HEADERS }
+        { status: 502, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -456,10 +474,10 @@ export async function DELETE(request: Request) {
       const errMsg =
         delRes.data && typeof delRes.data === "object" && "error" in delRes.data
           ? String((delRes.data as { error?: unknown }).error)
-          : delRes.rawText || "Imeshindwa kufuta chapisho.";
+          : cleanErrorMessage(delRes.rawText, delRes.status);
       return NextResponse.json(
         { error: errMsg },
-        { status: 500, headers: NO_STORE_HEADERS }
+        { status: 502, headers: NO_STORE_HEADERS }
       );
     }
 
