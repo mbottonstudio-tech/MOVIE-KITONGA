@@ -591,6 +591,7 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
+  const [inlinePaymentModalOpen, setInlinePaymentModalOpen] = useState(false);
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -972,6 +973,7 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
+    setInlinePaymentModalOpen(false);
     if (isPaidAccess(movie.access)) {
       ensureOrderForMovie(movie);
     }
@@ -1012,9 +1014,18 @@ export default function HomePage() {
     }
 
     setPaymentNotice("");
-    if (typeof window !== "undefined") {
-      window.open(directLink, "_blank", "noopener,noreferrer");
-    }
+    setInlinePaymentModalOpen(true);
+  };
+
+  const handleConfirmPaidAndUnlockMovie = (movie: MovieItem) => {
+    const idStr = String(movie.id);
+    addPaidVideoAuto(movie.id);
+    setInlinePaymentModalOpen(false);
+    setPaymentNotice("");
+    setPlayerMode("MAIN");
+    setActiveEpisodeUrl("");
+    setPlayTick((prev) => prev + 1);
+    if (!idStr) return;
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -1025,6 +1036,7 @@ export default function HomePage() {
       isAdultCategory(selectedMovie.category)
     ) {
       setSelectedMovie(null);
+      setInlinePaymentModalOpen(false);
     }
     if (nextCat === "Wakubwa 18+" && !adultUnlocked) {
       resetAdultPrompt(2);
@@ -1970,6 +1982,7 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
+                    setInlinePaymentModalOpen(false);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -1995,8 +2008,8 @@ export default function HomePage() {
                     </p>
                     <p className="text-[11px]">
                       {isEn
-                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS via payment link to unlock full content.`
-                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS kupitia link ya malipo kufungua maudhui kamili.`}
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS inside the site without leaving ${siteTitle}.`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS hapo hapo ndani ya tovuti bila kukutoa kwenye ${siteTitle}.`}
                     </p>
                     {paymentNotice && (
                       <p className="text-[11px] font-bold text-rose-400">
@@ -2005,31 +2018,27 @@ export default function HomePage() {
                     )}
                   </div>
 
-                  {activeDirectPaymentLink ? (
-                    <a
-                      href={activeDirectPaymentLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => ensureOrderForMovie(activeMovie)}
-                      className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
-                    >
-                      {isEn
-                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
-                    </a>
-                  ) : (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
                         handlePayVipClick(activeMovie, currentMoviePriceTzs)
                       }
-                      className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
+                      className="relative z-30 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
                     >
                       {isEn
-                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmPaidAndUnlockMovie(activeMovie)}
+                      className="relative z-30 rounded-xl border border-emerald-500/50 bg-emerald-600/20 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-600/30 transition cursor-pointer"
+                    >
+                      ✓ {isEn ? "Paid — Unlock" : "Nimelipa — Fungua"}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2054,40 +2063,24 @@ export default function HomePage() {
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-300">
                     <span>
                       {isCurrentMoviePaid && !isCurrentMovieUnlocked
-                        ? isEn
-                          ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                          : `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
                         : isEn
                         ? "No video link."
                         : "Hakuna video."}
                     </span>
-                    {isCurrentMoviePaid &&
-                      !isCurrentMovieUnlocked &&
-                      (activeDirectPaymentLink ? (
-                        <a
-                          href={activeDirectPaymentLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => ensureOrderForMovie(activeMovie)}
-                          className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
-                        >
-                          {isEn
-                            ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
-                            : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handlePayVipClick(activeMovie, currentMoviePriceTzs)
-                          }
-                          className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
-                        >
-                          {isEn
-                            ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
-                            : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
-                        </button>
-                      ))}
+                    {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                        }
+                        className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                      >
+                        {isEn
+                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
+                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -2243,6 +2236,71 @@ export default function HomePage() {
               </div>
             </section>
           )}
+
+        {inlinePaymentModalOpen && activeMovie && activeDirectPaymentLink && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+            onClick={() => setInlinePaymentModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${
+                darkMode
+                  ? "border-amber-500/40 bg-zinc-950 text-zinc-100"
+                  : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 px-4 py-3">
+                <div>
+                  <h3 className="text-sm font-black text-amber-400">
+                    {activeMovie.title} · {currentMoviePriceTzs.toLocaleString()} TZS
+                  </h3>
+                  <p className="text-[11px] opacity-80">
+                    {isEn
+                      ? "Payment opens inside the site. After paying, tap 'Paid — Unlock' so it stays open when you return."
+                      : "Malipo yanafunguka ndani ya tovuti. Ukishalipa, bofya 'Nimelipa — Fungua' ili ibaki wazi ukirudi."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInlinePaymentModalOpen(false)}
+                  className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+                >
+                  ✕ {isEn ? "Close" : "Funga"}
+                </button>
+              </div>
+
+              <div className="h-[440px] w-full bg-white">
+                <iframe
+                  src={activeDirectPaymentLink}
+                  title={`Payment - ${activeMovie.title}`}
+                  className="h-full w-full border-0"
+                  allow="payment"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/60 bg-zinc-900/80 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setInlinePaymentModalOpen(false)}
+                  className="rounded-lg border border-zinc-700 px-3.5 py-2 text-xs font-semibold hover:bg-zinc-800 cursor-pointer"
+                >
+                  {isEn ? "Back to Movie" : "Rudi Kwenye Filamu"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleConfirmPaidAndUnlockMovie(activeMovie)}
+                  className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-emerald-400 cursor-pointer"
+                >
+                  ✓ {isEn ? "Paid — Unlock Video" : "Nimelipa — Fungua Video"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {!(category === "Wakubwa 18+" && !adultUnlocked) && (
           <section className="space-y-3">
