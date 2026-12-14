@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 type EpisodeItem = {
   id: string;
@@ -69,6 +69,12 @@ type EngagementSummary = {
   views: number;
   likes: number;
   comments: number;
+};
+
+type EngagementRecord = {
+  views?: number;
+  likes?: number;
+  updatedAt?: number;
 };
 
 const ADMIN_PASSCODE = "20031120";
@@ -309,6 +315,23 @@ function saveAllPosts(posts: AdminPost[]) {
   }
 }
 
+function mergePostsWithEngagement(
+  list: AdminPost[],
+  records: Record<string, EngagementRecord>
+): AdminPost[] {
+  return list.map((post) => {
+    const rec = records[String(post.id)];
+    if (!rec) return post;
+    const serverViews = Math.max(0, Math.floor(Number(rec.views) || 0));
+    const serverLikes = Math.max(0, Math.floor(Number(rec.likes) || 0));
+    return {
+      ...post,
+      views: Math.max(Number(post.views) || 0, serverViews),
+      likes: Math.max(Number(post.likes) || 0, serverLikes),
+    };
+  });
+}
+
 function loadSettings(): SiteSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
@@ -386,6 +409,7 @@ export default function AdminPage() {
   const [darkMode, setDarkMode] = useState(true);
   const [notice, setNotice] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [isSyncingStats, setIsSyncingStats] = useState(false);
 
   const [title, setTitle] = useState("");
   const [season, setSeason] = useState("");
@@ -419,6 +443,45 @@ export default function AdminPage() {
 
   const isEn = settings.language === "en";
 
+  const refreshRealEngagementStats = useCallback(
+    async (baseList?: AdminPost[], showToast = false) => {
+      setIsSyncingStats(true);
+      try {
+        const res = await fetch("/api/engagement", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const records: Record<string, EngagementRecord> =
+          data?.records && typeof data.records === "object" ? data.records : {};
+
+        setPosts((prev) => {
+          const target = baseList ?? prev;
+          const merged = mergePostsWithEngagement(target, records);
+          saveAllPosts(merged);
+          return merged;
+        });
+
+        if (showToast) {
+          setNotice(
+            isEn
+              ? "Real views & likes synced from /api/engagement."
+              : "Views na likes za kweli zimesawazishwa kutoka /api/engagement."
+          );
+        }
+      } catch {
+        if (showToast) {
+          setNotice(
+            isEn
+              ? "Could not reach /api/engagement."
+              : "Imeshindwa kufikia /api/engagement."
+          );
+        }
+      } finally {
+        setIsSyncingStats(false);
+      }
+    },
+    [isEn]
+  );
+
   useEffect(() => {
     let active = true;
 
@@ -445,9 +508,29 @@ export default function AdminPage() {
 
     async function fetchServerPosts() {
       try {
-        const res = await fetch("/api/posts", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json();
+        const [postsRes, engRes] = await Promise.all([
+          fetch("/api/posts", { cache: "no-store" }),
+          fetch("/api/engagement", { cache: "no-store" }),
+        ]);
+
+        const engData = engRes.ok ? await engRes.json().catch(() => ({})) : {};
+        const records: Record<string, EngagementRecord> =
+          engData?.records && typeof engData.records === "object"
+            ? engData.records
+            : {};
+
+        if (!postsRes.ok) {
+          if (active) {
+            setPosts((prev) => {
+              const merged = mergePostsWithEngagement(prev, records);
+              saveAllPosts(merged);
+              return merged;
+            });
+          }
+          return;
+        }
+
+        const data = await postsRes.json();
         if (!active || !Array.isArray(data?.posts)) return;
 
         const cleanServerPosts = data.posts.map((item: unknown, idx: number) =>
@@ -465,20 +548,24 @@ export default function AdminPage() {
           localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
 
         if (cleanServerPosts.length > 0) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+          const merged = mergePostsWithEngagement(cleanServerPosts, records);
+          setPosts(merged);
+          saveAllPosts(merged);
           try {
             localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
           } catch {}
         } else if (!hasEverSynced && localLoaded.length > 0) {
+          const mergedLocal = mergePostsWithEngagement(localLoaded, records);
+          setPosts(mergedLocal);
           await fetch("/api/posts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ posts: localLoaded }),
+            body: JSON.stringify({ posts: mergedLocal }),
           });
         } else if (data?.persistent === true) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+          const merged = mergePostsWithEngagement(cleanServerPosts, records);
+          setPosts(merged);
+          saveAllPosts(merged);
         }
       } catch {}
     }
@@ -557,6 +644,7 @@ export default function AdminPage() {
       setIsUnlocked(true);
       setAuthError("");
       setPasswordInput("");
+      refreshRealEngagementStats();
       return;
     }
     setAuthError("Nenosiri si sahihi. Jaribu tena.");
@@ -1698,6 +1786,28 @@ export default function AdminPage() {
             </form>
           ) : (
             <>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-zinc-400">
+                  {isEn
+                    ? "Live Engagement Sync (/api/engagement)"
+                    : "Usawazishaji wa Views & Likes za Kweli (/api/engagement)"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => refreshRealEngagementStats(undefined, true)}
+                  disabled={isSyncingStats}
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20 cursor-pointer disabled:opacity-60"
+                >
+                  {isSyncingStats
+                    ? isEn
+                      ? "↻ Syncing..."
+                      : "↻ Inasawazisha..."
+                    : isEn
+                    ? "↻ Sync Real Views & Likes"
+                    : "↻ Sawazisha Views & Likes"}
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
