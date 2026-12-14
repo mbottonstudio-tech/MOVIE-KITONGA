@@ -1,16 +1,75 @@
 import { NextResponse } from "next/server";
+import fs from "fs/promises";
+import path from "path";
 
-// Badilisha hii itumie hifadhi/database yako ya pamoja ya oda na video zilizofunguliwa
-const unlockedOrders = new Map<
-  string,
-  {
-    orderId: string;
-    videoId: string;
-    customerRef?: string;
-    unlocked: boolean;
-    videoUrl: string;
+export type UnlockedOrderRecord = {
+  orderId: string;
+  videoId?: string;
+  postId?: string;
+  customerRef?: string;
+  unlocked: boolean;
+  videoUrl?: string | null;
+  status?: string;
+  amountPaidTzs?: number;
+  expectedAmountTzs?: number;
+  updatedAt?: string;
+};
+
+const TMP_STORE_PATH = path.join("/tmp", "moviekitonga-infinitypay-orders.json");
+
+function getKvConfig() {
+  const url =
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    "";
+  const token =
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    "";
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+async function readLocalStore(): Promise<Record<string, UnlockedOrderRecord>> {
+  try {
+    const raw = await fs.readFile(TMP_STORE_PATH, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
   }
->();
+}
+
+export async function getPersistentOrderRecord(
+  orderId: string
+): Promise<UnlockedOrderRecord | null> {
+  if (!orderId) return null;
+  const { url, token } = getKvConfig();
+
+  if (url && token) {
+    try {
+      const res = await fetch(
+        `${url}/get/${encodeURIComponent(`order:${orderId}`)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.result) {
+          return typeof json.result === "string"
+            ? (JSON.parse(json.result) as UnlockedOrderRecord)
+            : (json.result as UnlockedOrderRecord);
+        }
+      }
+    } catch (err) {
+      console.error("KV read error in status route:", err);
+    }
+  }
+
+  const localMap = await readLocalStore();
+  return localMap[orderId] ?? null;
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -24,7 +83,7 @@ export async function GET(req: Request) {
     );
   }
 
-  const record = unlockedOrders.get(orderId);
+  const record = await getPersistentOrderRecord(orderId);
   if (!record || !record.unlocked) {
     return NextResponse.json({
       unlocked: false,
@@ -39,9 +98,11 @@ export async function GET(req: Request) {
     );
   }
 
+  const videoId = record.videoId || record.postId || "";
+
   return NextResponse.json({
     unlocked: true,
-    videoUrl: record.videoUrl,
-    videoId: record.videoId,
+    videoUrl: record.videoUrl ?? null,
+    videoId,
   });
 }
