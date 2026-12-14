@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { VipPaymentButton } from "./VipPaymentButton";
 
 export interface MovieItem {
   id: string;
@@ -65,64 +64,39 @@ export function MoviePlayerSection({
   const paymentUrl = resolvePaymentUrl(movie);
 
   const unlockStorageKey = `movie_kitonga_unlocked_${String(movie.id)}`;
-  const pendingStorageKey = `movie_kitonga_pending_payment_${String(movie.id)}`;
-
   const [localUnlocked, setLocalUnlocked] = useState<boolean>(Boolean(isUnlocked));
-  const [returnedFromPayment, setReturnedFromPayment] = useState<boolean>(false);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState<boolean>(false);
 
   const syncStoredState = useCallback(() => {
     if (typeof window === "undefined") return;
     try {
       const savedUnlocked = window.localStorage.getItem(unlockStorageKey) === "true";
-      const hasPending = window.localStorage.getItem(pendingStorageKey) === "true";
-
       if (savedUnlocked) {
         setLocalUnlocked(true);
-        setReturnedFromPayment(false);
         onUnlockChange?.(true);
       } else {
         setLocalUnlocked(Boolean(isUnlocked));
-        setReturnedFromPayment(hasPending);
       }
     } catch {
       setLocalUnlocked(Boolean(isUnlocked));
     }
-  }, [isUnlocked, onUnlockChange, pendingStorageKey, unlockStorageKey]);
+  }, [isUnlocked, onUnlockChange, unlockStorageKey]);
 
   useEffect(() => {
     syncStoredState();
   }, [syncStoredState]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const handleVisibilityOrFocus = () => {
-      syncStoredState();
-    };
-
-    window.addEventListener("focus", handleVisibilityOrFocus);
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-
-    return () => {
-      window.removeEventListener("focus", handleVisibilityOrFocus);
-      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-    };
-  }, [syncStoredState]);
-
-  const handleBeforePaymentRedirect = () => {
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(pendingStorageKey, "true");
-    } catch {}
+  const handleOpenInlinePayment = () => {
+    if (!paymentUrl) return;
+    setIsPaymentModalOpen(true);
   };
 
   const handleConfirmPaymentAndUnlock = () => {
     setLocalUnlocked(true);
-    setReturnedFromPayment(false);
+    setIsPaymentModalOpen(false);
     if (typeof window !== "undefined") {
       try {
         window.localStorage.setItem(unlockStorageKey, "true");
-        window.localStorage.removeItem(pendingStorageKey);
       } catch {}
     }
     onUnlockChange?.(true);
@@ -186,37 +160,33 @@ export function MoviePlayerSection({
               Video Kamili ya VIP Imefungwa · Lipa {price.toLocaleString()} TZS kufungua
             </p>
             <p className="mt-1 max-w-md text-xs text-neutral-400">
-              Bofya kitufe cha malipo hapa chini ili kwenda moja kwa moja kwenye link ya malipo.
+              Bofya kitufe cha malipo hapa chini ili kufungua ukurasa wa malipo hapo hapo ndani ya tovuti.
             </p>
           </div>
         )}
       </div>
 
-      {/* Sehemu ya Malipo na Kufungua Video Baada ya Kulipa */}
+      {/* Sehemu ya Malipo Ndani ya Tovuti */}
       {movie.isVip && !localUnlocked ? (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/30 bg-neutral-900/90 p-4">
           <div>
             <p className="text-sm font-bold text-white">
-              {returnedFromPayment
-                ? `Umerejea kutoka kwenye malipo ya ${movie.title}`
-                : `Fungua ${movie.title} kwa ${price.toLocaleString()} TZS`}
+              Fungua {movie.title} kwa {price.toLocaleString()} TZS
             </p>
             <p className="text-xs text-neutral-300">
-              {returnedFromPayment
-                ? "Kama umeshalipa, bofya 'Nimemaliza Kulipa — Fungua Video' ili video ifunguke na ihifadhiwe."
-                : "Utapelekwa moja kwa moja kwenye link ya malipo, kisha ukirudi utafungua video kamili."}
+              Ukurasa wa malipo utafunguka hapo hapo ndani ya tovuti bila kukutoa kwenye web.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {paymentUrl ? (
-              <VipPaymentButton
-                paymentUrl={paymentUrl}
-                amount={price}
-                currency="TZS"
-                openInNewTab={true}
-                onBeforeRedirect={handleBeforePaymentRedirect}
-              />
+              <button
+                type="button"
+                onClick={handleOpenInlinePayment}
+                className="inline-flex items-center justify-center rounded-lg bg-[#f59e0b] px-5 py-2.5 text-sm font-bold text-black hover:bg-[#d97706] active:scale-[0.99] transition cursor-pointer"
+              >
+                Lipia {price.toLocaleString()} TZS Hapa
+              </button>
             ) : (
               <span className="rounded-lg bg-neutral-800 px-4 py-2 text-xs font-semibold text-neutral-400">
                 Link ya malipo haipo
@@ -230,6 +200,57 @@ export function MoviePlayerSection({
             >
               ✓ Nimemaliza Kulipa — Fungua Video
             </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal ya Malipo Ndani ya Tovuti (Bila Kumtoa Mtumiaji Kwenye Web) */}
+      {isPaymentModalOpen && paymentUrl ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-neutral-950 text-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-bold text-amber-400">
+                  Malipo ya {movie.title} ({price.toLocaleString()} TZS)
+                </h3>
+                <p className="text-[11px] text-neutral-400">
+                  Kama ukurasa wa malipo ukigoma kuonekana ndani ya fremu, funga dirisha hili na ubofye &quot;Nimemaliza Kulipa — Fungua Video&quot;.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPaymentModalOpen(false)}
+                className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 cursor-pointer"
+              >
+                ✕ Funga
+              </button>
+            </div>
+
+            <div className="h-[460px] w-full bg-white">
+              <iframe
+                src={paymentUrl}
+                title={`Malipo - ${movie.title}`}
+                className="h-full w-full border-0"
+                allow="payment"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800 bg-neutral-900 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setIsPaymentModalOpen(false)}
+                className="rounded-lg border border-neutral-700 bg-neutral-800 px-4 py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-700 cursor-pointer"
+              >
+                Rudi Kwenye Filamu
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmPaymentAndUnlock}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-black hover:bg-emerald-400 cursor-pointer"
+              >
+                ✓ Nimemaliza Kulipa — Fungua Video
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
