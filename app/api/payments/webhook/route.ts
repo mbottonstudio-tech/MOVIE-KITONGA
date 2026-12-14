@@ -1,16 +1,106 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
+import fs from "fs/promises";
+import path from "path";
 
-type OrderRecord = {
+export type OrderRecord = {
   orderId: string;
   postId: string;
   expectedAmountTzs: number;
   amountPaidTzs: number;
   status: string;
   unlocked: boolean;
+  updatedAt: string;
 };
 
-const ordersById = new Map<string, OrderRecord>();
+const TMP_STORE_PATH = path.join("/tmp", "moviekitonga-infinitypay-orders.json");
+
+function getKvConfig() {
+  const url =
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    "";
+  const token =
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    "";
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+async function readLocalStore(): Promise<Record<string, OrderRecord>> {
+  try {
+    const raw = await fs.readFile(TMP_STORE_PATH, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeLocalStore(data: Record<string, OrderRecord>): Promise<void> {
+  try {
+    await fs.writeFile(TMP_STORE_PATH, JSON.stringify(data, null, 2), "utf8");
+  } catch (err) {
+    console.error("Local store write error:", err);
+  }
+}
+
+export async function getPersistentOrder(orderId: string): Promise<OrderRecord | null> {
+  if (!orderId) return null;
+  const { url, token } = getKvConfig();
+
+  if (url && token) {
+    try {
+      const res = await fetch(
+        `${url}/get/${encodeURIComponent(`order:${orderId}`)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.result) {
+          return typeof json.result === "string"
+            ? (JSON.parse(json.result) as OrderRecord)
+            : (json.result as OrderRecord);
+        }
+      }
+    } catch (err) {
+      console.error("KV read error:", err);
+    }
+  }
+
+  const localMap = await readLocalStore();
+  return localMap[orderId] ?? null;
+}
+
+export async function savePersistentOrder(record: OrderRecord): Promise<void> {
+  if (!record.orderId) return;
+  const { url, token } = getKvConfig();
+
+  if (url && token) {
+    try {
+      await fetch(
+        `${url}/set/${encodeURIComponent(`order:${record.orderId}`)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(record),
+        }
+      );
+    } catch (err) {
+      console.error("KV write error:", err);
+    }
+  }
+
+  const localMap = await readLocalStore();
+  localMap[record.orderId] = record;
+  await writeLocalStore(localMap);
+}
 
 function verifySignature(
   rawBody: string,
@@ -82,7 +172,7 @@ export async function POST(req: Request) {
         0
     );
 
-    const existing = orderId ? ordersById.get(orderId) : undefined;
+    const existing = orderId ? await getPersistentOrder(orderId) : null;
     const expectedAmountTzs = Number(
       data.expectedAmountTzs ??
         data.expected_amount ??
@@ -101,15 +191,18 @@ export async function POST(req: Request) {
       amountPaidTzs > 0 &&
       amountPaidTzs >= expectedAmountTzs;
 
+    const record: OrderRecord = {
+      orderId,
+      postId: postId || existing?.postId || "",
+      expectedAmountTzs,
+      amountPaidTzs,
+      status: unlocked ? "paid" : status,
+      unlocked,
+      updatedAt: new Date().toISOString(),
+    };
+
     if (orderId) {
-      ordersById.set(orderId, {
-        orderId,
-        postId: postId || existing?.postId || "",
-        expectedAmountTzs,
-        amountPaidTzs,
-        status: unlocked ? "paid" : status,
-        unlocked,
-      });
+      await savePersistentOrder(record);
     }
 
     return NextResponse.json(
@@ -117,10 +210,11 @@ export async function POST(req: Request) {
         ok: true,
         received: true,
         orderId: orderId || null,
-        postId: postId || existing?.postId || null,
+        postId: record.postId || null,
         expectedAmountTzs,
         amountPaidTzs,
         unlocked,
+        persistent: Boolean(getKvConfig().url && getKvConfig().token),
       },
       { status: 200 }
     );
@@ -134,8 +228,13 @@ export async function POST(req: Request) {
 }
 
 export async function GET() {
+  const { url, token } = getKvConfig();
   return NextResponse.json(
-    { ok: true, endpoint: "/api/payments/webhook" },
+    {
+      ok: true,
+      endpoint: "/api/payments/webhook",
+      persistentKvConfigured: Boolean(url && token),
+    },
     { status: 200 }
   );
 }
