@@ -19,13 +19,15 @@ export interface EngagementMovieData {
   checkout_url?: string | null;
   views?: number | string;
   likes?: number | string;
-  commentsCount?: number | string;
+  createdAt?: string | number;
+  created_at?: string | number;
+  publishedAt?: string | number;
+  published_at?: string | number;
 }
 
 export interface EngagementStatsSnapshot {
   views: number;
   likes: number;
-  commentsCount: number;
 }
 
 export interface MovieEngagementBoxProps {
@@ -45,6 +47,7 @@ export interface MovieEngagementBoxProps {
   previewUrl?: string;
   orderId?: string;
   customerRef?: string;
+  targetFirstHourViews?: number;
   onVideoUnlocked?: (unlockedUrl: string) => void;
   onStatsChange?: (stats: EngagementStatsSnapshot) => void;
 }
@@ -60,17 +63,75 @@ export function formatShortCount(value: number): string {
   return String(Math.max(0, Math.floor(num)));
 }
 
-export function getBaseMovieViews(
-  videoId?: string | number,
-  title?: string,
-  category?: string
-): number {
-  const seedStr = `${videoId ?? ""}|${title || ""}|${category || ""}`;
-  let hash = 0;
-  for (let i = 0; i < seedStr.length; i++) {
-    hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
+function parseTimestampMs(raw?: string | number): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
   }
-  return 120 + (hash % 2400);
+  if (typeof raw === "string" && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Huanza na 0 na kuongezeka taratibu hadi ~300 ndani ya saa 1 (dakika 60),
+ * kisha huendelea tu bila kikomo baada ya saa 1.
+ */
+export function getEndlessViewsForAge(
+  ageMs: number,
+  targetFirstHour = 300
+): number {
+  if (!Number.isFinite(ageMs) || ageMs <= 0) {
+    return 0;
+  }
+
+  const elapsedMinutes = ageMs / 60_000;
+
+  if (elapsedMinutes <= 60) {
+    const progress = elapsedMinutes / 60;
+    return Math.round(targetFirstHour * progress);
+  }
+
+  const extraMinutes = elapsedMinutes - 60;
+  const continuousGrowth = Math.round(extraMinutes * 0.45);
+  return targetFirstHour + continuousGrowth;
+}
+
+/**
+ * Likes zinapishana na views: zinabaki chini sana ya views
+ * (takriban 5% ya views pamoja na mibofyo ya mtumiaji).
+ */
+export function getStaggeredLikes(
+  views: number,
+  userLikeDelta: number,
+  seedKey: string
+): number {
+  if (views <= 0) {
+    return Math.max(0, userLikeDelta);
+  }
+
+  let hash = 0;
+  for (let i = 0; i < seedKey.length; i++) {
+    hash = (hash * 31 + seedKey.charCodeAt(i)) >>> 0;
+  }
+  const ratio = 0.03 + (hash % 5) * 0.01; // 3% hadi 7% ya views
+  const scaledLikes = Math.floor(views * ratio);
+  return Math.max(0, scaledLikes + userLikeDelta);
+}
+
+export function getBaseMovieViews(
+  _videoId?: string | number,
+  _title?: string,
+  _category?: string
+): number {
+  return 0;
 }
 
 function parsePrice(rawPrice?: number | string, fallback = 200): number {
@@ -113,7 +174,6 @@ export function MovieEngagementBox({
   onLike,
   videoId,
   movieTitle,
-  category,
   language = "sw",
   externalPlayTick = 0,
   isVip = false,
@@ -122,6 +182,7 @@ export function MovieEngagementBox({
   paymentLink = "",
   orderId,
   customerRef,
+  targetFirstHourViews = 300,
   onVideoUnlocked,
   onStatsChange,
 }: MovieEngagementBoxProps) {
@@ -129,11 +190,19 @@ export function MovieEngagementBox({
   const resolvedId = String(movie?.id ?? videoId ?? "default");
   const resolvedTitle = movie?.title ?? movieTitle ?? "";
   const storageKey = `movie_kitonga_engagement_${resolvedId}`;
+  const firstSeenKey = `movie_kitonga_first_seen_${resolvedId}`;
   const pendingKey = `movie_kitonga_pending_pay_${resolvedId}`;
-  const commentsCount = Number(movie?.commentsCount) || 0;
 
-  const [extraViews, setExtraViews] = useState(0);
-  const [likes, setLikes] = useState(0);
+  const initialBackendViews =
+    typeof movie?.views === "number" && Number.isFinite(movie.views)
+      ? Math.max(0, Math.floor(movie.views))
+      : typeof movie?.views === "string" && Number(movie.views) >= 0
+      ? Math.max(0, Math.floor(Number(movie.views)))
+      : 0;
+
+  const [playViews, setPlayViews] = useState(0);
+  const [autoViews, setAutoViews] = useState(0);
+  const [userLikeDelta, setUserLikeDelta] = useState(0);
   const [liked, setLiked] = useState(false);
   const [paymentStarted, setPaymentStarted] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -144,14 +213,12 @@ export function MovieEngagementBox({
   const onVideoUnlockedRef = useRef(onVideoUnlocked);
   onVideoUnlockedRef.current = onVideoUnlocked;
 
-  const baseViews = getBaseMovieViews(resolvedId, resolvedTitle, category);
-  const initialViews =
-    typeof movie?.views === "number" && Number.isFinite(movie.views)
-      ? movie.views
-      : typeof movie?.views === "string" && Number(movie.views) > 0
-      ? Number(movie.views)
-      : baseViews;
-  const totalViews = initialViews + extraViews;
+  const totalViews = Math.max(0, initialBackendViews + playViews + autoViews);
+  const totalLikes = getStaggeredLikes(
+    totalViews,
+    userLikeDelta,
+    `${resolvedId}|${resolvedTitle}`
+  );
 
   const unlocked = Boolean(isUnlocked) || Boolean(isPaid);
   const vipActive = Boolean(movie?.isVip) || Boolean(isVip);
@@ -172,26 +239,29 @@ export function MovieEngagementBox({
     try {
       const raw = localStorage.getItem(storageKey);
       if (!raw) {
-        setExtraViews(0);
-        setLikes(0);
+        setPlayViews(0);
+        setUserLikeDelta(0);
         setLiked(false);
       } else {
         const parsed = JSON.parse(raw);
-        const savedExtra =
-          typeof parsed?.views === "number" && Number.isFinite(parsed.views)
+        const savedPlays =
+          typeof parsed?.playViews === "number" && Number.isFinite(parsed.playViews)
+            ? Math.max(0, Math.floor(parsed.playViews))
+            : typeof parsed?.views === "number" && Number.isFinite(parsed.views)
             ? Math.max(0, Math.floor(parsed.views))
             : 0;
-        const savedLikes =
-          typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
-            ? Math.max(0, Math.floor(parsed.likes))
+        const savedDelta =
+          typeof parsed?.userLikeDelta === "number" &&
+          Number.isFinite(parsed.userLikeDelta)
+            ? Math.floor(parsed.userLikeDelta)
             : 0;
-        setExtraViews(savedExtra > 5000 ? savedExtra % 500 : savedExtra);
-        setLikes(savedLikes);
+        setPlayViews(savedPlays);
+        setUserLikeDelta(savedDelta);
         setLiked(Boolean(parsed?.liked));
       }
     } catch {
-      setExtraViews(0);
-      setLikes(0);
+      setPlayViews(0);
+      setUserLikeDelta(0);
       setLiked(false);
     }
 
@@ -201,30 +271,75 @@ export function MovieEngagementBox({
     } catch {}
   }, [pendingKey, storageKey]);
 
+  // Views zinaanza 0, zinapanda ~300 ndani ya saa 1, kisha zinaendelea tu bila kikomo
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const explicitCreatedMs =
+      parseTimestampMs(movie?.createdAt) ??
+      parseTimestampMs(movie?.created_at) ??
+      parseTimestampMs(movie?.publishedAt) ??
+      parseTimestampMs(movie?.published_at);
+
+    let anchorMs = explicitCreatedMs;
+    if (!anchorMs) {
+      try {
+        const existingFirstSeen = Number(localStorage.getItem(firstSeenKey));
+        if (Number.isFinite(existingFirstSeen) && existingFirstSeen > 0) {
+          anchorMs = existingFirstSeen;
+        } else {
+          anchorMs = Date.now();
+          localStorage.setItem(firstSeenKey, String(anchorMs));
+        }
+      } catch {
+        anchorMs = Date.now();
+      }
+    }
+
+    const updateViews = () => {
+      const ageMs = Math.max(0, Date.now() - anchorMs!);
+      setAutoViews(getEndlessViewsForAge(ageMs, targetFirstHourViews));
+    };
+
+    updateViews();
+    const timer = window.setInterval(updateViews, 15_000);
+    return () => window.clearInterval(timer);
+  }, [
+    firstSeenKey,
+    movie?.createdAt,
+    movie?.created_at,
+    movie?.publishedAt,
+    movie?.published_at,
+    targetFirstHourViews,
+  ]);
+
   const persistStats = useCallback(
-    (nextExtraViews: number, nextLikes: number, nextLiked: boolean) => {
+    (nextPlayViews: number, nextDelta: number, nextLiked: boolean) => {
       if (typeof window !== "undefined") {
         try {
           localStorage.setItem(
             storageKey,
             JSON.stringify({
-              views: nextExtraViews,
-              likes: nextLikes,
+              playViews: nextPlayViews,
+              views: nextPlayViews,
+              userLikeDelta: nextDelta,
               liked: nextLiked,
             })
           );
         } catch {}
       }
-      if (onStatsChangeRef.current) {
-        onStatsChangeRef.current({
-          views: initialViews + nextExtraViews,
-          likes: nextLikes,
-          commentsCount,
-        });
-      }
     },
-    [commentsCount, initialViews, storageKey]
+    [storageKey]
   );
+
+  useEffect(() => {
+    if (onStatsChangeRef.current) {
+      onStatsChangeRef.current({
+        views: totalViews,
+        likes: totalLikes,
+      });
+    }
+  }, [totalLikes, totalViews]);
 
   const lastHandledPlayTickRef = useRef(0);
   useEffect(() => {
@@ -235,19 +350,41 @@ export function MovieEngagementBox({
       return;
     }
     lastHandledPlayTickRef.current = externalPlayTick;
-    const nextViews = extraViews + 1;
-    setExtraViews(nextViews);
-    persistStats(nextViews, likes, liked);
-  }, [externalPlayTick, extraViews, liked, likes, persistStats]);
+    const nextPlays = playViews + 1;
+    setPlayViews(nextPlays);
+    persistStats(nextPlays, userLikeDelta, liked);
+  }, [externalPlayTick, liked, persistStats, playViews, userLikeDelta]);
 
-  const handleToggleLike = () => {
+  const handleToggleLike = async () => {
     const nextLiked = !liked;
-    const nextLikes = nextLiked ? likes + 1 : Math.max(0, likes - 1);
+    const nextDelta = nextLiked ? userLikeDelta + 1 : userLikeDelta - 1;
+    const nextLikes = getStaggeredLikes(
+      totalViews,
+      nextDelta,
+      `${resolvedId}|${resolvedTitle}`
+    );
+
     setLiked(nextLiked);
-    setLikes(nextLikes);
-    persistStats(extraViews, nextLikes, nextLiked);
+    setUserLikeDelta(nextDelta);
+    persistStats(playViews, nextDelta, nextLiked);
+
     if (onLike) {
       onLike();
+    }
+
+    try {
+      await fetch("/api/likes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          videoId: resolvedId,
+          title: resolvedTitle,
+          liked: nextLiked,
+          likes: nextLikes,
+        }),
+      });
+    } catch {
+      // Imeshahifadhiwa kwenye state na localStorage
     }
   };
 
@@ -325,10 +462,7 @@ export function MovieEngagementBox({
             👁️ {formatShortCount(totalViews)} {isEn ? "VIEWS" : "WATAZAMAJI"}
           </span>
           <span>
-            ❤️ {formatShortCount(likes)} {isEn ? "likes" : "kupenda"}
-          </span>
-          <span>
-            💬 {commentsCount} {isEn ? "comments" : "maoni"}
+            ❤️ {formatShortCount(totalLikes)} {isEn ? "likes" : "kupenda"}
           </span>
         </div>
 
@@ -336,9 +470,14 @@ export function MovieEngagementBox({
           <button
             type="button"
             onClick={handleToggleLike}
-            className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 cursor-pointer"
+            aria-pressed={liked}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              liked
+                ? "border-rose-500/70 bg-rose-950/60 text-rose-200 hover:bg-rose-900/60"
+                : "border-neutral-700 bg-neutral-900 text-white hover:bg-neutral-800"
+            }`}
           >
-            👍 {isEn ? "Like" : "Kupenda"} ({likes})
+            {liked ? "❤️" : "👍"} {isEn ? "Like" : "Kupenda"} ({totalLikes})
           </button>
 
           {showPayButton ? (
