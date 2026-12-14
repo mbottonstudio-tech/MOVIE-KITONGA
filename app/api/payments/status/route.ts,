@@ -2,19 +2,6 @@ import { NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 
-export type UnlockedOrderRecord = {
-  orderId: string;
-  videoId?: string;
-  postId?: string;
-  customerRef?: string;
-  unlocked: boolean;
-  videoUrl?: string | null;
-  status?: string;
-  amountPaidTzs?: number;
-  expectedAmountTzs?: number;
-  updatedAt?: string;
-};
-
 const TMP_STORE_PATH = path.join("/tmp", "moviekitonga-infinitypay-orders.json");
 
 function getKvConfig() {
@@ -29,7 +16,7 @@ function getKvConfig() {
   return { url: url.replace(/\/+$/, ""), token };
 }
 
-async function readLocalStore(): Promise<Record<string, UnlockedOrderRecord>> {
+async function readLocalStore(): Promise<Record<string, Record<string, unknown>>> {
   try {
     const raw = await fs.readFile(TMP_STORE_PATH, "utf8");
     const parsed = JSON.parse(raw);
@@ -39,42 +26,9 @@ async function readLocalStore(): Promise<Record<string, UnlockedOrderRecord>> {
   }
 }
 
-export async function getPersistentOrderRecord(
-  orderId: string
-): Promise<UnlockedOrderRecord | null> {
-  if (!orderId) return null;
-  const { url, token } = getKvConfig();
-
-  if (url && token) {
-    try {
-      const res = await fetch(
-        `${url}/get/${encodeURIComponent(`order:${orderId}`)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        }
-      );
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.result) {
-          return typeof json.result === "string"
-            ? (JSON.parse(json.result) as UnlockedOrderRecord)
-            : (json.result as UnlockedOrderRecord);
-        }
-      }
-    } catch (err) {
-      console.error("KV read error in status route:", err);
-    }
-  }
-
-  const localMap = await readLocalStore();
-  return localMap[orderId] ?? null;
-}
-
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const orderId = String(searchParams.get("orderId") || "").trim();
-  const customerRef = String(searchParams.get("customerRef") || "").trim();
 
   if (!orderId) {
     return NextResponse.json(
@@ -83,26 +37,44 @@ export async function GET(req: Request) {
     );
   }
 
-  const record = await getPersistentOrderRecord(orderId);
+  const { url, token } = getKvConfig();
+  let record: Record<string, unknown> | null = null;
+
+  if (url && token) {
+    try {
+      const res = await fetch(`${url}/get/${encodeURIComponent(`order:${orderId}`)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.result) {
+          record = typeof json.result === "string" ? JSON.parse(json.result) : json.result;
+        }
+      }
+    } catch (err) {
+      console.error("Status KV read error:", err);
+    }
+  }
+
+  if (!record) {
+    const localMap = await readLocalStore();
+    record = localMap[orderId] ?? null;
+  }
+
   if (!record || !record.unlocked) {
     return NextResponse.json({
       unlocked: false,
       videoUrl: null,
+      status: record?.status || "pending",
     });
   }
 
-  if (record.customerRef && customerRef && record.customerRef !== customerRef) {
-    return NextResponse.json(
-      { unlocked: false, videoUrl: null, reason: "customerRef hailingani" },
-      { status: 403 }
-    );
-  }
-
-  const videoId = record.videoId || record.postId || "";
-
   return NextResponse.json({
     unlocked: true,
+    videoId: record.videoId || record.postId || "",
+    postId: record.postId || record.videoId || "",
     videoUrl: record.videoUrl ?? null,
-    videoId,
+    status: "paid",
   });
 }
