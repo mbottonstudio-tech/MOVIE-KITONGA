@@ -25,7 +25,6 @@ type MovieEngagementBoxProps = {
   onStatsChange?: (stats: EngagementStatsSnapshot) => void;
 };
 
-// Views za kweli tupu (0 mwanzoni). Ukipenda namba ya kuanzia, badilisha hapa.
 export function getBaseMovieViews(
   _idStr?: string,
   _title?: string,
@@ -107,9 +106,8 @@ export default function MovieEngagementBox({
   movieTitle,
   language = "sw",
   externalPlayTick = 0,
-}: MovieEngagementBoxProps & {
-  onStatsChange?: (stats: EngagementStatsSnapshot) => void;
-}) {
+  onStatsChange,
+}: MovieEngagementBoxProps) {
   const isEn = language === "en";
   const [views, setViews] = useState<number>(0);
   const [likes, setLikes] = useState<number>(0);
@@ -129,7 +127,6 @@ export default function MovieEngagementBox({
     [videoId]
   );
 
-  // Pakia namba za kweli kutoka server (/api/engagement)
   useEffect(() => {
     let active = true;
     const local = readLocalEngagement(videoId);
@@ -150,7 +147,6 @@ export default function MovieEngagementBox({
         const serverViews = Math.max(0, Math.floor(Number(data?.views) || 0));
         const serverLikes = Math.max(0, Math.floor(Number(data?.likes) || 0));
 
-        // Chukua namba kubwa kati ya server na local isiyotumwa bado
         const merged: EngagementStatsSnapshot = {
           views: Math.max(serverViews, local.views),
           likes: Math.max(serverLikes, local.likes),
@@ -168,10 +164,8 @@ export default function MovieEngagementBox({
     };
   }, [videoId, publishStats]);
 
-  // Rekodi VIEW ya kweli mtumiaji akianzisha video (kupitia playTick)
   const triggerRealView = useCallback(async () => {
     const now = Date.now();
-    // Zuia duplicate view ndani ya sekunde 2 tu
     if (now - lastViewSentAtRef.current < 2000) return;
     lastViewSentAtRef.current = now;
 
@@ -223,7 +217,6 @@ export default function MovieEngagementBox({
     }
   }, [externalPlayTick, triggerRealView]);
 
-  // Kitufe cha LIKE cha kweli (kama YouTube)
   const handleToggleLike = async () => {
     if (likeBusy) return;
     setLikeBusy(true);
