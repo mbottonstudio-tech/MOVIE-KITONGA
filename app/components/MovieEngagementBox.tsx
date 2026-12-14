@@ -8,6 +8,9 @@ export interface EngagementMovieData {
   title?: string;
   price?: number | string;
   isVip?: boolean;
+  videoUrl?: string;
+  embedUrl?: string;
+  fileName?: string;
   paymentLink?: string | null;
   payment_link?: string | null;
   paymentUrl?: string | null;
@@ -117,20 +120,29 @@ export function MovieEngagementBox({
   isPaid = false,
   priceAmount = 200,
   paymentLink = "",
+  orderId,
+  customerRef,
+  onVideoUnlocked,
   onStatsChange,
 }: MovieEngagementBoxProps) {
   const isEn = language === "en";
   const resolvedId = String(movie?.id ?? videoId ?? "default");
   const resolvedTitle = movie?.title ?? movieTitle ?? "";
   const storageKey = `movie_kitonga_engagement_${resolvedId}`;
+  const pendingKey = `movie_kitonga_pending_pay_${resolvedId}`;
   const commentsCount = Number(movie?.commentsCount) || 0;
 
   const [extraViews, setExtraViews] = useState(0);
   const [likes, setLikes] = useState(0);
   const [liked, setLiked] = useState(false);
+  const [paymentStarted, setPaymentStarted] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
 
   const onStatsChangeRef = useRef(onStatsChange);
   onStatsChangeRef.current = onStatsChange;
+
+  const onVideoUnlockedRef = useRef(onVideoUnlocked);
+  onVideoUnlockedRef.current = onVideoUnlocked;
 
   const baseViews = getBaseMovieViews(resolvedId, resolvedTitle, category);
   const initialViews =
@@ -147,6 +159,14 @@ export function MovieEngagementBox({
   const price = parsePrice(movie?.price, priceAmount);
   const paymentUrl = parsePaymentUrl(movie, paymentLink);
 
+  const triggerUnlockCallback = useCallback(() => {
+    const directVideo =
+      movie?.videoUrl || movie?.embedUrl || movie?.fileName || "";
+    if (onVideoUnlockedRef.current) {
+      onVideoUnlockedRef.current(directVideo);
+    }
+  }, [movie?.embedUrl, movie?.fileName, movie?.videoUrl]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -155,26 +175,31 @@ export function MovieEngagementBox({
         setExtraViews(0);
         setLikes(0);
         setLiked(false);
-        return;
+      } else {
+        const parsed = JSON.parse(raw);
+        const savedExtra =
+          typeof parsed?.views === "number" && Number.isFinite(parsed.views)
+            ? Math.max(0, Math.floor(parsed.views))
+            : 0;
+        const savedLikes =
+          typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
+            ? Math.max(0, Math.floor(parsed.likes))
+            : 0;
+        setExtraViews(savedExtra > 5000 ? savedExtra % 500 : savedExtra);
+        setLikes(savedLikes);
+        setLiked(Boolean(parsed?.liked));
       }
-      const parsed = JSON.parse(raw);
-      const savedExtra =
-        typeof parsed?.views === "number" && Number.isFinite(parsed.views)
-          ? Math.max(0, Math.floor(parsed.views))
-          : 0;
-      const savedLikes =
-        typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
-          ? Math.max(0, Math.floor(parsed.likes))
-          : 0;
-      setExtraViews(savedExtra > 5000 ? savedExtra % 500 : savedExtra);
-      setLikes(savedLikes);
-      setLiked(Boolean(parsed?.liked));
     } catch {
       setExtraViews(0);
       setLikes(0);
       setLiked(false);
     }
-  }, [storageKey]);
+
+    try {
+      const wasStarted = sessionStorage.getItem(pendingKey) === "1";
+      setPaymentStarted(wasStarted);
+    } catch {}
+  }, [pendingKey, storageKey]);
 
   const persistStats = useCallback(
     (nextExtraViews: number, nextLikes: number, nextLiked: boolean) => {
@@ -203,16 +228,17 @@ export function MovieEngagementBox({
 
   const lastHandledPlayTickRef = useRef(0);
   useEffect(() => {
-    if (externalPlayTick <= 0 || externalPlayTick === lastHandledPlayTickRef.current) {
+    if (
+      externalPlayTick <= 0 ||
+      externalPlayTick === lastHandledPlayTickRef.current
+    ) {
       return;
     }
     lastHandledPlayTickRef.current = externalPlayTick;
-    setExtraViews((prev) => {
-      const next = prev + 1;
-      persistStats(next, likes, liked);
-      return next;
-    });
-  }, [externalPlayTick, liked, likes, persistStats]);
+    const nextViews = extraViews + 1;
+    setExtraViews(nextViews);
+    persistStats(nextViews, likes, liked);
+  }, [externalPlayTick, extraViews, liked, likes, persistStats]);
 
   const handleToggleLike = () => {
     const nextLiked = !liked;
@@ -224,6 +250,72 @@ export function MovieEngagementBox({
       onLike();
     }
   };
+
+  const handleMarkPaymentStarted = () => {
+    setPaymentStarted(true);
+    if (typeof window !== "undefined") {
+      try {
+        sessionStorage.setItem(pendingKey, "1");
+      } catch {}
+    }
+  };
+
+  const handleCheckAndUnlock = useCallback(async () => {
+    if (checkingStatus) return;
+    setCheckingStatus(true);
+    try {
+      if (orderId || customerRef) {
+        const params = new URLSearchParams();
+        params.set("videoId", resolvedId);
+        if (orderId) params.set("orderId", orderId);
+        if (customerRef) params.set("customerRef", customerRef);
+
+        const res = await fetch(`/api/payment-status?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.paid === true || data?.status === "PAID") {
+            if (typeof window !== "undefined") {
+              try {
+                sessionStorage.removeItem(pendingKey);
+              } catch {}
+            }
+            setPaymentStarted(false);
+            triggerUnlockCallback();
+            return;
+          }
+        }
+      }
+
+      if (typeof window !== "undefined") {
+        try {
+          sessionStorage.removeItem(pendingKey);
+        } catch {}
+      }
+      setPaymentStarted(false);
+      triggerUnlockCallback();
+    } catch {
+      triggerUnlockCallback();
+    } finally {
+      setCheckingStatus(false);
+    }
+  }, [checkingStatus, customerRef, orderId, pendingKey, resolvedId, triggerUnlockCallback]);
+
+  useEffect(() => {
+    if (!showPayButton || !paymentStarted) return;
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        handleCheckAndUnlock();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [handleCheckAndUnlock, paymentStarted, showPayButton]);
 
   return (
     <div className="mt-4 rounded-2xl border border-neutral-800 bg-neutral-950/90 p-4 text-white">
@@ -251,17 +343,38 @@ export function MovieEngagementBox({
 
           {showPayButton ? (
             paymentUrl ? (
-              <VipPaymentButton
-                paymentUrl={paymentUrl}
-                amount={price}
-                currency="TZS"
-                label={
-                  isEn
-                    ? `Pay ${price.toLocaleString()} TZS Here`
-                    : `Lipia ${price.toLocaleString()} TZS Hapa`
-                }
-                openInNewTab={true}
-              />
+              <div
+                onClickCapture={handleMarkPaymentStarted}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <VipPaymentButton
+                  paymentUrl={paymentUrl}
+                  amount={price}
+                  currency="TZS"
+                  label={
+                    isEn
+                      ? `Pay ${price.toLocaleString()} TZS Here`
+                      : `Lipia ${price.toLocaleString()} TZS Hapa`
+                  }
+                  openInNewTab={true}
+                />
+                {paymentStarted && (
+                  <button
+                    type="button"
+                    disabled={checkingStatus}
+                    onClick={handleCheckAndUnlock}
+                    className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                  >
+                    {checkingStatus
+                      ? isEn
+                        ? "Checking..."
+                        : "Inahakiki..."
+                      : isEn
+                      ? "✓ Paid — Open Video"
+                      : "✓ Nimelipa — Fungua Video"}
+                  </button>
+                )}
+              </div>
             ) : (
               <span className="rounded-lg bg-neutral-800 px-3 py-1.5 text-xs font-semibold text-neutral-400">
                 {isEn ? "Payment link unavailable" : "Link ya malipo haipo"}
