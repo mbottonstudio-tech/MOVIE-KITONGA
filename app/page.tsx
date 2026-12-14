@@ -178,6 +178,13 @@ function parseExactPrice(price?: string): number {
   return Math.round(numeric);
 }
 
+function resolveDirectPaymentLink(movie?: MovieItem | null): string {
+  const raw = String(movie?.paymentLink || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
 function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
   const raw = (cat || "Single movie").trim();
   const lower = raw.toLowerCase();
@@ -584,14 +591,6 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
-  const [insidePayModalOpen, setInsidePayModalOpen] = useState(false);
-  const [payerPhoneOrRef, setPayerPhoneOrRef] = useState("");
-  const [payStepError, setPayStepError] = useState("");
-  const [isVerifyingInsidePay, setIsVerifyingInsidePay] = useState(false);
-  const [pendingEpisodeUrlAfterPay, setPendingEpisodeUrlAfterPay] =
-    useState("");
-  const [pendingEpisodeLabelAfterPay, setPendingEpisodeLabelAfterPay] =
-    useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -973,10 +972,6 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
-    setPayStepError("");
-    setInsidePayModalOpen(false);
-    setPendingEpisodeUrlAfterPay("");
-    setPendingEpisodeLabelAfterPay("");
     if (isPaidAccess(movie.access)) {
       ensureOrderForMovie(movie);
     }
@@ -1000,137 +995,25 @@ export default function HomePage() {
 
   const handlePayVipClick = (
     movie: MovieItem,
-    amountTzs: number,
-    episodeUrl?: string,
-    episodeLabel?: string
+    _amountTzs: number,
+    _episodeUrl?: string,
+    _episodeLabel?: string
   ) => {
     ensureOrderForMovie(movie);
-    setPayStepError("");
-    setPayerPhoneOrRef("");
-    setPendingEpisodeUrlAfterPay(episodeUrl || "");
-    setPendingEpisodeLabelAfterPay(episodeLabel || "");
-    setPaymentNotice("");
-    setInsidePayModalOpen(true);
-  };
+    const directLink = resolveDirectPaymentLink(movie);
 
-  const handleUnlockInsideSite = useCallback(
-    (movie: MovieItem, unlockedUrlFromServer?: string) => {
-      const idStr = String(movie.id);
-      const resolvedEpUrl = pendingEpisodeUrlAfterPay
-        ? resolveR2VideoUrl(pendingEpisodeUrlAfterPay)
-        : "";
-      const resolvedMainUrl = resolveR2VideoUrl(
-        unlockedUrlFromServer ||
-          movie.videoUrl ||
-          movie.embedUrl ||
-          movie.fileName ||
-          ""
-      );
-
-      addPaidVideoAuto(movie.id);
-      setAutoUnlockedUrls((prev) => ({
-        ...prev,
-        [idStr]: resolvedEpUrl || resolvedMainUrl || prev[idStr] || "",
-      }));
-
-      if (resolvedEpUrl) {
-        setPlayerMode("EPISODE");
-        setActiveEpisodeUrl(resolvedEpUrl);
-      } else {
-        setPlayerMode("MAIN");
-        setActiveEpisodeUrl("");
-      }
-
-      setInsidePayModalOpen(false);
-      setPayStepError("");
-      setPayerPhoneOrRef("");
-      setPendingEpisodeUrlAfterPay("");
-      setPendingEpisodeLabelAfterPay("");
-      setPaymentNotice("");
-      setPlayTick((prev) => prev + 1);
-    },
-    [addPaidVideoAuto, pendingEpisodeUrlAfterPay]
-  );
-
-  const handleRequestPaymentAndUnlock = async (movie: MovieItem) => {
-    setPayStepError("");
-    const cleanPhone = payerPhoneOrRef.replace(/\s+/g, "").trim();
-    const activeOrder = ensureOrderForMovie(movie);
-
-    if (!/^0[67]\d{8}$/.test(cleanPhone) && !/^255[67]\d{8}$/.test(cleanPhone)) {
-      setPayStepError(
+    if (!directLink) {
+      setPaymentNotice(
         isEn
-          ? "Enter a valid mobile number (e.g. 0712345678) to receive the PIN prompt."
-          : "Weka namba sahihi ya simu (mf. 0712345678) ili upokee ujumbe wa kuweka PIN."
+          ? "Payment link is not configured for this title yet."
+          : "Link ya malipo haijawekwa kwenye chapisho hili bado."
       );
       return;
     }
 
-    setIsVerifyingInsidePay(true);
-
-    try {
-      const pushRes = await fetch("/api/payments/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orderId: activeOrder.orderId,
-          videoId: String(movie.id),
-          amount: currentMoviePriceTzs,
-          phone: cleanPhone,
-        }),
-      });
-
-      if (!pushRes.ok) {
-        setIsVerifyingInsidePay(false);
-        setPayStepError(
-          isEn
-            ? "Could not send payment request. Please try again."
-            : "Imeshindwa kutuma ombi la malipo. Jaribu tena."
-        );
-        return;
-      }
-
-      const pushData = await pushRes.json().catch(() => ({}));
-      if (pushData?.unlocked === true) {
-        setIsVerifyingInsidePay(false);
-        handleUnlockInsideSite(movie, pushData?.videoUrl);
-        return;
-      }
-
-      for (let attempt = 0; attempt < 8; attempt++) {
-        await new Promise((resolve) => window.setTimeout(resolve, 2500));
-        const statusQuery = new URLSearchParams({
-          orderId: activeOrder.orderId,
-          videoId: String(movie.id),
-          phone: cleanPhone,
-        });
-        const statusRes = await fetch(
-          `/api/payments/status?${statusQuery.toString()}`,
-          { cache: "no-store" }
-        );
-        if (statusRes.ok) {
-          const statusData = await statusRes.json().catch(() => ({}));
-          if (statusData?.unlocked === true) {
-            setIsVerifyingInsidePay(false);
-            handleUnlockInsideSite(movie, statusData?.videoUrl);
-            return;
-          }
-        }
-      }
-
-      setIsVerifyingInsidePay(false);
-      setPayStepError(
-        isEn
-          ? "Prompt sent. Enter your PIN on your phone to complete payment, then tap again."
-          : "Ombi limetumwa. Weka namba yako ya siri (PIN) kwenye simu kukamilisha muamala, kisha bonyeza tena."
-      );
-    } catch {
-      setIsVerifyingInsidePay(false);
-      setPayStepError(
-        isEn
-          ? "Payment verification failed. Check your connection and try again."
-          : "Uthibitishaji wa malipo umeshindwa. Angalia intaneti kisha jaribu tena."
-      );
+    setPaymentNotice("");
+    if (typeof window !== "undefined") {
+      window.open(directLink, "_blank", "noopener,noreferrer");
     }
   };
 
@@ -1336,6 +1219,7 @@ export default function HomePage() {
   const activeUnlockedUrl = activeMovie
     ? autoUnlockedUrls[activeMovieIdStr]
     : undefined;
+  const activeDirectPaymentLink = resolveDirectPaymentLink(activeMovie);
 
   const isCurrentMoviePaid = activeMovie
     ? isPaidAccess(activeMovie.access)
@@ -2086,8 +1970,6 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
-                    setPayStepError("");
-                    setInsidePayModalOpen(false);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -2113,27 +1995,41 @@ export default function HomePage() {
                     </p>
                     <p className="text-[11px]">
                       {isEn
-                        ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS right here on this page.`
-                        : `Fungua maudhui kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS hapa hapa ndani ya tovuti.`}
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS via payment link to unlock full content.`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS kupitia link ya malipo kufungua maudhui kamili.`}
                     </p>
                     {paymentNotice && (
-                      <p className="text-[11px] font-bold text-emerald-400">
+                      <p className="text-[11px] font-bold text-rose-400">
                         {paymentNotice}
                       </p>
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handlePayVipClick(activeMovie, currentMoviePriceTzs)
-                    }
-                    className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
-                  >
-                    {isEn
-                      ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                      : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
-                  </button>
+                  {activeDirectPaymentLink ? (
+                    <a
+                      href={activeDirectPaymentLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => ensureOrderForMovie(activeMovie)}
+                      className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
+                    >
+                      {isEn
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                      }
+                      className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
+                    >
+                      {isEn
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2166,17 +2062,31 @@ export default function HomePage() {
                         : "Hakuna video."}
                     </span>
                     {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handlePayVipClick(activeMovie, currentMoviePriceTzs)
-                        }
-                        className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
-                      >
-                        {isEn
-                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
-                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
-                      </button>
+                      activeDirectPaymentLink ? (
+                        <a
+                          href={activeDirectPaymentLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => ensureOrderForMovie(activeMovie)}
+                          className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                        >
+                          {isEn
+                            ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
+                            : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                          }
+                          className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                        >
+                          {isEn
+                            ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS Here`
+                            : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS Hapa`}
+                        </button>
+                      )
                     )}
                   </div>
                 )}
@@ -2323,7 +2233,6 @@ export default function HomePage() {
                     }));
                     setPlayerMode("MAIN");
                     setActiveEpisodeUrl("");
-                    setInsidePayModalOpen(false);
                     setPlayTick((prev) => prev + 1);
                   }}
                   onStatsChange={(stats) =>
@@ -2562,103 +2471,6 @@ export default function HomePage() {
           <section className="space-y-2">{footerAds.map(renderAdCard)}</section>
         )}
       </main>
-
-      {insidePayModalOpen && activeMovie && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-          onClick={() => {
-            if (!isVerifyingInsidePay) {
-              setInsidePayModalOpen(false);
-              setPayStepError("");
-            }
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm rounded-2xl border p-4 sm:p-5 space-y-3.5 ${
-              darkMode
-                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
-                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <img
-                  src={logoSrc}
-                  alt={siteTitle}
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                  className="h-7 w-7 shrink-0 rounded-lg object-contain border border-zinc-700/50 bg-zinc-900"
-                />
-                <span className="text-xs font-extrabold tracking-wide truncate text-amber-400">
-                  {siteTitle}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setInsidePayModalOpen(false);
-                  setPayStepError("");
-                }}
-                className="rounded-lg border border-zinc-700 px-2 py-1 text-[11px] font-bold hover:bg-zinc-800 cursor-pointer shrink-0"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-1">
-              <p className="text-sm font-black truncate">{activeMovie.title}</p>
-              <p className="text-lg font-black text-amber-400">
-                {currentMoviePriceTzs.toLocaleString()} TZS
-              </p>
-            </div>
-
-            <input
-              type="tel"
-              value={payerPhoneOrRef}
-              onChange={(e) => {
-                setPayerPhoneOrRef(e.target.value);
-                if (payStepError) setPayStepError("");
-              }}
-              placeholder={
-                isEn
-                  ? "Phone number (07... / 06...)"
-                  : "Namba ya simu (07... / 06...)"
-              }
-              className={`w-full rounded-xl border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
-                darkMode
-                  ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
-                  : "border-[#d4cfc4] bg-white text-zinc-900 placeholder:text-zinc-500"
-              }`}
-            />
-
-            {payStepError && (
-              <p className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-1.5 text-[11px] font-semibold text-rose-200">
-                {payStepError}
-              </p>
-            )}
-
-            <button
-              type="button"
-              disabled={isVerifyingInsidePay}
-              onClick={() => handleRequestPaymentAndUnlock(activeMovie)}
-              className="w-full rounded-xl bg-amber-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-amber-400 disabled:opacity-60 transition cursor-pointer"
-            >
-              {isVerifyingInsidePay
-                ? isEn
-                  ? "Waiting for PIN confirmation..."
-                  : "Inasubiri uthibitisho wa PIN..."
-                : isEn
-                ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
-            </button>
-          </div>
-        </div>
-      )}
 
       {contactModalOpen && hasSupportEmail && (
         <div
@@ -2998,3 +2810,8 @@ export default function HomePage() {
     </div>
   );
 }
+```[cite: 1]
+
+### Kumbuka baada ya kuweka
+* Hakikisha kwenye [MOVIE KITONGA · Admin](https://github.com/copilot) chapisho la **babalao** (na machapisho mengine ya VIP) lina `paymentLink` iliyojazwa kikamilifu.
+* Ukishai-commit kwenye GitHub, subiri *deployment* ya [MOVIE KITONGA](https://github.com/mbottonstudio-tech/MOVIE-KITONGA) ikamilike, kisha fanya *hard refresh* (`Ctrl + Shift + R`) kwenye ukurasa wa tovuti[cite: 1].
