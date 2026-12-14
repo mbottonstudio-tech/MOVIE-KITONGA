@@ -2385,6 +2385,9 @@ export default function HomePage() {
                     autoPlay
                     playsInline
                     preload="metadata"
+                    onPlay={() => {
+                      setPlayTick((prev) => prev + 1);
+                    }}
                     onEnded={() => {
                       if (
                         !isCurrentContentUnlocked &&
