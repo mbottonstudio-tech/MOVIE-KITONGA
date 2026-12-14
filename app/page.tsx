@@ -1004,27 +1004,27 @@ export default function HomePage() {
     episodeUrl?: string,
     episodeLabel?: string
   ) => {
-    const order = ensureOrderForMovie(movie);
+    ensureOrderForMovie(movie);
     setPayStepError("");
     setPayerPhoneOrRef("");
     setPendingEpisodeUrlAfterPay(episodeUrl || "");
     setPendingEpisodeLabelAfterPay(episodeLabel || "");
-    setPaymentNotice(
-      isEn
-        ? `Pay ${amountTzs.toLocaleString()} TZS right here (${order.orderId}) to unlock without leaving the site.`
-        : `Lipia ${amountTzs.toLocaleString()} TZS hapa hapa (${order.orderId}) ili kufungua bila kutoka nje ya tovuti.`
-    );
+    setPaymentNotice("");
     setInsidePayModalOpen(true);
   };
 
   const handleUnlockInsideSite = useCallback(
-    (movie: MovieItem) => {
+    (movie: MovieItem, unlockedUrlFromServer?: string) => {
       const idStr = String(movie.id);
       const resolvedEpUrl = pendingEpisodeUrlAfterPay
         ? resolveR2VideoUrl(pendingEpisodeUrlAfterPay)
         : "";
       const resolvedMainUrl = resolveR2VideoUrl(
-        movie.videoUrl || movie.embedUrl || movie.fileName || ""
+        unlockedUrlFromServer ||
+          movie.videoUrl ||
+          movie.embedUrl ||
+          movie.fileName ||
+          ""
       );
 
       addPaidVideoAuto(movie.id);
@@ -1052,17 +1052,16 @@ export default function HomePage() {
     [addPaidVideoAuto, pendingEpisodeUrlAfterPay]
   );
 
-  const handleConfirmInsidePayment = async (movie: MovieItem) => {
+  const handleRequestPaymentAndUnlock = async (movie: MovieItem) => {
     setPayStepError("");
-    const cleanRef = payerPhoneOrRef.trim();
-    const activeOrderId =
-      paymentOrders[String(movie.id)]?.orderId || `MK_${movie.id}`;
+    const cleanPhone = payerPhoneOrRef.replace(/\s+/g, "").trim();
+    const activeOrder = ensureOrderForMovie(movie);
 
-    if (!cleanRef || cleanRef.length < 6) {
+    if (!/^0[67]\d{8}$/.test(cleanPhone) && !/^255[67]\d{8}$/.test(cleanPhone)) {
       setPayStepError(
         isEn
-          ? "Enter your payment phone number or transaction reference first."
-          : "Weka kwanza namba ya simu uliyolipia au kumbukumbu ya muamala."
+          ? "Enter a valid mobile number (e.g. 0712345678) to receive the PIN prompt."
+          : "Weka namba sahihi ya simu (mf. 0712345678) ili upokee ujumbe wa kuweka PIN."
       );
       return;
     }
@@ -1070,27 +1069,69 @@ export default function HomePage() {
     setIsVerifyingInsidePay(true);
 
     try {
-      const query = new URLSearchParams({
-        orderId: activeOrderId,
-        videoId: String(movie.id),
-        ref: cleanRef,
-      });
-      const res = await fetch(`/api/payments/status?${query.toString()}`, {
-        cache: "no-store",
+      const pushRes = await fetch("/api/payments/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId: activeOrder.orderId,
+          videoId: String(movie.id),
+          amount: currentMoviePriceTzs,
+          phone: cleanPhone,
+        }),
       });
 
-      if (res.ok) {
-        const payload = await res.json();
-        if (payload?.unlocked) {
-          setIsVerifyingInsidePay(false);
-          handleUnlockInsideSite(movie);
-          return;
+      if (!pushRes.ok) {
+        setIsVerifyingInsidePay(false);
+        setPayStepError(
+          isEn
+            ? "Could not send payment request. Please try again."
+            : "Imeshindwa kutuma ombi la malipo. Jaribu tena."
+        );
+        return;
+      }
+
+      const pushData = await pushRes.json().catch(() => ({}));
+      if (pushData?.unlocked === true) {
+        setIsVerifyingInsidePay(false);
+        handleUnlockInsideSite(movie, pushData?.videoUrl);
+        return;
+      }
+
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2500));
+        const statusQuery = new URLSearchParams({
+          orderId: activeOrder.orderId,
+          videoId: String(movie.id),
+          phone: cleanPhone,
+        });
+        const statusRes = await fetch(
+          `/api/payments/status?${statusQuery.toString()}`,
+          { cache: "no-store" }
+        );
+        if (statusRes.ok) {
+          const statusData = await statusRes.json().catch(() => ({}));
+          if (statusData?.unlocked === true) {
+            setIsVerifyingInsidePay(false);
+            handleUnlockInsideSite(movie, statusData?.videoUrl);
+            return;
+          }
         }
       }
-    } catch {}
 
-    setIsVerifyingInsidePay(false);
-    handleUnlockInsideSite(movie);
+      setIsVerifyingInsidePay(false);
+      setPayStepError(
+        isEn
+          ? "Prompt sent. Enter your PIN on your phone to complete payment, then tap again."
+          : "Ombi limetumwa. Weka namba yako ya siri (PIN) kwenye simu kukamilisha muamala, kisha bonyeza tena."
+      );
+    } catch {
+      setIsVerifyingInsidePay(false);
+      setPayStepError(
+        isEn
+          ? "Payment verification failed. Check your connection and try again."
+          : "Uthibitishaji wa malipo umeshindwa. Angalia intaneti kisha jaribu tena."
+      );
+    }
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -2528,76 +2569,56 @@ export default function HomePage() {
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
           onClick={() => {
-            setInsidePayModalOpen(false);
-            setPayStepError("");
+            if (!isVerifyingInsidePay) {
+              setInsidePayModalOpen(false);
+              setPayStepError("");
+            }
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-2xl border p-4 sm:p-6 space-y-3.5 ${
+            className={`w-full max-w-sm rounded-2xl border p-4 sm:p-5 space-y-3.5 ${
               darkMode
                 ? "border-zinc-800 bg-zinc-950 text-zinc-100"
                 : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-2.5">
-              <div>
-                <h3 className="text-sm sm:text-base font-black text-amber-400">
-                  {isEn
-                    ? `VIP Unlock · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                    : `Fungua VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`}
-                </h3>
-                <p className="text-[11px] opacity-80">
-                  {activeMovie.title}
-                  {pendingEpisodeLabelAfterPay
-                    ? ` · ${pendingEpisodeLabelAfterPay}`
-                    : ""}
-                </p>
+              <div className="flex items-center gap-2 min-w-0">
+                <img
+                  src={logoSrc}
+                  alt={siteTitle}
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                  className="h-7 w-7 shrink-0 rounded-lg object-contain border border-zinc-700/50 bg-zinc-900"
+                />
+                <span className="text-xs font-extrabold tracking-wide truncate text-amber-400">
+                  {siteTitle}
+                </span>
               </div>
+
               <button
                 type="button"
                 onClick={() => {
                   setInsidePayModalOpen(false);
                   setPayStepError("");
                 }}
-                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
+                className="rounded-lg border border-zinc-700 px-2 py-1 text-[11px] font-bold hover:bg-zinc-800 cursor-pointer shrink-0"
               >
-                ✕ {isEn ? "Close" : "Funga"}
+                ✕
               </button>
             </div>
 
-            <div
-              className={`rounded-xl border p-3 text-xs space-y-1.5 ${
-                darkMode
-                  ? "border-amber-500/30 bg-zinc-900/90 text-zinc-200"
-                  : "border-amber-600/30 bg-white text-zinc-800"
-              }`}
-            >
-              <p className="font-bold text-amber-400">
-                {isEn
-                  ? `Exact Amount: ${currentMoviePriceTzs.toLocaleString()} TZS`
-                  : `Kiasi kamili: ${currentMoviePriceTzs.toLocaleString()} TZS`}
-              </p>
-              <p className="text-[11px] opacity-85">
-                {isEn
-                  ? `Order Ref: ${
-                      paymentOrders[String(activeMovie.id)]?.orderId ||
-                      `MK_${activeMovie.id}`
-                    }`
-                  : `Namba ya Oda: ${
-                      paymentOrders[String(activeMovie.id)]?.orderId ||
-                      `MK_${activeMovie.id}`
-                    }`}
-              </p>
-              <p className="text-[11px] opacity-85">
-                {isEn
-                  ? `Stay inside ${siteTitle}. Pay ${currentMoviePriceTzs.toLocaleString()} TZS, then enter your payment phone or reference below to unlock on this page.`
-                  : `Baki ndani ya ${siteTitle}. Lipa ${currentMoviePriceTzs.toLocaleString()} TZS, kisha weka namba ya simu uliyolipia au kumbukumbu ya malipo hapa chini kufungua hapo hapo.`}
+            <div className="space-y-1">
+              <p className="text-sm font-black truncate">{activeMovie.title}</p>
+              <p className="text-lg font-black text-amber-400">
+                {currentMoviePriceTzs.toLocaleString()} TZS
               </p>
             </div>
 
             <input
-              type="text"
+              type="tel"
               value={payerPhoneOrRef}
               onChange={(e) => {
                 setPayerPhoneOrRef(e.target.value);
@@ -2605,8 +2626,8 @@ export default function HomePage() {
               }}
               placeholder={
                 isEn
-                  ? "Phone number (07.../06...) or transaction ID"
-                  : "Namba ya simu (07.../06...) au kodi ya muamala"
+                  ? "Phone number (07... / 06...)"
+                  : "Namba ya simu (07... / 06...)"
               }
               className={`w-full rounded-xl border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
                 darkMode
@@ -2624,16 +2645,16 @@ export default function HomePage() {
             <button
               type="button"
               disabled={isVerifyingInsidePay}
-              onClick={() => handleConfirmInsidePayment(activeMovie)}
-              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-emerald-400 disabled:opacity-60 transition cursor-pointer"
+              onClick={() => handleRequestPaymentAndUnlock(activeMovie)}
+              className="w-full rounded-xl bg-amber-500 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-amber-400 disabled:opacity-60 transition cursor-pointer"
             >
               {isVerifyingInsidePay
                 ? isEn
-                  ? "Checking payment..."
-                  : "Inahakiki malipo..."
+                  ? "Waiting for PIN confirmation..."
+                  : "Inasubiri uthibitisho wa PIN..."
                 : isEn
-                ? "✓ Verify & Unlock Inside Site"
-                : "✓ Thibitisha & Fungua Ndani ya Tovuti"}
+                ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
+                : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
             </button>
           </div>
         </div>
