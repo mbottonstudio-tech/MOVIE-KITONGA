@@ -89,46 +89,114 @@ function parseTimestampMs(raw?: string | number): number | null {
 }
 
 /**
- * Huanza na 0 na kuongezeka taratibu hadi ~300 ndani ya saa 1 (dakika 60),
- * kisha huendelea tu bila kikomo baada ya saa 1.
+ * Kila video ina mwendo wake tofauti (si sawa kwa video zote),
+ * huanza na 0, hupanda taratibu ndani ya saa 1, na kuendelea bila mwisho.
  */
 export function getEndlessViewsForAge(
   ageMs: number,
-  targetFirstHour = 300
+  targetFirstHour = 300,
+  seedKey = "movie"
 ): number {
   if (!Number.isFinite(ageMs) || ageMs <= 0) {
     return 0;
   }
 
+  const seed = hashSeed(seedKey);
+  // Tofauti ya kasi ya video (0.72x hadi 1.38x) ili kila video iwe na mwendo wake
+  const paceMultiplier = 0.72 + (seed % 67) * 0.01;
+  // Tofauti ndogo ya kuanzia ndani ya dakika za mwanzo (0 hadi 24)
+  const initialJitter = seed % 25;
+
   const elapsedMinutes = ageMs / 60_000;
+  const effectiveHourTarget = Math.max(80, Math.round(targetFirstHour * paceMultiplier));
 
   if (elapsedMinutes <= 60) {
     const progress = elapsedMinutes / 60;
-    return Math.round(targetFirstHour * progress);
+    const ramped = Math.round(effectiveHourTarget * progress);
+    return elapsedMinutes < 0.25 ? 0 : Math.min(effectiveHourTarget, ramped + Math.min(initialJitter, ramped));
   }
 
   const extraMinutes = elapsedMinutes - 60;
-  const continuousGrowth = Math.round(extraMinutes * 0.45);
-  return targetFirstHour + continuousGrowth;
+  const perMinuteRate = 0.3 + (seed % 35) * 0.01; // 0.30 hadi 0.64 views/dakika
+  return effectiveHourTarget + initialJitter + Math.round(extraMinutes * perMinuteRate);
 }
 
 /**
- * Likes zinapishana na views: zinabaki chini sana ya views
- * (takriban 3% - 7% ya views pamoja na mibofyo ya mtumiaji).
+ * Kanuni moja ya pamoja ya views ili nje (kadi) na ndani (video) viwe sawa.
+ */
+export function computeMovieViews(params: {
+  id?: string | number;
+  title?: string;
+  backendViews?: number | string;
+  playViews?: number;
+  createdAt?: string | number;
+  created_at?: string | number;
+  publishedAt?: string | number;
+  published_at?: string | number;
+  targetFirstHourViews?: number;
+  nowMs?: number;
+}): number {
+  const {
+    id,
+    title = "",
+    backendViews = 0,
+    playViews = 0,
+    createdAt,
+    created_at,
+    publishedAt,
+    published_at,
+    targetFirstHourViews = 300,
+    nowMs = Date.now(),
+  } = params;
+
+  const seedKey = `${id ?? "default"}|${title}`;
+  const explicitCreatedMs =
+    parseTimestampMs(createdAt) ??
+    parseTimestampMs(created_at) ??
+    parseTimestampMs(publishedAt) ??
+    parseTimestampMs(published_at);
+
+  const parsedBackend =
+    typeof backendViews === "number" && Number.isFinite(backendViews)
+      ? Math.max(0, Math.floor(backendViews))
+      : typeof backendViews === "string" && Number(backendViews) >= 0
+      ? Math.max(0, Math.floor(Number(backendViews)))
+      : 0;
+
+  let ageMs = 0;
+  if (explicitCreatedMs) {
+    ageMs = Math.max(0, nowMs - explicitCreatedMs);
+  } else {
+    // Ikikosekana createdAt, tumia mpangilio wa pamoja kwa video husika ili zisifanane
+    const seed = hashSeed(seedKey);
+    const baseOffsetMinutes = seed % 140; // dakika 0 hadi 139
+    ageMs = baseOffsetMinutes * 60_000;
+  }
+
+  const auto = getEndlessViewsForAge(ageMs, targetFirstHourViews, seedKey);
+  return Math.max(0, parsedBackend + Math.max(0, Math.floor(playViews)) + auto);
+}
+
+/**
+ * Likes zinapishana na views (chini ya views kwa asilimia tofauti kwa kila video)
+ * na zinaongezeka/kupungua kulingana na mibofyo ya mtumiaji.
  */
 export function getStaggeredLikes(
   views: number,
   userLikeDelta: number,
   seedKey: string
 ): number {
-  if (views <= 0) {
-    return Math.max(0, userLikeDelta);
+  const safeViews = Math.max(0, Math.floor(views));
+  const safeDelta = Math.floor(userLikeDelta);
+
+  if (safeViews < 6) {
+    return Math.max(0, safeDelta);
   }
 
   const hash = hashSeed(seedKey);
-  const ratio = 0.03 + (hash % 5) * 0.01;
-  const scaledLikes = Math.floor(views * ratio);
-  return Math.max(0, scaledLikes + userLikeDelta);
+  const ratio = 0.04 + (hash % 8) * 0.01; // 4% hadi 11% ya views
+  const scaledLikes = Math.max(1, Math.floor(safeViews * ratio));
+  return Math.max(0, scaledLikes + safeDelta);
 }
 
 export function getBaseMovieViews(
@@ -198,23 +266,11 @@ export function MovieEngagementBox({
   const storageKey = `movie_kitonga_engagement_${resolvedId}`;
   const pendingKey = `movie_kitonga_pending_pay_${resolvedId}`;
 
-  const explicitCreatedMs =
-    parseTimestampMs(movie?.createdAt) ??
-    parseTimestampMs(movie?.created_at) ??
-    parseTimestampMs(movie?.publishedAt) ??
-    parseTimestampMs(movie?.published_at);
-
-  const initialBackendViews =
-    typeof movie?.views === "number" && Number.isFinite(movie.views)
-      ? Math.max(0, Math.floor(movie.views))
-      : typeof movie?.views === "string" && Number(movie.views) >= 0
-      ? Math.max(0, Math.floor(Number(movie.views)))
-      : 0;
-
   const [playViews, setPlayViews] = useState(0);
-  const [autoViews, setAutoViews] = useState(0);
+  const [highWaterViews, setHighWaterViews] = useState(0);
   const [userLikeDelta, setUserLikeDelta] = useState(0);
   const [liked, setLiked] = useState(false);
+  const [tickNow, setTickNow] = useState<number>(() => Date.now());
   const [paymentStarted, setPaymentStarted] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
 
@@ -224,24 +280,7 @@ export function MovieEngagementBox({
   const onVideoUnlockedRef = useRef(onVideoUnlocked);
   onVideoUnlockedRef.current = onVideoUnlocked;
 
-  const totalViews = Math.max(0, initialBackendViews + playViews + autoViews);
-  const totalLikes = getStaggeredLikes(totalViews, userLikeDelta, seedKey);
-
-  const unlocked = Boolean(isUnlocked) || Boolean(isPaid);
-  const vipActive = Boolean(movie?.isVip) || Boolean(isVip);
-  const showPayButton = vipActive && !unlocked;
-  const price = parsePrice(movie?.price, priceAmount);
-  const paymentUrl = parsePaymentUrl(movie, paymentLink);
-
-  const triggerUnlockCallback = useCallback(() => {
-    const directVideo =
-      movie?.videoUrl || movie?.embedUrl || movie?.fileName || "";
-    if (onVideoUnlockedRef.current) {
-      onVideoUnlockedRef.current(directVideo);
-    }
-  }, [movie?.embedUrl, movie?.fileName, movie?.videoUrl]);
-
-  // Pakia playViews na like state bila kurudisha nyuma
+  // Pakia data iliyohifadhiwa (ikiwemo highWaterViews ili ukifanya refresh au ikitokea hitilafu isishuke)
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -254,12 +293,19 @@ export function MovieEngagementBox({
             : typeof parsed?.views === "number" && Number.isFinite(parsed.views)
             ? Math.max(0, Math.floor(parsed.views))
             : 0;
+        const savedHighWater =
+          typeof parsed?.highWaterViews === "number" &&
+          Number.isFinite(parsed.highWaterViews)
+            ? Math.max(0, Math.floor(parsed.highWaterViews))
+            : 0;
         const savedDelta =
           typeof parsed?.userLikeDelta === "number" &&
           Number.isFinite(parsed.userLikeDelta)
             ? Math.floor(parsed.userLikeDelta)
             : 0;
+
         setPlayViews((prev) => Math.max(prev, savedPlays));
+        setHighWaterViews((prev) => Math.max(prev, savedHighWater, savedPlays));
         setUserLikeDelta((prev) => (savedDelta !== 0 ? savedDelta : prev));
         setLiked(Boolean(parsed?.liked));
       }
@@ -271,36 +317,38 @@ export function MovieEngagementBox({
     } catch {}
   }, [pendingKey, storageKey]);
 
-  // Hesabu ya views kulingana na muda wa chapisho (au seed thabiti ikikosekana createdAt)
+  // Sasisha muda kila sekunde 15
   useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    const computeAuto = () => {
-      if (explicitCreatedMs) {
-        const ageMs = Math.max(0, Date.now() - explicitCreatedMs);
-        return getEndlessViewsForAge(ageMs, targetFirstHourViews);
-      }
-      // Ikikosekana createdAt kwenye movie object, tumia kipindi thabiti cha dakika za siku
-      // ili vifaa vyote vione mwendo unaofanana badala ya kuanza upya kwenye kila kifaa
-      const now = new Date();
-      const minutesToday = now.getUTCHours() * 60 + now.getUTCMinutes();
-      const offsetMinutes = hashSeed(seedKey) % 45;
-      const effectiveAgeMs = Math.max(0, (minutesToday + offsetMinutes) * 60_000);
-      return getEndlessViewsForAge(effectiveAgeMs, targetFirstHourViews);
-    };
-
-    const updateViews = () => {
-      const nextVal = computeAuto();
-      setAutoViews((prev) => Math.max(prev, nextVal));
-    };
-
-    updateViews();
-    const timer = window.setInterval(updateViews, 15_000);
+    const timer = window.setInterval(() => {
+      setTickNow(Date.now());
+    }, 15_000);
     return () => window.clearInterval(timer);
-  }, [explicitCreatedMs, seedKey, targetFirstHourViews]);
+  }, []);
+
+  const computedViews = computeMovieViews({
+    id: resolvedId,
+    title: resolvedTitle,
+    backendViews: movie?.views,
+    playViews,
+    createdAt: movie?.createdAt,
+    created_at: movie?.created_at,
+    publishedAt: movie?.publishedAt,
+    published_at: movie?.published_at,
+    targetFirstHourViews,
+    nowMs: tickNow,
+  });
+
+  // Zuia kushuka chini ya highWaterViews ukifanya refresh au ikitokea hitilafu yoyote
+  const totalViews = Math.max(computedViews, highWaterViews);
+  const totalLikes = getStaggeredLikes(totalViews, userLikeDelta, seedKey);
 
   const persistStats = useCallback(
-    (nextPlayViews: number, nextDelta: number, nextLiked: boolean) => {
+    (
+      nextPlayViews: number,
+      nextHighWater: number,
+      nextDelta: number,
+      nextLiked: boolean
+    ) => {
       if (typeof window !== "undefined") {
         try {
           localStorage.setItem(
@@ -308,6 +356,7 @@ export function MovieEngagementBox({
             JSON.stringify({
               playViews: nextPlayViews,
               views: nextPlayViews,
+              highWaterViews: nextHighWater,
               userLikeDelta: nextDelta,
               liked: nextLiked,
             })
@@ -318,14 +367,27 @@ export function MovieEngagementBox({
     [storageKey]
   );
 
+  // Hifadhi highWaterViews kila totalViews inapopanda na arifu parent (kadi/ukurasa)
   useEffect(() => {
+    if (totalViews > highWaterViews) {
+      setHighWaterViews(totalViews);
+      persistStats(playViews, totalViews, userLikeDelta, liked);
+    }
     if (onStatsChangeRef.current) {
       onStatsChangeRef.current({
         views: totalViews,
         likes: totalLikes,
       });
     }
-  }, [totalLikes, totalViews]);
+  }, [
+    highWaterViews,
+    liked,
+    persistStats,
+    playViews,
+    totalLikes,
+    totalViews,
+    userLikeDelta,
+  ]);
 
   const lastHandledPlayTickRef = useRef(0);
   useEffect(() => {
@@ -338,10 +400,19 @@ export function MovieEngagementBox({
     lastHandledPlayTickRef.current = externalPlayTick;
     setPlayViews((prev) => {
       const nextPlays = prev + 1;
-      persistStats(nextPlays, userLikeDelta, liked);
+      const nextWater = Math.max(highWaterViews, computedViews + 1);
+      setHighWaterViews(nextWater);
+      persistStats(nextPlays, nextWater, userLikeDelta, liked);
       return nextPlays;
     });
-  }, [externalPlayTick, liked, persistStats, userLikeDelta]);
+  }, [
+    computedViews,
+    externalPlayTick,
+    highWaterViews,
+    liked,
+    persistStats,
+    userLikeDelta,
+  ]);
 
   const handleToggleLike = async () => {
     const nextLiked = !liked;
@@ -350,7 +421,7 @@ export function MovieEngagementBox({
 
     setLiked(nextLiked);
     setUserLikeDelta(nextDelta);
-    persistStats(playViews, nextDelta, nextLiked);
+    persistStats(playViews, totalViews, nextDelta, nextLiked);
 
     if (onLike) {
       onLike();
@@ -369,6 +440,20 @@ export function MovieEngagementBox({
       });
     } catch {}
   };
+
+  const unlocked = Boolean(isUnlocked) || Boolean(isPaid);
+  const vipActive = Boolean(movie?.isVip) || Boolean(isVip);
+  const showPayButton = vipActive && !unlocked;
+  const price = parsePrice(movie?.price, priceAmount);
+  const paymentUrl = parsePaymentUrl(movie, paymentLink);
+
+  const triggerUnlockCallback = useCallback(() => {
+    const directVideo =
+      movie?.videoUrl || movie?.embedUrl || movie?.fileName || "";
+    if (onVideoUnlockedRef.current) {
+      onVideoUnlockedRef.current(directVideo);
+    }
+  }, [movie?.embedUrl, movie?.fileName, movie?.videoUrl]);
 
   const handleMarkPaymentStarted = () => {
     setPaymentStarted(true);
