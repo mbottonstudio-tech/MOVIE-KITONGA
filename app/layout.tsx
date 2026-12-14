@@ -11,7 +11,40 @@ const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
 });
+import type { Metadata } from "next";
 
+export const metadata: Metadata = {
+  title: {
+    default: "MOVIE KITONGA — Filamu, Season, Simulizi & Cartoon",
+    template: "%s | MOVIE KITONGA",
+  },
+  description:
+    "Tazama na pakua filamu, season, simulizi, na cartoon kwenye Movie Kitonga. Streaming rahisi na ya haraka wakati wowote.",
+  keywords: [
+    "movie kitonga",
+    "kitonga",
+    "moviekitonga",
+    "filamu mpya",
+    "season mpya",
+    "simulizi",
+    "cartoon",
+  ],
+  alternates: {
+    canonical: "https://moviekitonga.com",
+  },
+  openGraph: {
+    title: "MOVIE KITONGA — Filamu, Season, Simulizi & Cartoon",
+    description:
+      "Tazama na pakua filamu, season, simulizi, na cartoon kwenye Movie Kitonga.",
+    url: "https://moviekitonga.com",
+    siteName: "MOVIE KITONGA",
+    type: "website",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
+};
 export const metadata: Metadata = {
   title: "MOVIE KITONGA · Filamu, Season, Simulizi & Cartoon",
   description:
