@@ -1,99 +1,141 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 
-const MIN_PRICE_TZS = 100; // Kiwango cha chini cha mfumo ni 100 TZS (wewe unachagua bei mfano 500, 600+)
+type OrderRecord = {
+  orderId: string;
+  postId: string;
+  expectedAmountTzs: number;
+  amountPaidTzs: number;
+  status: string;
+  unlocked: boolean;
+};
 
-// Hifadhi ya mfano ya machapisho na oda (kwenye uzalishaji tumia database au hifadhi ya kudumu)
-const postsById = new Map<
-  string,
-  { id: string; tier: "free" | "vip"; priceTzs: number; videoUrl: string }
->([
-  [
-    "dancer-1991",
-    {
-      id: "dancer-1991",
-      tier: "vip",
-      priceTzs: 600, // Bei unayochagua wewe mwenyewe (mfano 500, 600, 1000+)
-      videoUrl: "https://cdn.example.com/private/dancer-1991.mp4",
-    },
-  ],
-]);
+const ordersById = new Map<string, OrderRecord>();
 
-const ordersById = new Map<
-  string,
-  {
-    orderId: string;
-    postId: string;
-    expectedAmountTzs: number;
-    amountPaidTzs: number;
-    status: string;
-    unlocked: boolean;
+function verifySignature(
+  rawBody: string,
+  signatureHeader: string | null,
+  secret: string | undefined
+): boolean {
+  if (!secret) return true;
+  if (!signatureHeader) return false;
+
+  const cleanSig = signatureHeader.replace(/^sha256=/i, "").trim();
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(rawBody)
+    .digest("hex");
+
+  try {
+    return crypto.timingSafeEqual(
+      Buffer.from(cleanSig),
+      Buffer.from(expected)
+    );
+  } catch {
+    return false;
   }
->();
+}
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const orderId = String(body.orderId || body.reference || body.order_id || "");
-    const status = String(body.status || body.paymentStatus || "").toUpperCase();
-    const amountPaid = Number(body.amountPaid ?? body.amount ?? body.totalAmount);
+    const rawBody = await req.text();
+    const signature =
+      req.headers.get("x-infinitypay-signature") ||
+      req.headers.get("x-signature") ||
+      req.headers.get("signature");
 
-    const order = ordersById.get(orderId);
-    const post = order ? postsById.get(order.postId) : undefined;
-
-    if (!order || !post) {
+    const webhookSecret = process.env.INFINITYPAY_WEBHOOK_SECRET;
+    if (!verifySignature(rawBody, signature, webhookSecret)) {
       return NextResponse.json(
-        { ok: false, unlocked: false, reason: "Order au chapisho halijapatikana" },
-        { status: 404 }
+        { ok: false, error: "Invalid signature" },
+        { status: 401 }
       );
     }
 
-    const expectedAmount = Number(post.priceTzs);
-    if (!Number.isFinite(expectedAmount) || expectedAmount < MIN_PRICE_TZS) {
-      return NextResponse.json(
-        { ok: false, unlocked: false, reason: "Bei ya video haiko sahihi" },
-        { status: 400 }
-      );
-    }
+    const body = rawBody ? JSON.parse(rawBody) : {};
+    const data = (body.data || body) as Record<string, unknown>;
 
-    const isCompleted = ["COMPLETED", "PAID", "SUCCESS"].includes(status);
-    // Lazima iwe kiasi hicho hicho kamili: kisizidi wala kisipungue
-    const isExactAmount =
-      Number.isFinite(amountPaid) && amountPaid === expectedAmount;
+    const orderId = String(
+      data.orderId ||
+        data.order_id ||
+        data.reference ||
+        body.orderId ||
+        body.order_id ||
+        body.reference ||
+        ""
+    ).trim();
 
-    if (isCompleted && isExactAmount) {
-      order.amountPaidTzs = amountPaid;
-      order.status = "paid_exact";
-      order.unlocked = true;
-      ordersById.set(orderId, order);
+    const postId = String(
+      data.postId ||
+        data.post_id ||
+        data.slug ||
+        body.postId ||
+        body.post_id ||
+        ""
+    ).trim();
 
-      return NextResponse.json({
-        ok: true,
-        unlocked: true,
-        orderId: order.orderId,
-        postId: post.id,
-        amountPaidTzs: amountPaid,
+    const amountPaidTzs = Number(
+      data.amountPaidTzs ??
+        data.amount_paid ??
+        data.amount ??
+        body.amount ??
+        0
+    );
+
+    const existing = orderId ? ordersById.get(orderId) : undefined;
+    const expectedAmountTzs = Number(
+      data.expectedAmountTzs ??
+        data.expected_amount ??
+        existing?.expectedAmountTzs ??
+        amountPaidTzs
+    );
+
+    const status = String(data.status || body.event || "paid").toLowerCase();
+    const isPaid =
+      status.includes("paid") ||
+      status.includes("success") ||
+      status.includes("completed");
+
+    const unlocked =
+      Boolean(isPaid) &&
+      amountPaidTzs > 0 &&
+      amountPaidTzs >= expectedAmountTzs;
+
+    if (orderId) {
+      ordersById.set(orderId, {
+        orderId,
+        postId: postId || existing?.postId || "",
+        expectedAmountTzs,
+        amountPaidTzs,
+        status: unlocked ? "paid" : status,
+        unlocked,
       });
     }
 
-    order.amountPaidTzs = Number.isFinite(amountPaid) ? amountPaid : 0;
-    order.status = "rejected";
-    order.unlocked = false;
-    ordersById.set(orderId, order);
-
     return NextResponse.json(
       {
-        ok: false,
-        unlocked: false,
-        expectedAmountTzs: expectedAmount,
-        amountPaidTzs: order.amountPaidTzs,
-        reason: `Lipia ${expectedAmount} TZS kamili (kisizidi wala kisipungue).`,
+        ok: true,
+        received: true,
+        orderId: orderId || null,
+        postId: postId || existing?.postId || null,
+        expectedAmountTzs,
+        amountPaidTzs,
+        unlocked,
       },
-      { status: 400 }
+      { status: 200 }
     );
-  } catch {
+  } catch (err) {
+    console.error("Webhook error:", err);
     return NextResponse.json(
-      { ok: false, unlocked: false, reason: "Taarifa ya webhook si sahihi" },
-      { status: 400 }
+      { ok: false, error: "Webhook processing failed" },
+      { status: 500 }
     );
   }
+}
+
+export async function GET() {
+  return NextResponse.json(
+    { ok: true, endpoint: "/api/payments/webhook" },
+    { status: 200 }
+  );
 }
