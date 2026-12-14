@@ -2222,6 +2222,7 @@ export default function HomePage() {
                   isVip={isCurrentMoviePaid}
                   isPaid={isCurrentMovieUnlocked}
                   priceAmount={currentMoviePriceTzs}
+                  paymentLink={activeDirectPaymentLink}
                   previewUrl={resolveR2VideoUrl(activeMovie.teaserUrl)}
                   orderId={activeOrder?.orderId}
                   customerRef={activeOrder?.customerRef}
