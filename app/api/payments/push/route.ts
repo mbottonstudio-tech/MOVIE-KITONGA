@@ -131,53 +131,6 @@ export async function POST(req: Request) {
 
     await saveOrderRecord(orderId, record);
 
-    const secretKey = process.env.INFINITYPAY_SECRET_KEY || "";
-    const apiBase = (process.env.INFINITYPAY_API_URL || "https://api.infinitypay.me").replace(/\/+$/, "");
-    const webhookUrl =
-      process.env.INFINITYPAY_WEBHOOK_URL ||
-      "https://moviekitonga.com/api/payments/webhook";
-
-    if (secretKey && phone.length >= 12) {
-      try {
-        const res = await fetch(`${apiBase}/api/v1/collections/push`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${secretKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            phone,
-            amount: record.expectedAmountTzs,
-            currency: "TZS",
-            reference: orderId,
-            orderId,
-            description: `${title} - ${record.expectedAmountTzs} TZS`,
-            callbackUrl: webhookUrl,
-            webhookUrl,
-          }),
-        });
-
-        const providerData = await res.json().catch(() => ({}));
-        if (res.ok) {
-          return NextResponse.json({
-            ok: true,
-            mode: "push_and_collection",
-            orderId,
-            phone,
-            amountTzs: record.expectedAmountTzs,
-            checkoutUrl,
-            embedInSite: true,
-            status: "pending",
-            message: "Ombi limetumwa. Weka PIN kwenye simu au kamilisha kupitia dirisha la malipo hapa hapa.",
-            providerResponse: providerData,
-          });
-        }
-      } catch (err) {
-        console.error("Optional STK push failed, falling back to collection link:", err);
-      }
-    }
-
-    // Hata kama push API haikufanya kazi, rudi na link ya collection ili malipo yaendelee ndani ya tovuti
     return NextResponse.json({
       ok: true,
       mode: "collection_link",
@@ -187,7 +140,7 @@ export async function POST(req: Request) {
       checkoutUrl,
       embedInSite: true,
       status: "pending_collection",
-      message: "Kamilisha malipo kupitia link ya malipo hapa hapa ili video ifunguke.",
+      message: "Kamilisha malipo kupitia dirisha hapa hapa ili video ijifungue.",
     });
   } catch (err) {
     console.error("Push route error:", err);
