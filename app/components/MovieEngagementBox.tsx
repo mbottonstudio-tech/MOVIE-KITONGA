@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { VipPaymentButton } from "@/components/VipPaymentButton";
 
 export interface EngagementMovieData {
@@ -23,6 +23,27 @@ export interface EngagementStatsSnapshot {
   views: number;
   likes: number;
   commentsCount: number;
+}
+
+export interface MovieEngagementBoxProps {
+  movie?: EngagementMovieData;
+  isUnlocked?: boolean;
+  onLike?: () => void;
+  videoId?: string;
+  movieTitle?: string;
+  category?: string;
+  description?: string;
+  language?: "sw" | "en";
+  externalPlayTick?: number;
+  isVip?: boolean;
+  isPaid?: boolean;
+  priceAmount?: number;
+  paymentLink?: string;
+  previewUrl?: string;
+  orderId?: string;
+  customerRef?: string;
+  onVideoUnlocked?: (unlockedUrl: string) => void;
+  onStatsChange?: (stats: EngagementStatsSnapshot) => void;
 }
 
 export function formatShortCount(value: number): string {
@@ -49,36 +70,34 @@ export function getBaseMovieViews(
   return 120 + (hash % 2400);
 }
 
-interface MovieEngagementBoxProps {
-  movie: EngagementMovieData;
-  isUnlocked?: boolean;
-  onLike?: () => void;
-}
-
-function parsePrice(rawPrice?: number | string): number {
-  if (typeof rawPrice === "number" && !Number.isNaN(rawPrice) && rawPrice > 0) {
-    return rawPrice;
+function parsePrice(rawPrice?: number | string, fallback = 200): number {
+  if (typeof rawPrice === "number" && Number.isFinite(rawPrice) && rawPrice > 0) {
+    return Math.round(rawPrice);
   }
   if (typeof rawPrice === "string") {
     const cleaned = Number(rawPrice.replace(/[^0-9.]/g, ""));
-    if (!Number.isNaN(cleaned) && cleaned > 0) {
-      return cleaned;
+    if (Number.isFinite(cleaned) && cleaned > 0) {
+      return Math.round(cleaned);
     }
   }
-  return 200;
+  return fallback;
 }
 
-function parsePaymentUrl(movie: EngagementMovieData): string {
+function parsePaymentUrl(
+  movie?: EngagementMovieData,
+  directLink?: string
+): string {
   const raw =
-    movie.paymentLink ||
-    movie.payment_link ||
-    movie.paymentUrl ||
-    movie.payment_url ||
-    movie.checkoutUrl ||
-    movie.checkout_url ||
+    directLink ||
+    movie?.paymentLink ||
+    movie?.payment_link ||
+    movie?.paymentUrl ||
+    movie?.payment_url ||
+    movie?.checkoutUrl ||
+    movie?.checkout_url ||
     "";
 
-  const trimmed = raw.trim();
+  const trimmed = String(raw).trim();
   if (!trimmed) return "";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;
@@ -86,32 +105,141 @@ function parsePaymentUrl(movie: EngagementMovieData): string {
 
 export function MovieEngagementBox({
   movie,
-  isUnlocked = false,
+  isUnlocked,
   onLike,
+  videoId,
+  movieTitle,
+  category,
+  language = "sw",
+  externalPlayTick = 0,
+  isVip = false,
+  isPaid = false,
+  priceAmount = 200,
+  paymentLink = "",
+  onStatsChange,
 }: MovieEngagementBoxProps) {
-  const price = parsePrice(movie.price);
-  const paymentUrl = parsePaymentUrl(movie);
-  const showPayButton = Boolean(movie.isVip) && !isUnlocked;
+  const isEn = language === "en";
+  const resolvedId = String(movie?.id ?? videoId ?? "default");
+  const resolvedTitle = movie?.title ?? movieTitle ?? "";
+  const storageKey = `movie_kitonga_engagement_${resolvedId}`;
+
+  const [extraViews, setExtraViews] = useState(0);
+  const [likes, setLikes] = useState(0);
+  const [liked, setLiked] = useState(false);
+
+  const baseViews = getBaseMovieViews(resolvedId, resolvedTitle, category);
+  const initialViews =
+    typeof movie?.views === "number" && Number.isFinite(movie.views)
+      ? movie.views
+      : typeof movie?.views === "string" && Number(movie.views) > 0
+      ? Number(movie.views)
+      : baseViews;
+  const totalViews = initialViews + extraViews;
+
+  const unlocked = Boolean(isUnlocked) || Boolean(isPaid);
+  const vipActive = Boolean(movie?.isVip) || Boolean(isVip);
+  const showPayButton = vipActive && !unlocked;
+  const price = parsePrice(movie?.price, priceAmount);
+  const paymentUrl = parsePaymentUrl(movie, paymentLink);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) {
+        setExtraViews(0);
+        setLikes(0);
+        setLiked(false);
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      const savedExtra =
+        typeof parsed?.views === "number" && Number.isFinite(parsed.views)
+          ? Math.max(0, Math.floor(parsed.views))
+          : 0;
+      const savedLikes =
+        typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
+          ? Math.max(0, Math.floor(parsed.likes))
+          : 0;
+      setExtraViews(savedExtra > 5000 ? savedExtra % 500 : savedExtra);
+      setLikes(savedLikes);
+      setLiked(Boolean(parsed?.liked));
+    } catch {
+      setExtraViews(0);
+      setLikes(0);
+      setLiked(false);
+    }
+  }, [storageKey]);
+
+  const persistStats = useCallback(
+    (nextExtraViews: number, nextLikes: number, nextLiked: boolean) => {
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              views: nextExtraViews,
+              likes: nextLikes,
+              liked: nextLiked,
+            })
+          );
+        } catch {}
+      }
+      if (onStatsChange) {
+        onStatsChange({
+          views: initialViews + nextExtraViews,
+          likes: nextLikes,
+          commentsCount: Number(movie?.commentsCount) || 0,
+        });
+      }
+    },
+    [initialViews, movie?.commentsCount, onStatsChange, storageKey]
+  );
+
+  useEffect(() => {
+    if (externalPlayTick <= 0) return;
+    setExtraViews((prev) => {
+      const next = prev + 1;
+      persistStats(next, likes, liked);
+      return next;
+    });
+  }, [externalPlayTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleToggleLike = () => {
+    const nextLiked = !liked;
+    const nextLikes = nextLiked ? likes + 1 : Math.max(0, likes - 1);
+    setLiked(nextLiked);
+    setLikes(nextLikes);
+    persistStats(extraViews, nextLikes, nextLiked);
+    if (onLike) {
+      onLike();
+    }
+  };
 
   return (
     <div className="mt-4 rounded-2xl border border-neutral-800 bg-neutral-950/90 p-4 text-white">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 pb-3">
         <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
-          <span>👁️ {movie.views ?? 0} WATAZAMAJI</span>
-          <span>❤️ {movie.likes ?? 0} kupenda</span>
-          <span>💬 {movie.commentsCount ?? 0} maoni</span>
+          <span>
+            👁️ {formatShortCount(totalViews)} {isEn ? "VIEWS" : "WATAZAMAJI"}
+          </span>
+          <span>
+            ❤️ {formatShortCount(likes)} {isEn ? "likes" : "kupenda"}
+          </span>
+          <span>
+            💬 {Number(movie?.commentsCount) || 0}{" "}
+            {isEn ? "comments" : "maoni"}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onLike ? (
-            <button
-              type="button"
-              onClick={onLike}
-              className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800"
-            >
-              👍 Kupenda ({movie.likes ?? 0})
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={handleToggleLike}
+            className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800 cursor-pointer"
+          >
+            👍 {isEn ? "Like" : "Kupenda"} ({likes})
+          </button>
 
           {showPayButton ? (
             paymentUrl ? (
@@ -119,12 +247,16 @@ export function MovieEngagementBox({
                 paymentUrl={paymentUrl}
                 amount={price}
                 currency="TZS"
-                label={`Lipia ${price} TZS Hapa`}
+                label={
+                  isEn
+                    ? `Pay ${price.toLocaleString()} TZS Here`
+                    : `Lipia ${price.toLocaleString()} TZS Hapa`
+                }
                 openInNewTab={true}
               />
             ) : (
               <span className="rounded-lg bg-neutral-800 px-3 py-1.5 text-xs font-semibold text-neutral-400">
-                Link ya malipo haipo
+                {isEn ? "Payment link unavailable" : "Link ya malipo haipo"}
               </span>
             )
           ) : null}
