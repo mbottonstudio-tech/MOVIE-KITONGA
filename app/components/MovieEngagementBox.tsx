@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { VipPaymentButton } from "@/components/VipPaymentButton";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { VipPaymentButton } from "./VipPaymentButton";
 
 export interface EngagementMovieData {
   id?: string | number;
@@ -100,6 +100,7 @@ function parsePaymentUrl(
   const trimmed = String(raw).trim();
   if (!trimmed) return "";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/")) return trimmed;
   return `https://${trimmed}`;
 }
 
@@ -122,10 +123,14 @@ export function MovieEngagementBox({
   const resolvedId = String(movie?.id ?? videoId ?? "default");
   const resolvedTitle = movie?.title ?? movieTitle ?? "";
   const storageKey = `movie_kitonga_engagement_${resolvedId}`;
+  const commentsCount = Number(movie?.commentsCount) || 0;
 
   const [extraViews, setExtraViews] = useState(0);
   const [likes, setLikes] = useState(0);
   const [liked, setLiked] = useState(false);
+
+  const onStatsChangeRef = useRef(onStatsChange);
+  onStatsChangeRef.current = onStatsChange;
 
   const baseViews = getBaseMovieViews(resolvedId, resolvedTitle, category);
   const initialViews =
@@ -185,25 +190,29 @@ export function MovieEngagementBox({
           );
         } catch {}
       }
-      if (onStatsChange) {
-        onStatsChange({
+      if (onStatsChangeRef.current) {
+        onStatsChangeRef.current({
           views: initialViews + nextExtraViews,
           likes: nextLikes,
-          commentsCount: Number(movie?.commentsCount) || 0,
+          commentsCount,
         });
       }
     },
-    [initialViews, movie?.commentsCount, onStatsChange, storageKey]
+    [commentsCount, initialViews, storageKey]
   );
 
+  const lastHandledPlayTickRef = useRef(0);
   useEffect(() => {
-    if (externalPlayTick <= 0) return;
+    if (externalPlayTick <= 0 || externalPlayTick === lastHandledPlayTickRef.current) {
+      return;
+    }
+    lastHandledPlayTickRef.current = externalPlayTick;
     setExtraViews((prev) => {
       const next = prev + 1;
       persistStats(next, likes, liked);
       return next;
     });
-  }, [externalPlayTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [externalPlayTick, liked, likes, persistStats]);
 
   const handleToggleLike = () => {
     const nextLiked = !liked;
@@ -227,8 +236,7 @@ export function MovieEngagementBox({
             ❤️ {formatShortCount(likes)} {isEn ? "likes" : "kupenda"}
           </span>
           <span>
-            💬 {Number(movie?.commentsCount) || 0}{" "}
-            {isEn ? "comments" : "maoni"}
+            💬 {commentsCount} {isEn ? "comments" : "maoni"}
           </span>
         </div>
 
