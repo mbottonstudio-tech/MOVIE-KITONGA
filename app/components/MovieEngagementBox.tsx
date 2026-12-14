@@ -612,15 +612,12 @@ export default function MovieEngagementBox({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [liveExtraComments, setLiveExtraComments] = useState<number>(0);
 
-  // Hali ya kufungua video kamili AUTO baada ya malipo ya kiasi kamili kuthibitishwa
   const [unlockedVideoUrl, setUnlockedVideoUrl] = useState<string | null>(null);
   const [isAutoUnlocked, setIsAutoUnlocked] = useState<boolean>(
     Boolean(isPaid)
   );
 
-  // Video kamili inacheza tu kama si VIP au imethibitishwa malipo
   const isFullVideoAllowed = !isVip || isAutoUnlocked;
-  // Kionjo kinaruhusiwa kuchezwa kama kawaida hata kama video kamili ya VIP imefungwa
   const canPlayPreview = Boolean(isVip && !isAutoUnlocked && previewUrl);
 
   useEffect(() => {
