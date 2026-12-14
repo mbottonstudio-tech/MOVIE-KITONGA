@@ -1,115 +1,107 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import InfinityPayModal from "./InfinityPayModal";
+import React from "react";
+import { VipPaymentButton } from "@/components/VipPaymentButton";
 
-const UNLOCKED_STORAGE_KEY = "moviekitonga_unlocked_posts_v1";
+export interface EngagementMovieData {
+  id?: string | number;
+  title?: string;
+  price?: number | string;
+  isVip?: boolean;
+  paymentLink?: string | null;
+  payment_link?: string | null;
+  paymentUrl?: string | null;
+  payment_url?: string | null;
+  checkoutUrl?: string | null;
+  checkout_url?: string | null;
+  views?: number | string;
+  likes?: number | string;
+  commentsCount?: number | string;
+}
 
-export default function MovieWatchBox({
-  postId,
-  title,
-  priceTzs = 200,
-  videoUrl,
-}: {
-  postId: string;
-  title: string;
-  priceTzs?: number;
-  videoUrl: string;
-}) {
-  const [unlocked, setUnlocked] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [orderId, setOrderId] = useState("");
-  const [checkoutUrl, setCheckoutUrl] = useState("");
-  const [loading, setLoading] = useState(false);
+interface MovieEngagementBoxProps {
+  movie: EngagementMovieData;
+  isUnlocked?: boolean;
+  onLike?: () => void;
+}
 
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(UNLOCKED_STORAGE_KEY) || "[]");
-      if (Array.isArray(saved) && saved.includes(postId)) {
-        setUnlocked(true);
-      }
-    } catch {}
-  }, [postId]);
-
-  const startPayment = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch("/api/payments/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          postId,
-          title,
-          amountTzs: priceTzs,
-          videoUrl,
-        }),
-      });
-      const data = await res.json();
-      if (data?.orderId && data?.checkoutUrl) {
-        setOrderId(data.orderId);
-        setCheckoutUrl(data.checkoutUrl);
-        setModalOpen(true);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleUnlocked = ({ postId: paidPostId }: { postId: string }) => {
-    const finalId = paidPostId || postId;
-    try {
-      const saved = JSON.parse(localStorage.getItem(UNLOCKED_STORAGE_KEY) || "[]");
-      const arr = Array.isArray(saved) ? saved : [];
-      if (!arr.includes(finalId)) {
-        arr.push(finalId);
-        localStorage.setItem(UNLOCKED_STORAGE_KEY, JSON.stringify(arr));
-      }
-    } catch {}
-
-    setUnlocked(true);
-    setModalOpen(false);
-  };
-
-  if (unlocked) {
-    return (
-      <div className="w-full overflow-hidden rounded-xl bg-black">
-        <video
-          src={videoUrl}
-          controls
-          autoPlay
-          playsInline
-          className="aspect-video w-full"
-        />
-      </div>
-    );
+function parsePrice(rawPrice?: number | string): number {
+  if (typeof rawPrice === "number" && !Number.isNaN(rawPrice) && rawPrice > 0) {
+    return rawPrice;
   }
+  if (typeof rawPrice === "string") {
+    const cleaned = Number(rawPrice.replace(/[^0-9.]/g, ""));
+    if (!Number.isNaN(cleaned) && cleaned > 0) {
+      return cleaned;
+    }
+  }
+  return 200;
+}
+
+function parsePaymentUrl(movie: EngagementMovieData): string {
+  const raw =
+    movie.paymentLink ||
+    movie.payment_link ||
+    movie.paymentUrl ||
+    movie.payment_url ||
+    movie.checkoutUrl ||
+    movie.checkout_url ||
+    "";
+
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function MovieEngagementBox({
+  movie,
+  isUnlocked = false,
+  onLike,
+}: MovieEngagementBoxProps) {
+  const price = parsePrice(movie.price);
+  const paymentUrl = parsePaymentUrl(movie);
+  const showPayButton = Boolean(movie.isVip) && !isUnlocked;
 
   return (
-    <div className="rounded-xl bg-slate-900 p-5 text-white">
-      <h2 className="text-lg font-bold">{title}</h2>
-      <p className="mt-1 text-sm text-slate-300">
-        Lipia {priceTzs} TZS ili kufungua video kamili hapa hapa.
-      </p>
+    <div className="mt-4 rounded-2xl border border-neutral-800 bg-neutral-950/90 p-4 text-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 pb-3">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-neutral-300">
+          <span>👁️ {movie.views ?? 0} WATAZAMAJI</span>
+          <span>❤️ {movie.likes ?? 0} kupenda</span>
+          <span>💬 {movie.commentsCount ?? 0} maoni</span>
+        </div>
 
-      <button
-        type="button"
-        onClick={startPayment}
-        disabled={loading}
-        className="mt-4 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
-      >
-        {loading ? "Inafungua..." : `Lipia ${priceTzs} TZS`}
-      </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onLike ? (
+            <button
+              type="button"
+              onClick={onLike}
+              className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-neutral-800"
+            >
+              👍 Kupenda ({movie.likes ?? 0})
+            </button>
+          ) : null}
 
-      <InfinityPayModal
-        isOpen={modalOpen}
-        onClose={() => setModalOpen(false)}
-        orderId={orderId}
-        checkoutUrl={checkoutUrl}
-        postId={postId}
-        amountTzs={priceTzs}
-        title={title}
-        onUnlocked={handleUnlocked}
-      />
+          {showPayButton ? (
+            paymentUrl ? (
+              <VipPaymentButton
+                paymentUrl={paymentUrl}
+                amount={price}
+                currency="TZS"
+                label={`Lipia ${price} TZS Hapa`}
+                openInNewTab={true}
+              />
+            ) : (
+              <span className="rounded-lg bg-neutral-800 px-3 py-1.5 text-xs font-semibold text-neutral-400">
+                Link ya malipo haipo
+              </span>
+            )
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }
+
+export default MovieEngagementBox;
