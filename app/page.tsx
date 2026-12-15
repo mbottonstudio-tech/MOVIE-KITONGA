@@ -260,7 +260,7 @@ function getSyncedMovieViews(movie: MovieItem): number {
         ? Math.max(0, Math.floor(parsed.views))
         : 0;
     const safeExtra = rawExtra > 5000 ? rawExtra % 500 : rawExtra;
-    return baseViews + safeExtra;
+    return Math.max(baseViews, safeExtra);
   } catch {
     return baseViews;
   }
@@ -983,6 +983,39 @@ export default function HomePage() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [checkForVpn, darkMode, refreshQuestions, syncFromStorage]);
+
+  useEffect(() => {
+    if (movies.length === 0 || typeof window === "undefined") return;
+    let pointer = 0;
+
+    const homeTickTimer = window.setInterval(() => {
+      const targetMovie = movies[pointer % movies.length];
+      pointer += 1;
+      if (!targetMovie) return;
+
+      const key = String(targetMovie.id);
+      setViewsMap((prev) => {
+        const current = prev[key] ?? getSyncedMovieViews(targetMovie);
+        const next = current + 1;
+        try {
+          const storageKey = `movie_kitonga_engagement_${key}`;
+          const existingRaw = localStorage.getItem(storageKey);
+          const existing = existingRaw ? JSON.parse(existingRaw) : {};
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              ...existing,
+              views: next,
+              likes: Math.max(0, Number(existing?.likes) || 0),
+            })
+          );
+        } catch {}
+        return { ...prev, [key]: next };
+      });
+    }, 30000);
+
+    return () => window.clearInterval(homeTickTimer);
+  }, [movies]);
 
   const handleEngagementStatsChange = useCallback(
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
