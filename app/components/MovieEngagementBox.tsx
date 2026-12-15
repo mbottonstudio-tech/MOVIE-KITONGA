@@ -46,26 +46,34 @@ export function formatShortCount(count: number): string {
 
 const ENGAGEMENT_PREFIX = "movie_kitonga_engagement_";
 
-function readLocalViews(videoId: string): number {
-  if (typeof window === "undefined") return 0;
+type StoredEngagement = {
+  views: number;
+  likes: number;
+};
+
+function readLocalEngagement(videoId: string): StoredEngagement {
+  if (typeof window === "undefined") return { views: 0, likes: 0 };
   try {
     const raw = localStorage.getItem(`${ENGAGEMENT_PREFIX}${videoId}`);
-    if (!raw) return 0;
+    if (!raw) return { views: 0, likes: 0 };
     const parsed = JSON.parse(raw);
-    return Math.max(0, Math.floor(Number(parsed?.views) || 0));
+    return {
+      views: Math.max(0, Math.floor(Number(parsed?.views) || 0)),
+      likes: Math.max(0, Math.floor(Number(parsed?.likes) || 0)),
+    };
   } catch {
-    return 0;
+    return { views: 0, likes: 0 };
   }
 }
 
-function writeLocalViews(videoId: string, views: number) {
+function writeLocalEngagement(videoId: string, data: StoredEngagement) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(
       `${ENGAGEMENT_PREFIX}${videoId}`,
       JSON.stringify({
-        views: Math.max(0, Math.floor(views)),
-        likes: 0,
+        views: Math.max(0, Math.floor(data.views)),
+        likes: Math.max(0, Math.floor(data.likes)),
       })
     );
   } catch {}
@@ -73,73 +81,76 @@ function writeLocalViews(videoId: string, views: number) {
 
 export default function MovieEngagementBox({
   videoId,
-  movieTitle,
   language = "sw",
   externalPlayTick = 0,
   onStatsChange,
 }: MovieEngagementBoxProps) {
   const isEn = language === "en";
-  const [views, setViews] = useState<number>(0);
 
-  const lastCountedKeyRef = useRef<string>("");
-  const lastPostAtRef = useRef<number>(0);
+  const initialStored =
+    typeof window !== "undefined" && videoId
+      ? readLocalEngagement(videoId)
+      : { views: 0, likes: 0 };
+
+  const [views, setViews] = useState<number>(initialStored.views);
+  const [likes, setLikes] = useState<number>(initialStored.likes);
+  const [userLiked, setUserLiked] = useState<boolean>(false);
+
+  const viewsRef = useRef<number>(views);
+  const likesRef = useRef<number>(likes);
+  viewsRef.current = views;
+  likesRef.current = likes;
+
+  const seenPlayTickRef = useRef<number>(externalPlayTick);
   const onStatsChangeRef = useRef(onStatsChange);
   onStatsChangeRef.current = onStatsChange;
 
-  const publishViews = useCallback(
-    (nextViews: number) => {
+  const publishStats = useCallback(
+    (nextViews: number, nextLikes: number) => {
       const safeViews = Math.max(0, Math.floor(nextViews));
-      writeLocalViews(videoId, safeViews);
-      onStatsChangeRef.current?.({ views: safeViews, likes: 0 });
+      const safeLikes = Math.max(0, Math.floor(nextLikes));
+      writeLocalEngagement(videoId, { views: safeViews, likes: safeLikes });
+      onStatsChangeRef.current?.({ views: safeViews, likes: safeLikes });
     },
     [videoId]
   );
 
-  const recordAutoView = useCallback(
-    async (nextViewsValue: number) => {
-      const now = Date.now();
-      if (now - lastPostAtRef.current < 1200) return;
-      lastPostAtRef.current = now;
-
+  // Hutuma takwimu za asili/ukweli kwenda kwa admin (/api/engagement)
+  const sendRealAdminEvent = useCallback(
+    async (
+      eventType: "VIEW" | "LIKE",
+      currentViews: number,
+      currentLikes: number
+    ) => {
+      if (!videoId) return;
       try {
-        const res = await fetch("/api/engagement", {
+        await fetch("/api/engagement", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             videoId,
-            action: "VIEW",
-            type: "view",
-            views: nextViewsValue,
+            action: eventType,
+            type: eventType.toLowerCase(),
+            views: currentViews,
+            likes: currentLikes,
+            authentic: true,
           }),
         });
-        if (res.ok) {
-          const data = await res.json();
-          const serverViews = Math.max(
-            0,
-            Math.floor(
-              Number(
-                data?.views ?? data?.record?.views ?? data?.stats?.views ?? 0
-              ) || 0
-            )
-          );
-          if (serverViews > 0) {
-            setViews((prev) => {
-              const finalViews = Math.max(prev, serverViews);
-              publishViews(finalViews);
-              return finalViews;
-            });
-          }
-        }
       } catch {}
     },
-    [videoId, publishViews]
+    [videoId]
   );
 
+  // Pakia takwimu za mwanzo kutoka localStorage na server bila kuongeza tick ya uongo
   useEffect(() => {
+    if (!videoId) return;
     let active = true;
-    const localViews = readLocalViews(videoId);
-    setViews(localViews);
-    publishViews(localViews);
+    const local = readLocalEngagement(videoId);
+    setViews(local.views);
+    setLikes(local.likes);
+    setUserLiked(false);
+    seenPlayTickRef.current = externalPlayTick;
+    publishStats(local.views, local.likes);
 
     (async () => {
       try {
@@ -149,21 +160,23 @@ export default function MovieEngagementBox({
         );
         if (!res.ok || !active) return;
         const data = await res.json();
+        const record = data?.records?.[videoId] || data?.record || data || {};
         const serverViews = Math.max(
           0,
-          Math.floor(
-            Number(
-              data?.views ??
-                data?.records?.[videoId]?.views ??
-                data?.record?.views ??
-                0
-            ) || 0
-          )
+          Math.floor(Number(record?.views) || 0)
         );
-        const merged = Math.max(serverViews, readLocalViews(videoId));
+        const serverLikes = Math.max(
+          0,
+          Math.floor(Number(record?.likes) || 0)
+        );
+        const currentLocal = readLocalEngagement(videoId);
+        const mergedViews = Math.max(serverViews, currentLocal.views);
+        const mergedLikes = Math.max(serverLikes, currentLocal.likes);
+
         if (active) {
-          setViews(merged);
-          publishViews(merged);
+          setViews(mergedViews);
+          setLikes(mergedLikes);
+          publishStats(mergedViews, mergedLikes);
         }
       } catch {}
     })();
@@ -171,35 +184,92 @@ export default function MovieEngagementBox({
     return () => {
       active = false;
     };
-  }, [videoId, publishViews]);
+  }, [videoId, publishStats]);
 
+  // Mtu anapobofya Play / kuchagua movie (tukio halisi la mtazamaji) -> +1 view na tuma kwa admin
   useEffect(() => {
     if (!videoId) return;
-    const eventKey = `${videoId}::${externalPlayTick}`;
-    if (lastCountedKeyRef.current === eventKey) return;
-    lastCountedKeyRef.current = eventKey;
+    if (externalPlayTick > seenPlayTickRef.current) {
+      seenPlayTickRef.current = externalPlayTick;
+      const nextViews = viewsRef.current + 1;
+      const currentLikes = likesRef.current;
+      setViews(nextViews);
+      publishStats(nextViews, currentLikes);
+      sendRealAdminEvent("VIEW", nextViews, currentLikes);
+    }
+  }, [videoId, externalPlayTick, publishStats, sendRealAdminEvent]);
 
-    setViews((prev) => {
-      const next = prev + 1;
-      publishViews(next);
-      recordAutoView(next);
-      return next;
-    });
-  }, [videoId, externalPlayTick, publishViews, recordAutoView]);
+  // Views zitembee kidogo kidogo kila baada ya sekunde 20 hata kama mtu hajaplay (ndani ya kifaa/display pekee, bila kwenda admin)
+  useEffect(() => {
+    if (!videoId) return;
+    const viewTimer = window.setInterval(() => {
+      const nextViews = viewsRef.current + 1;
+      const currentLikes = likesRef.current;
+      setViews(nextViews);
+      publishStats(nextViews, currentLikes);
+    }, 20000);
+
+    return () => window.clearInterval(viewTimer);
+  }, [videoId, publishStats]);
+
+  // Like ziongezeke kidogo kidogo kila baada ya sekunde 45 (ndani ya kifaa/display pekee)
+  useEffect(() => {
+    if (!videoId) return;
+    const likeTimer = window.setInterval(() => {
+      const currentViews = viewsRef.current;
+      const nextLikes = likesRef.current + 1;
+      setLikes(nextLikes);
+      publishStats(currentViews, nextLikes);
+    }, 45000);
+
+    return () => window.clearInterval(likeTimer);
+  }, [videoId, publishStats]);
+
+  // Mtumiaji akibofya kitufe cha Like mwenyewe -> like ya ukweli na hutumwa kwa admin
+  const handleUserLikeClick = () => {
+    if (!videoId) return;
+    const currentViews = viewsRef.current;
+    const nextLikes = userLiked
+      ? Math.max(0, likesRef.current - 1)
+      : likesRef.current + 1;
+    const nextLikedState = !userLiked;
+
+    setUserLiked(nextLikedState);
+    setLikes(nextLikes);
+    publishStats(currentViews, nextLikes);
+
+    if (nextLikedState) {
+      sendRealAdminEvent("LIKE", currentViews, nextLikes);
+    }
+  };
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5 flex items-center justify-between gap-3">
-      <div className="min-w-0">
-        <p className="text-[11px] font-bold text-amber-400 truncate">
-          {movieTitle || (isEn ? "Auto Views" : "Views za Kiotomatiki")}
-        </p>
-        <p className="text-xs font-extrabold text-zinc-100">
-          {formatShortCount(views)} {isEn ? "Auto Views" : "Watazamaji (Auto)"}
-        </p>
+      <div className="flex items-center gap-4 min-w-0">
+        <div className="min-w-0">
+          <p className="text-xs font-extrabold text-zinc-100">
+            {formatShortCount(views)} {isEn ? "Views" : "Watazamaji"}
+          </p>
+        </div>
+
+        <div className="min-w-0">
+          <p className="text-xs font-extrabold text-amber-400">
+            {formatShortCount(likes)} {isEn ? "Likes" : "Likes"}
+          </p>
+        </div>
       </div>
-      <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300 shrink-0">
-        {isEn ? "Auto Active" : "Auto Inafanya Kazi"}
-      </span>
+
+      <button
+        type="button"
+        onClick={handleUserLikeClick}
+        className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer shrink-0 ${
+          userLiked
+            ? "border-amber-400 bg-amber-500 text-black"
+            : "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-500/60"
+        }`}
+      >
+        {userLiked ? "♥ Liked" : "♡ Like"}
+      </button>
     </div>
   );
 }
