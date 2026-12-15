@@ -143,6 +143,14 @@ function normalizeSeason(category: string, rawSeason: string): string {
   return trimmed;
 }
 
+function formatPriceLabel(rawPrice?: string, fallback = "TZS 2,000"): string {
+  const clean = (rawPrice || "").trim();
+  if (!clean) return fallback;
+  if (/^(tzs|tsh|usd|\$|kes|ugx)/i.test(clean)) return clean;
+  if (/^\d[\d,\s.]*$/.test(clean)) return `TZS ${clean}`;
+  return clean;
+}
+
 function formatCompactCount(num: number): string {
   const n = Math.max(0, Number(num) || 0);
   if (n >= 1_000_000) {
@@ -209,8 +217,8 @@ function sanitizePostItem(
 ): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
   const postAccess: "Free" | "VIP" = item.access === "VIP" ? "VIP" : "Free";
-  const postPrice = String(item.price ?? "TZS 2,000");
-  const postPaymentLink = String(item.paymentLink ?? "");
+  const postPrice = formatPriceLabel(String(item.price ?? "TZS 2,000"));
+  const postPaymentLink = String(item.paymentLink ?? "").trim();
 
   const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
   const cleanEpisodes: EpisodeItem[] = rawEpisodes
@@ -226,9 +234,14 @@ function sanitizePostItem(
           : e.access === "Free"
           ? "Free"
           : postAccess;
-      const epPrice = epAccess === "VIP" ? String(e.price ?? postPrice) : "";
+      const epPrice =
+        epAccess === "VIP"
+          ? formatPriceLabel(String(e.price ?? postPrice), postPrice)
+          : "";
       const epPaymentLink =
-        epAccess === "VIP" ? String(e.paymentLink ?? postPaymentLink) : "";
+        epAccess === "VIP"
+          ? String(e.paymentLink ?? postPaymentLink).trim()
+          : "";
       const epPackName = epAccess === "VIP" ? String(e.packName ?? "") : "";
 
       return {
@@ -324,9 +337,7 @@ function mergePostsWithEngagement(
   return list.map((post) => {
     const rec = records[String(post.id)];
     if (!rec) {
-      return hasServerRecords
-        ? { ...post, views: 0, likes: 0 }
-        : post;
+      return hasServerRecords ? { ...post, views: 0, likes: 0 } : post;
     }
     const serverViews = Math.max(0, Math.floor(Number(rec.views) || 0));
     const serverLikes = Math.max(0, Math.floor(Number(rec.likes) || 0));
@@ -392,7 +403,9 @@ async function parseServerErrorDetail(
   } catch {}
 
   return `HTTP ${res.status}: ${rawText.trim().slice(0, 180)}`;
-}export default function AdminPage() {
+}
+
+export default function AdminPage() {
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [passwordInput, setPasswordInput] = useState("");
@@ -485,6 +498,38 @@ async function parseServerErrorDetail(
     },
     [isEn]
   );
+
+  const recordAutoView = useCallback(async (postId: string) => {
+    if (!postId) return;
+    try {
+      const res = await fetch("/api/engagement", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postId, action: "view" }),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const nextViews = Math.max(
+        0,
+        Math.floor(
+          Number(data?.views ?? data?.record?.views ?? 0) || 0
+        )
+      );
+      setPosts((prev) => {
+        const updated = prev.map((p) =>
+          p.id === postId
+            ? {
+                ...p,
+                views:
+                  nextViews > 0 ? nextViews : Math.max(0, Number(p.views) || 0) + 1,
+              }
+            : p
+        );
+        saveAllPosts(updated);
+        return updated;
+      });
+    } catch {}
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -588,8 +633,16 @@ async function parseServerErrorDetail(
     }
 
     fetchServerPosts();
+
+    const intervalId = window.setInterval(() => {
+      if (active) {
+        fetchServerPosts();
+      }
+    }, 30000);
+
     return () => {
       active = false;
+      window.clearInterval(intervalId);
     };
   }, []);
 
@@ -829,15 +882,17 @@ async function parseServerErrorDetail(
   };
 
   const handleAddEpisode = () => {
+    const defaultVipPrice = formatPriceLabel(price, "TZS 2,000");
+    const defaultVipLink = paymentLink.trim();
     setEpisodes((prev) => [
       ...prev,
       {
         id: `ep_${Date.now()}_${prev.length + 1}`,
         title: `Episode ${prev.length + 1}`,
         url: "",
-        access: "Free",
-        price: "",
-        paymentLink: "",
+        access: access === "VIP" ? "VIP" : "Free",
+        price: access === "VIP" ? defaultVipPrice : "",
+        paymentLink: access === "VIP" ? defaultVipLink : "",
         packName: "",
       },
     ]);
@@ -848,6 +903,9 @@ async function parseServerErrorDetail(
     field: "title" | "url" | "access" | "price" | "paymentLink" | "packName",
     value: string
   ) => {
+    const fallbackPrice = formatPriceLabel(price, "TZS 2,000");
+    const fallbackLink = paymentLink.trim();
+
     setEpisodes((prev) =>
       prev.map((ep) => {
         if (ep.id !== id) return ep;
@@ -857,9 +915,11 @@ async function parseServerErrorDetail(
             ...ep,
             access: nextAccess,
             price:
-              nextAccess === "VIP" ? ep.price || price || "TZS 2,000" : "",
+              nextAccess === "VIP"
+                ? formatPriceLabel(ep.price, fallbackPrice)
+                : "",
             paymentLink:
-              nextAccess === "VIP" ? ep.paymentLink || paymentLink || "" : "",
+              nextAccess === "VIP" ? ep.paymentLink || fallbackLink : "",
             packName: nextAccess === "VIP" ? ep.packName || "" : "",
           };
         }
@@ -879,6 +939,12 @@ async function parseServerErrorDetail(
       return;
     }
 
+    const syncedPrice = formatPriceLabel(
+      sourceEp.price,
+      formatPriceLabel(price, "TZS 2,000")
+    );
+    const syncedLink = (sourceEp.paymentLink || "").trim() || paymentLink.trim();
+
     setEpisodes((prev) =>
       prev.map((ep) => {
         if (ep.access !== "VIP") return ep;
@@ -888,9 +954,8 @@ async function parseServerErrorDetail(
             ...ep,
             access: "VIP",
             packName: targetPack,
-            price: (sourceEp.price || "").trim() || price || "TZS 2,000",
-            paymentLink:
-              (sourceEp.paymentLink || "").trim() || paymentLink || "",
+            price: syncedPrice,
+            paymentLink: syncedLink,
           };
         }
         return ep;
@@ -899,8 +964,8 @@ async function parseServerErrorDetail(
 
     setNotice(
       isEn
-        ? `Pack "${targetPack}" price & link synced to matching VIP episodes.`
-        : `Bei na link ya kundi "${targetPack}" zimeunganishwa kwenye VIP episodes za kundi hilo.`
+        ? `Pack "${targetPack}" price (${syncedPrice}) & link synced to matching VIP episodes.`
+        : `Bei (${syncedPrice}) na link ya kundi "${targetPack}" zimeunganishwa kwenye VIP episodes za kundi hilo.`
     );
   };
 
@@ -937,8 +1002,8 @@ async function parseServerErrorDetail(
   const handleEditPost = (post: AdminPost) => {
     const cleanCat = normalizeCategoryName(post.category);
     const postAccess: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
-    const postPrice = post.price || "TZS 2,000";
-    const postPaymentLink = post.paymentLink || "";
+    const postPrice = formatPriceLabel(post.price, "TZS 2,000");
+    const postPaymentLink = (post.paymentLink || "").trim();
 
     setEditingPostId(post.id);
     setTitle(post.title);
@@ -965,9 +1030,14 @@ async function parseServerErrorDetail(
             return {
               ...ep,
               access: epAccess,
-              price: epAccess === "VIP" ? ep.price || postPrice : "",
+              price:
+                epAccess === "VIP"
+                  ? formatPriceLabel(ep.price, postPrice)
+                  : "",
               paymentLink:
-                epAccess === "VIP" ? ep.paymentLink || postPaymentLink : "",
+                epAccess === "VIP"
+                  ? (ep.paymentLink || postPaymentLink).trim()
+                  : "",
               packName: epAccess === "VIP" ? ep.packName || "" : "",
             };
           })
@@ -992,7 +1062,7 @@ async function parseServerErrorDetail(
     const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
     const cleanTeaserUrl = isBlobUrl(teaserUrl) ? "" : teaserUrl.trim();
     const cleanPosterUrl = isBlobUrl(poster) ? "" : poster.trim();
-    const cleanPrice = price.trim() || "TZS 2,000";
+    const cleanPrice = formatPriceLabel(price, "TZS 2,000");
     const cleanPaymentLink = paymentLink.trim();
 
     const cleanEpisodes: EpisodeItem[] = episodes
@@ -1004,7 +1074,9 @@ async function parseServerErrorDetail(
           url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
           access: epAccess,
           price:
-            epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "",
+            epAccess === "VIP"
+              ? formatPriceLabel(ep.price, cleanPrice)
+              : "",
           paymentLink:
             epAccess === "VIP"
               ? (ep.paymentLink || "").trim() || cleanPaymentLink
@@ -2009,7 +2081,7 @@ async function parseServerErrorDetail(
                                   {post.access}
                                 </span>
                                 {post.access === "VIP" && post.price
-                                  ? ` (${post.price})`
+                                  ? ` (${formatPriceLabel(post.price)})`
                                   : ""}
                                 {post.episodes?.length > 0
                                   ? ` • ${
@@ -2051,7 +2123,12 @@ async function parseServerErrorDetail(
 
                             <button
                               type="button"
-                              onClick={() => setTeaserPost(post)}
+                              onClick={() => {
+                                setTeaserPost(post);
+                                if (hasPlayableVideo) {
+                                  recordAutoView(post.id);
+                                }
+                              }}
                               disabled={!hasPlayableVideo}
                               className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
                                 hasPlayableVideo
@@ -2119,6 +2196,7 @@ async function parseServerErrorDetail(
                     src={activeTeaserSource}
                     controls
                     autoPlay
+                    onPlay={() => recordAutoView(teaserPost.id)}
                     className="h-full w-full"
                   />
                 )
