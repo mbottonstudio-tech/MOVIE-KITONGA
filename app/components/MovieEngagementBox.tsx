@@ -52,7 +52,9 @@ type StoredEngagement = {
 };
 
 function readLocalEngagement(videoId: string): StoredEngagement {
-  if (typeof window === "undefined") return { views: 0, likes: 0 };
+  if (typeof window === "undefined" || !videoId) {
+    return { views: 0, likes: 0 };
+  }
   try {
     const raw = localStorage.getItem(`${ENGAGEMENT_PREFIX}${videoId}`);
     if (!raw) return { views: 0, likes: 0 };
@@ -67,7 +69,7 @@ function readLocalEngagement(videoId: string): StoredEngagement {
 }
 
 function writeLocalEngagement(videoId: string, data: StoredEngagement) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || !videoId) return;
   try {
     localStorage.setItem(
       `${ENGAGEMENT_PREFIX}${videoId}`,
@@ -101,7 +103,8 @@ export default function MovieEngagementBox({
   viewsRef.current = views;
   likesRef.current = likes;
 
-  const seenPlayTickRef = useRef<number>(externalPlayTick);
+  const lastHandledTickRef = useRef<number>(externalPlayTick);
+  const lastHandledVideoRef = useRef<string>(videoId);
   const onStatsChangeRef = useRef(onStatsChange);
   onStatsChangeRef.current = onStatsChange;
 
@@ -115,8 +118,8 @@ export default function MovieEngagementBox({
     [videoId]
   );
 
-  // Hutuma takwimu za asili/ukweli kwenda kwa admin (/api/engagement)
-  const sendRealAdminEvent = useCallback(
+  // Hutuma matukio halisi (Play / Like) kwenda kwa admin (/api/engagement)
+  const sendAdminEvent = useCallback(
     async (
       eventType: "VIEW" | "LIKE",
       currentViews: number,
@@ -141,7 +144,7 @@ export default function MovieEngagementBox({
     [videoId]
   );
 
-  // Pakia takwimu za mwanzo kutoka localStorage na server bila kuongeza tick ya uongo
+  // Pakia views na likes zilizohifadhiwa kwenye kifaa na server
   useEffect(() => {
     if (!videoId) return;
     let active = true;
@@ -149,7 +152,8 @@ export default function MovieEngagementBox({
     setViews(local.views);
     setLikes(local.likes);
     setUserLiked(false);
-    seenPlayTickRef.current = externalPlayTick;
+    lastHandledVideoRef.current = videoId;
+    lastHandledTickRef.current = externalPlayTick;
     publishStats(local.views, local.likes);
 
     (async () => {
@@ -186,60 +190,66 @@ export default function MovieEngagementBox({
     };
   }, [videoId, publishStats]);
 
-  // Mtu anapobofya Play / kuchagua movie (tukio halisi la mtazamaji) -> +1 view na tuma kwa admin
+  // Mtu akibofya Play / kuchagua movie mpya (+1 view ya ukweli na hutumwa kwa admin)
   useEffect(() => {
     if (!videoId) return;
-    if (externalPlayTick > seenPlayTickRef.current) {
-      seenPlayTickRef.current = externalPlayTick;
+    const videoChanged = lastHandledVideoRef.current !== videoId;
+    const tickIncreased = externalPlayTick > lastHandledTickRef.current;
+
+    if (videoChanged) {
+      lastHandledVideoRef.current = videoId;
+      lastHandledTickRef.current = externalPlayTick;
+      return;
+    }
+
+    if (tickIncreased) {
+      lastHandledTickRef.current = externalPlayTick;
       const nextViews = viewsRef.current + 1;
       const currentLikes = likesRef.current;
       setViews(nextViews);
       publishStats(nextViews, currentLikes);
-      sendRealAdminEvent("VIEW", nextViews, currentLikes);
+      sendAdminEvent("VIEW", nextViews, currentLikes);
     }
-  }, [videoId, externalPlayTick, publishStats, sendRealAdminEvent]);
+  }, [videoId, externalPlayTick, publishStats, sendAdminEvent]);
 
-  // Views zitembee kidogo kidogo kila baada ya sekunde 20 hata kama mtu hajaplay (ndani ya kifaa/display pekee, bila kwenda admin)
+  // Views zitembee kidogo kidogo kila baada ya sekunde 20 (hata mtu hajapiga play)
   useEffect(() => {
     if (!videoId) return;
     const viewTimer = window.setInterval(() => {
       const nextViews = viewsRef.current + 1;
-      const currentLikes = likesRef.current;
       setViews(nextViews);
-      publishStats(nextViews, currentLikes);
+      publishStats(nextViews, likesRef.current);
     }, 20000);
 
     return () => window.clearInterval(viewTimer);
   }, [videoId, publishStats]);
 
-  // Like ziongezeke kidogo kidogo kila baada ya sekunde 45 (ndani ya kifaa/display pekee)
+  // Like ziongezeke kidogo kidogo kila baada ya sekunde 45
   useEffect(() => {
     if (!videoId) return;
     const likeTimer = window.setInterval(() => {
-      const currentViews = viewsRef.current;
       const nextLikes = likesRef.current + 1;
       setLikes(nextLikes);
-      publishStats(currentViews, nextLikes);
+      publishStats(viewsRef.current, nextLikes);
     }, 45000);
 
     return () => window.clearInterval(likeTimer);
   }, [videoId, publishStats]);
 
-  // Mtumiaji akibofya kitufe cha Like mwenyewe -> like ya ukweli na hutumwa kwa admin
+  // Mtumiaji akibofya Like mwenyewe (like ya ukweli na hutumwa kwa admin)
   const handleUserLikeClick = () => {
     if (!videoId) return;
-    const currentViews = viewsRef.current;
-    const nextLikes = userLiked
-      ? Math.max(0, likesRef.current - 1)
-      : likesRef.current + 1;
     const nextLikedState = !userLiked;
+    const nextLikes = nextLikedState
+      ? likesRef.current + 1
+      : Math.max(0, likesRef.current - 1);
 
     setUserLiked(nextLikedState);
     setLikes(nextLikes);
-    publishStats(currentViews, nextLikes);
+    publishStats(viewsRef.current, nextLikes);
 
     if (nextLikedState) {
-      sendRealAdminEvent("LIKE", currentViews, nextLikes);
+      sendAdminEvent("LIKE", viewsRef.current, nextLikes);
     }
   };
 
