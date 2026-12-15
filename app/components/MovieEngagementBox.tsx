@@ -26,11 +26,16 @@ type MovieEngagementBoxProps = {
 };
 
 export function getBaseMovieViews(
-  _idStr?: string,
-  _title?: string,
-  _category?: string
+  idStr?: string,
+  title?: string,
+  category?: string
 ): number {
-  return 0;
+  const seedSource = `${idStr || ""}|${title || ""}|${category || ""}`;
+  let hash = 0;
+  for (let i = 0; i < seedSource.length; i += 1) {
+    hash = (hash * 31 + seedSource.charCodeAt(i)) % 100000;
+  }
+  return 12 + (hash % 48);
 }
 
 export function formatShortCount(count: number): string {
@@ -51,20 +56,24 @@ type StoredEngagement = {
   likes: number;
 };
 
-function readLocalEngagement(videoId: string): StoredEngagement {
+function readLocalEngagement(
+  videoId: string,
+  fallbackViews: number
+): StoredEngagement {
   if (typeof window === "undefined" || !videoId) {
-    return { views: 0, likes: 0 };
+    return { views: fallbackViews, likes: 0 };
   }
   try {
     const raw = localStorage.getItem(`${ENGAGEMENT_PREFIX}${videoId}`);
-    if (!raw) return { views: 0, likes: 0 };
+    if (!raw) return { views: fallbackViews, likes: 0 };
     const parsed = JSON.parse(raw);
+    const savedViews = Math.max(0, Math.floor(Number(parsed?.views) || 0));
     return {
-      views: Math.max(0, Math.floor(Number(parsed?.views) || 0)),
+      views: Math.max(fallbackViews, savedViews),
       likes: Math.max(0, Math.floor(Number(parsed?.likes) || 0)),
     };
   } catch {
-    return { views: 0, likes: 0 };
+    return { views: fallbackViews, likes: 0 };
   }
 }
 
@@ -83,16 +92,19 @@ function writeLocalEngagement(videoId: string, data: StoredEngagement) {
 
 export default function MovieEngagementBox({
   videoId,
+  movieTitle,
+  category,
   language = "sw",
   externalPlayTick = 0,
   onStatsChange,
 }: MovieEngagementBoxProps) {
   const isEn = language === "en";
+  const baseViews = getBaseMovieViews(videoId, movieTitle, category);
 
   const initialStored =
     typeof window !== "undefined" && videoId
-      ? readLocalEngagement(videoId)
-      : { views: 0, likes: 0 };
+      ? readLocalEngagement(videoId, baseViews)
+      : { views: baseViews, likes: 0 };
 
   const [views, setViews] = useState<number>(initialStored.views);
   const [likes, setLikes] = useState<number>(initialStored.likes);
@@ -110,15 +122,15 @@ export default function MovieEngagementBox({
 
   const publishStats = useCallback(
     (nextViews: number, nextLikes: number) => {
-      const safeViews = Math.max(0, Math.floor(nextViews));
+      const safeViews = Math.max(baseViews, Math.floor(nextViews));
       const safeLikes = Math.max(0, Math.floor(nextLikes));
       writeLocalEngagement(videoId, { views: safeViews, likes: safeLikes });
       onStatsChangeRef.current?.({ views: safeViews, likes: safeLikes });
     },
-    [videoId]
+    [videoId, baseViews]
   );
 
-  // Hutuma matukio halisi (Play / Like) kwenda kwa admin (/api/engagement)
+  // Hutuma matukio halisi ya watumiaji (Play / Like) kwa admin (/api/engagement)
   const sendAdminEvent = useCallback(
     async (
       eventType: "VIEW" | "LIKE",
@@ -144,11 +156,10 @@ export default function MovieEngagementBox({
     [videoId]
   );
 
-  // Pakia views na likes zilizohifadhiwa kwenye kifaa na server
   useEffect(() => {
     if (!videoId) return;
     let active = true;
-    const local = readLocalEngagement(videoId);
+    const local = readLocalEngagement(videoId, baseViews);
     setViews(local.views);
     setLikes(local.likes);
     setUserLiked(false);
@@ -173,8 +184,12 @@ export default function MovieEngagementBox({
           0,
           Math.floor(Number(record?.likes) || 0)
         );
-        const currentLocal = readLocalEngagement(videoId);
-        const mergedViews = Math.max(serverViews, currentLocal.views);
+        const currentLocal = readLocalEngagement(videoId, baseViews);
+        const mergedViews = Math.max(
+          baseViews,
+          serverViews,
+          currentLocal.views
+        );
         const mergedLikes = Math.max(serverLikes, currentLocal.likes);
 
         if (active) {
@@ -188,9 +203,9 @@ export default function MovieEngagementBox({
     return () => {
       active = false;
     };
-  }, [videoId, publishStats]);
+  }, [videoId, baseViews, publishStats]);
 
-  // Mtu akibofya Play / kuchagua movie mpya (+1 view ya ukweli na hutumwa kwa admin)
+  // Mtu anapobofya Play / kuchagua movie mpya (+1 view ya ukweli na hutumwa kwa admin)
   useEffect(() => {
     if (!videoId) return;
     const videoChanged = lastHandledVideoRef.current !== videoId;
@@ -212,19 +227,19 @@ export default function MovieEngagementBox({
     }
   }, [videoId, externalPlayTick, publishStats, sendAdminEvent]);
 
-  // Views zitembee kidogo kidogo kila baada ya sekunde 20 (hata mtu hajapiga play)
+  // Views zitembee taratibu kila sekunde 30 (ndani ya kifaa/display pekee)
   useEffect(() => {
     if (!videoId) return;
     const viewTimer = window.setInterval(() => {
       const nextViews = viewsRef.current + 1;
       setViews(nextViews);
       publishStats(nextViews, likesRef.current);
-    }, 20000);
+    }, 30000);
 
     return () => window.clearInterval(viewTimer);
   }, [videoId, publishStats]);
 
-  // Like ziongezeke kidogo kidogo kila baada ya sekunde 45
+  // Like ziongezeke taratibu kila sekunde 45
   useEffect(() => {
     if (!videoId) return;
     const likeTimer = window.setInterval(() => {
@@ -236,7 +251,6 @@ export default function MovieEngagementBox({
     return () => window.clearInterval(likeTimer);
   }, [videoId, publishStats]);
 
-  // Mtumiaji akibofya Like mwenyewe (like ya ukweli na hutumwa kwa admin)
   const handleUserLikeClick = () => {
     if (!videoId) return;
     const nextLikedState = !userLiked;
