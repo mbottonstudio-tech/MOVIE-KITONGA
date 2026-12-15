@@ -37,6 +37,7 @@ type MovieItem = {
   fileName?: string;
   poster?: string;
   status?: string;
+  views?: number;
   episodes?: EpisodeItem[];
 };
 
@@ -349,6 +350,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       fileName: String(item.fileName || ""),
       poster: String(item.poster || item.thumbnail || item.image || ""),
       status: String(item.status || "PUBLISHED"),
+      views: Number(item.views) || 0,
       episodes: Array.isArray(item.episodes)
         ? (item.episodes as EpisodeItem[])
         : [],
