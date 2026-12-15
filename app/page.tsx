@@ -202,7 +202,7 @@ function isPaidAccess(access?: string): boolean {
 function parseExactPrice(price?: string | number): number {
   const numeric = Number(String(price ?? "").replace(/[^0-9.]/g, ""));
   if (!Number.isFinite(numeric) || numeric < 100) {
-    return 1500;
+    return 2000;
   }
   return Math.round(numeric);
 }
@@ -249,20 +249,21 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
 function getSyncedMovieViews(movie: MovieItem): number {
   const idStr = String(movie.id);
   const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-  if (typeof window === "undefined") return baseViews;
+  const postViews = Math.max(0, Math.floor(Number(movie.views) || 0));
+  if (typeof window === "undefined") return Math.max(baseViews, postViews);
 
   try {
     const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
-    if (!raw) return baseViews;
+    if (!raw) return Math.max(baseViews, postViews);
     const parsed = JSON.parse(raw);
     const savedViews =
       typeof parsed?.views === "number" && Number.isFinite(parsed.views)
         ? Math.max(0, Math.floor(parsed.views))
         : 0;
     const safeSaved = savedViews > 1_000_000 ? baseViews : savedViews;
-    return Math.max(baseViews, safeSaved);
+    return Math.max(baseViews, postViews, safeSaved);
   } catch {
-    return baseViews;
+    return Math.max(baseViews, postViews);
   }
 }
 
@@ -338,7 +339,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       year: (item.year as string | number) ?? "2026",
       quality: "4K",
       access: String(item.access || "Free"),
-      price: (item.price as string | number) ?? "",
+      price: (item.price as string | number) ?? "TZS 2,000",
       paymentLink: String(item.paymentLink || ""),
       description: String(item.description || ""),
       videoUrl: String(item.videoUrl || item.url || ""),
@@ -703,6 +704,7 @@ export default function HomePage() {
   const [paymentNotice, setPaymentNotice] = useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
+  const lastViewSentAtRef = useRef<Record<string, number>>({});
 
   const [vpnDetected, setVpnDetected] = useState(false);
   const [vpnChecking, setVpnChecking] = useState(false);
@@ -740,6 +742,71 @@ export default function HomePage() {
   const siteTitle = settings.siteName || "MOVIE KITONGA";
   const cleanSupportEmail = SUPPORT_EMAIL.trim();
   const hasSupportEmail = Boolean(cleanSupportEmail);
+
+  const sendAutoViewToServer = useCallback(
+    async (movieId: string | number, force = false) => {
+      const idStr = String(movieId || "").trim();
+      if (!idStr) return;
+
+      const now = Date.now();
+      const prevSent = lastViewSentAtRef.current[idStr] || 0;
+      if (!force && now - prevSent < 4000) return;
+      lastViewSentAtRef.current[idStr] = now;
+
+      setViewsMap((prev) => {
+        const current = prev[idStr] ?? 0;
+        const nextVal = current + 1;
+        try {
+          const storageKey = `movie_kitonga_engagement_${idStr}`;
+          const existingRaw = localStorage.getItem(storageKey);
+          const existing = existingRaw ? JSON.parse(existingRaw) : {};
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              ...existing,
+              views: nextVal,
+              likes: Math.max(0, Number(existing?.likes) || 0),
+            })
+          );
+        } catch {}
+        return { ...prev, [idStr]: nextVal };
+      });
+
+      try {
+        const res = await fetch("/api/engagement", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ postId: idStr, action: "view" }),
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const serverViews = Number(
+          data?.views ?? data?.record?.views ?? data?.counts?.views
+        );
+        if (Number.isFinite(serverViews) && serverViews >= 0) {
+          const cleanViews = Math.floor(serverViews);
+          setViewsMap((prev) => {
+            const mergedViews = Math.max(cleanViews, prev[idStr] ?? 0);
+            try {
+              const storageKey = `movie_kitonga_engagement_${idStr}`;
+              const existingRaw = localStorage.getItem(storageKey);
+              const existing = existingRaw ? JSON.parse(existingRaw) : {};
+              localStorage.setItem(
+                storageKey,
+                JSON.stringify({
+                  ...existing,
+                  views: mergedViews,
+                  likes: Math.max(0, Number(existing?.likes) || 0),
+                })
+              );
+            } catch {}
+            return { ...prev, [idStr]: mergedViews };
+          });
+        }
+      } catch {}
+    },
+    []
+  );
 
   const checkForVpn = useCallback(async (): Promise<boolean> => {
     setVpnChecking(true);
@@ -931,7 +998,26 @@ export default function HomePage() {
             const key = String(m.id);
             const serverViews = Number(records?.[key]?.views) || 0;
             const localViews = getSyncedMovieViews(m);
-            next[key] = Math.max(serverViews, localViews, next[key] || 0);
+            const merged = Math.max(serverViews, localViews, next[key] || 0);
+            next[key] = merged;
+            try {
+              const storageKey = `movie_kitonga_engagement_${key}`;
+              const existingRaw = localStorage.getItem(storageKey);
+              const existing = existingRaw ? JSON.parse(existingRaw) : {};
+              localStorage.setItem(
+                storageKey,
+                JSON.stringify({
+                  ...existing,
+                  views: merged,
+                  likes: Math.max(
+                    0,
+                    Number(records?.[key]?.likes) ||
+                      Number(existing?.likes) ||
+                      0
+                  ),
+                })
+              );
+            } catch {}
           }
           return next;
         });
@@ -961,7 +1047,7 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromStorage, 20000);
+    const syncTimer = window.setInterval(syncFromStorage, 15000);
 
     const handleStorageEvent = () => {
       syncFromStorage();
@@ -1059,8 +1145,9 @@ export default function HomePage() {
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
       setViewsMap((prev) => {
         const key = String(movieId);
-        if (prev[key] === stats.views) return prev;
-        return { ...prev, [key]: stats.views };
+        const nextVal = Math.max(stats.views, prev[key] ?? 0);
+        if (prev[key] === nextVal) return prev;
+        return { ...prev, [key]: nextVal };
       });
     },
     []
@@ -1283,6 +1370,10 @@ export default function HomePage() {
       setPlayerMode(movie.teaserUrl && !hasVpn ? "TEASER" : "MAIN");
     } else {
       setPlayerMode(hasVpn && movie.teaserUrl ? "TEASER" : "MAIN");
+    }
+
+    if (!hasVpn && (!movieIsVip || Boolean(movie.teaserUrl))) {
+      sendAutoViewToServer(movie.id, true);
     }
 
     setPlayTick((prev) => prev + 1);
@@ -1532,7 +1623,7 @@ export default function HomePage() {
       ? activeEpisode.priceTzs
       : activeMovie
       ? activeOrder?.amount ?? parseExactPrice(activeMovie.price)
-      : 1500;
+      : 2000;
 
   const currentPaymentLink =
     playerMode === "EPISODE" && activeEpisode
@@ -1557,7 +1648,7 @@ export default function HomePage() {
   const isLongHeroTitle = heroHeadingText.length > 18;
 
   const isHeroPaid = heroMovie ? isPaidAccess(heroMovie.access) : false;
-  const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 1500;
+  const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 2000;
   const heroAccessBadgeText = isHeroPaid
     ? `VIP · ${heroPriceTzs.toLocaleString()} TZS`
     : isEn
@@ -2444,7 +2535,12 @@ export default function HomePage() {
                       preload="metadata"
                       onPlay={() => {
                         setIsVideoPlaying(true);
+                        sendAutoViewToServer(activeMovie.id);
                         setPlayTick((prev) => prev + 1);
+                      }}
+                      onPlaying={() => {
+                        setIsVideoPlaying(true);
+                        sendAutoViewToServer(activeMovie.id);
                       }}
                       onPause={() => {
                         setIsVideoPlaying(false);
@@ -2553,6 +2649,7 @@ export default function HomePage() {
                         setTeaserEndedLock(false);
                         setIsVideoPlaying(false);
                         setPlayerMode("TEASER");
+                        sendAutoViewToServer(activeMovie.id, true);
                         setPlayTick((prev) => prev + 1);
                       }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2589,6 +2686,7 @@ export default function HomePage() {
                       setIsVideoPlaying(false);
                       setPlayerMode("MAIN");
                       setActiveEpisode(null);
+                      sendAutoViewToServer(activeMovie.id, true);
                       setPlayTick((prev) => prev + 1);
                     }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2702,6 +2800,7 @@ export default function HomePage() {
                             paymentLink: epPayLink,
                           });
                           setPlayerMode("EPISODE");
+                          sendAutoViewToServer(activeMovie.id, true);
                           setPlayTick((prev) => prev + 1);
                         }}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
