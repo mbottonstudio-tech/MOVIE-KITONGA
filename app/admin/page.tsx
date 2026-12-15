@@ -77,7 +77,8 @@ type EngagementRecord = {
   updatedAt?: number;
 };
 
-const ADMIN_PASSCODE = "20031120";
+const ADMIN_PASSCODE =
+  process.env.NEXT_PUBLIC_ADMIN_PASSCODE || "20031120";
 const ADMIN_AUTH_STORAGE_KEY = "movie_kitonga_admin_unlocked_v1";
 const SERVER_SYNCED_FLAG_KEY = "movie_kitonga_server_synced_v1";
 
@@ -317,17 +318,22 @@ function saveAllPosts(posts: AdminPost[]) {
 
 function mergePostsWithEngagement(
   list: AdminPost[],
-  records: Record<string, EngagementRecord>
+  records: Record<string, EngagementRecord>,
+  hasServerRecords = true
 ): AdminPost[] {
   return list.map((post) => {
     const rec = records[String(post.id)];
-    if (!rec) return post;
+    if (!rec) {
+      return hasServerRecords
+        ? { ...post, views: 0, likes: 0 }
+        : post;
+    }
     const serverViews = Math.max(0, Math.floor(Number(rec.views) || 0));
     const serverLikes = Math.max(0, Math.floor(Number(rec.likes) || 0));
     return {
       ...post,
-      views: Math.max(Number(post.views) || 0, serverViews),
-      likes: Math.max(Number(post.likes) || 0, serverLikes),
+      views: serverViews,
+      likes: serverLikes,
     };
   });
 }
@@ -386,9 +392,7 @@ async function parseServerErrorDetail(
   } catch {}
 
   return `HTTP ${res.status}: ${rawText.trim().slice(0, 180)}`;
-}
-
-export default function AdminPage() {
+}export default function AdminPage() {
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [passwordInput, setPasswordInput] = useState("");
@@ -455,7 +459,7 @@ export default function AdminPage() {
 
         setPosts((prev) => {
           const target = baseList ?? prev;
-          const merged = mergePostsWithEngagement(target, records);
+          const merged = mergePostsWithEngagement(target, records, true);
           saveAllPosts(merged);
           return merged;
         });
@@ -513,7 +517,8 @@ export default function AdminPage() {
           fetch("/api/engagement", { cache: "no-store" }),
         ]);
 
-        const engData = engRes.ok ? await engRes.json().catch(() => ({})) : {};
+        const engOk = engRes.ok;
+        const engData = engOk ? await engRes.json().catch(() => ({})) : {};
         const records: Record<string, EngagementRecord> =
           engData?.records && typeof engData.records === "object"
             ? engData.records
@@ -522,7 +527,7 @@ export default function AdminPage() {
         if (!postsRes.ok) {
           if (active) {
             setPosts((prev) => {
-              const merged = mergePostsWithEngagement(prev, records);
+              const merged = mergePostsWithEngagement(prev, records, engOk);
               saveAllPosts(merged);
               return merged;
             });
@@ -548,14 +553,22 @@ export default function AdminPage() {
           localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
 
         if (cleanServerPosts.length > 0) {
-          const merged = mergePostsWithEngagement(cleanServerPosts, records);
+          const merged = mergePostsWithEngagement(
+            cleanServerPosts,
+            records,
+            engOk
+          );
           setPosts(merged);
           saveAllPosts(merged);
           try {
             localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
           } catch {}
         } else if (!hasEverSynced && localLoaded.length > 0) {
-          const mergedLocal = mergePostsWithEngagement(localLoaded, records);
+          const mergedLocal = mergePostsWithEngagement(
+            localLoaded,
+            records,
+            engOk
+          );
           setPosts(mergedLocal);
           await fetch("/api/posts", {
             method: "POST",
@@ -563,7 +576,11 @@ export default function AdminPage() {
             body: JSON.stringify({ posts: mergedLocal }),
           });
         } else if (data?.persistent === true) {
-          const merged = mergePostsWithEngagement(cleanServerPosts, records);
+          const merged = mergePostsWithEngagement(
+            cleanServerPosts,
+            records,
+            engOk
+          );
           setPosts(merged);
           saveAllPosts(merged);
         }
