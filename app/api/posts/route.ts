@@ -51,7 +51,7 @@ type DbPostRow = {
 function cleanErrorMessage(rawText: string, status: number): string {
   const trimmed = rawText.trim();
   if (!trimmed || trimmed.startsWith("<!DOCTYPE") || trimmed.startsWith("<html")) {
-    return `Media server unavailable (HTTP ${status}). Check https://media.moviekitonga.com/api/posts.php`;
+    return `Media server unavailable (HTTP ${status}). Check ${MEDIA_POSTS_API_URL}`;
   }
   return trimmed.slice(0, 240);
 }
@@ -314,6 +314,8 @@ export async function POST(request: Request) {
           Boolean(item && typeof item === "object")
       );
 
+      const errors: string[] = [];
+
       for (const item of incomingList) {
         const { row } = adminPostToRow(item);
         const insRes = await fetchMediaApi({
@@ -326,10 +328,7 @@ export async function POST(request: Request) {
             insRes.data && typeof insRes.data === "object" && "error" in insRes.data
               ? String((insRes.data as { error?: unknown }).error)
               : cleanErrorMessage(insRes.rawText, insRes.status);
-          return NextResponse.json(
-            { error: errMsg },
-            { status: 502, headers: NO_STORE_HEADERS }
-          );
+          errors.push(errMsg);
         }
       }
 
@@ -337,7 +336,8 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           posts: latest.posts,
-          persistent: true,
+          persistent: latest.persistent,
+          ...(errors.length > 0 ? { warning: errors.join(" | ") } : {}),
         },
         { status: 200, headers: NO_STORE_HEADERS }
       );
