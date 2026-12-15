@@ -674,6 +674,7 @@ export default function HomePage() {
   const [accessFilter, setAccessFilter] = useState("Zote");
   const [darkMode, setDarkMode] = useState(true);
   const [playTick, setPlayTick] = useState(0);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">(
     "MAIN"
   );
@@ -1192,6 +1193,7 @@ export default function HomePage() {
   const openMovieDirectly = async (movie: MovieItem) => {
     setPaymentNotice("");
     setTeaserEndedLock(false);
+    setIsVideoPlaying(false);
     const hasVpn = await checkForVpn();
     const movieIsVip = isPaidAccess(movie.access);
     const movieUnlocked =
@@ -1261,6 +1263,7 @@ export default function HomePage() {
       isAdultCategory(selectedMovie.category)
     ) {
       setSelectedMovie(null);
+      setIsVideoPlaying(false);
     }
     if (nextCat === "Wakubwa 18+" && !adultUnlocked) {
       resetAdultPrompt(2);
@@ -2284,6 +2287,7 @@ export default function HomePage() {
                     setActiveEpisode(null);
                     setTeaserEndedLock(false);
                     setPaymentNotice("");
+                    setIsVideoPlaying(false);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -2374,31 +2378,57 @@ export default function HomePage() {
 
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
                 {activeVideoSrc ? (
-                  <video
-                    key={`${activeVideoSrc}-${playTick}`}
-                    src={activeVideoSrc}
-                    poster={resolveImageUrl(activeMovie.poster) || undefined}
-                    controls
-                    controlsList={
-                      !isCurrentContentUnlocked ? "nodownload" : undefined
-                    }
-                    autoPlay
-                    playsInline
-                    preload="metadata"
-                    onPlay={() => {
-                      setPlayTick((prev) => prev + 1);
-                    }}
-                    onEnded={() => {
-                      if (
-                        !isCurrentContentUnlocked &&
-                        playerMode === "TEASER"
-                      ) {
-                        setTeaserEndedLock(true);
-                        setPlayerMode("MAIN");
+                  <>
+                    <video
+                      key={activeVideoSrc}
+                      src={activeVideoSrc}
+                      poster={resolveImageUrl(activeMovie.poster) || undefined}
+                      controls
+                      controlsList={
+                        !isCurrentContentUnlocked ? "nodownload" : undefined
                       }
-                    }}
-                    className="h-full w-full object-contain"
-                  />
+                      autoPlay
+                      playsInline
+                      preload="metadata"
+                      onPlay={() => {
+                        setIsVideoPlaying(true);
+                        setPlayTick((prev) => prev + 1);
+                      }}
+                      onPause={() => {
+                        setIsVideoPlaying(false);
+                      }}
+                      onEnded={() => {
+                        setIsVideoPlaying(false);
+                        if (
+                          !isCurrentContentUnlocked &&
+                          playerMode === "TEASER"
+                        ) {
+                          setTeaserEndedLock(true);
+                          setPlayerMode("MAIN");
+                        }
+                      }}
+                      className="h-full w-full object-contain"
+                    />
+
+                    {isVideoPlaying && logoSrc && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-black/65 px-2.5 py-1.5 backdrop-blur-xs shadow-md"
+                      >
+                        <img
+                          src={logoSrc}
+                          alt={siteTitle}
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
+                          className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg object-contain"
+                        />
+                        <span className="text-[10px] sm:text-xs font-black tracking-wide text-amber-400">
+                          {siteTitle}
+                        </span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-300">
                     <span>
@@ -2469,6 +2499,7 @@ export default function HomePage() {
                       type="button"
                       onClick={() => {
                         setTeaserEndedLock(false);
+                        setIsVideoPlaying(false);
                         setPlayerMode("TEASER");
                         setPlayTick((prev) => prev + 1);
                       }}
@@ -2503,6 +2534,7 @@ export default function HomePage() {
                       }
 
                       setTeaserEndedLock(false);
+                      setIsVideoPlaying(false);
                       setPlayerMode("MAIN");
                       setActiveEpisode(null);
                       setPlayTick((prev) => prev + 1);
@@ -2608,6 +2640,7 @@ export default function HomePage() {
 
                           if (!epRawUrl) return;
                           setTeaserEndedLock(false);
+                          setIsVideoPlaying(false);
                           setActiveEpisode({
                             index,
                             title: epLabel,
