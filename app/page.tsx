@@ -255,12 +255,12 @@ function getSyncedMovieViews(movie: MovieItem): number {
     const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
     if (!raw) return baseViews;
     const parsed = JSON.parse(raw);
-    const rawExtra =
+    const savedViews =
       typeof parsed?.views === "number" && Number.isFinite(parsed.views)
         ? Math.max(0, Math.floor(parsed.views))
         : 0;
-    const safeExtra = rawExtra > 5000 ? rawExtra % 500 : rawExtra;
-    return Math.max(baseViews, safeExtra);
+    const safeSaved = savedViews > 1_000_000 ? baseViews : savedViews;
+    return Math.max(baseViews, safeSaved);
   } catch {
     return baseViews;
   }
@@ -984,19 +984,57 @@ export default function HomePage() {
     };
   }, [checkForVpn, darkMode, refreshQuestions, syncFromStorage]);
 
+  const filteredMovies = movies.filter((m) => {
+    const isAdultItem = isAdultCategory(m.category);
+    const matchesCat =
+      category === "Zote"
+        ? !isAdultItem
+        : (m.category || "").toLowerCase() === category.toLowerCase();
+
+    const matchesSearch =
+      !search.trim() ||
+      m.title.toLowerCase().includes(search.toLowerCase()) ||
+      (m.description || "").toLowerCase().includes(search.toLowerCase());
+
+    const matchesAccess =
+      accessFilter === "Zote" ||
+      (m.access || "Free").toLowerCase() === accessFilter.toLowerCase();
+
+    return matchesCat && matchesSearch && matchesAccess;
+  });
+
   useEffect(() => {
-    if (movies.length === 0 || typeof window === "undefined") return;
+    if (movies.length === 0) return;
+
+    setViewsMap((prev) => {
+      const next: Record<string, number> = { ...prev };
+      let changed = false;
+      for (const m of movies) {
+        const key = String(m.id);
+        const synced = getSyncedMovieViews(m);
+        if ((next[key] ?? 0) < synced) {
+          next[key] = synced;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    if (typeof window === "undefined") return;
     let pointer = 0;
 
     const homeTickTimer = window.setInterval(() => {
-      const targetMovie = movies[pointer % movies.length];
+      const visibleList = filteredMovies.length > 0 ? filteredMovies : movies;
+      if (visibleList.length === 0) return;
+
+      const targetMovie = visibleList[pointer % visibleList.length];
       pointer += 1;
       if (!targetMovie) return;
 
       const key = String(targetMovie.id);
       setViewsMap((prev) => {
         const current = prev[key] ?? getSyncedMovieViews(targetMovie);
-        const next = current + 1;
+        const nextViews = current + 1;
         try {
           const storageKey = `movie_kitonga_engagement_${key}`;
           const existingRaw = localStorage.getItem(storageKey);
@@ -1005,17 +1043,17 @@ export default function HomePage() {
             storageKey,
             JSON.stringify({
               ...existing,
-              views: next,
+              views: nextViews,
               likes: Math.max(0, Number(existing?.likes) || 0),
             })
           );
         } catch {}
-        return { ...prev, [key]: next };
+        return { ...prev, [key]: nextViews };
       });
-    }, 30000);
+    }, 8000);
 
     return () => window.clearInterval(homeTickTimer);
-  }, [movies]);
+  }, [movies, filteredMovies]);
 
   const handleEngagementStatsChange = useCallback(
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
@@ -1441,25 +1479,6 @@ export default function HomePage() {
       window.location.href = mailtoUrl;
     }
   };
-
-  const filteredMovies = movies.filter((m) => {
-    const isAdultItem = isAdultCategory(m.category);
-    const matchesCat =
-      category === "Zote"
-        ? !isAdultItem
-        : (m.category || "").toLowerCase() === category.toLowerCase();
-
-    const matchesSearch =
-      !search.trim() ||
-      m.title.toLowerCase().includes(search.toLowerCase()) ||
-      (m.description || "").toLowerCase().includes(search.toLowerCase());
-
-    const matchesAccess =
-      accessFilter === "Zote" ||
-      (m.access || "Free").toLowerCase() === accessFilter.toLowerCase();
-
-    return matchesCat && matchesSearch && matchesAccess;
-  });
 
   const allPaidMovies = movies.filter((m) => paidVideoIds.includes(String(m.id)));
   const regularPaidMovies = allPaidMovies.filter(
