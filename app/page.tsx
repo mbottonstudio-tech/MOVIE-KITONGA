@@ -707,6 +707,8 @@ export default function HomePage() {
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const lastViewSentAtRef = useRef<Record<string, number>>({});
+  const lastLikeSentAtRef = useRef<Record<string, number>>({});
+  const likeCycleCountRef = useRef<Record<string, number>>({});
 
   const [vpnDetected, setVpnDetected] = useState(false);
   const [vpnChecking, setVpnChecking] = useState(false);
@@ -809,6 +811,92 @@ export default function HomePage() {
     },
     []
   );
+
+  // Auto-like inapishana na video: hutumwa baada ya view au kwenye mzunguko unaopishana na uchezaji
+  const sendAutoLikeToServer = useCallback(
+    async (movieId: string | number, force = false) => {
+      const idStr = String(movieId || "").trim();
+      if (!idStr) return;
+
+      const now = Date.now();
+      const prevSent = lastLikeSentAtRef.current[idStr] || 0;
+      if (!force && now - prevSent < 6500) return;
+      lastLikeSentAtRef.current[idStr] = now;
+      likeCycleCountRef.current[idStr] =
+        (likeCycleCountRef.current[idStr] || 0) + 1;
+
+      try {
+        const storageKey = `movie_kitonga_engagement_${idStr}`;
+        const existingRaw = localStorage.getItem(storageKey);
+        const existing = existingRaw ? JSON.parse(existingRaw) : {};
+        const nextLikes = Math.max(0, Number(existing?.likes) || 0) + 1;
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            ...existing,
+            views: Math.max(0, Number(existing?.views) || 0),
+            likes: nextLikes,
+          })
+        );
+      } catch {}
+
+      try {
+        const res = await fetch("/api/engagement", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            postId: idStr,
+            action: "like",
+            cycle: likeCycleCountRef.current[idStr],
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const serverLikes = Number(
+          data?.likes ?? data?.record?.likes ?? data?.counts?.likes
+        );
+        if (Number.isFinite(serverLikes) && serverLikes >= 0) {
+          try {
+            const storageKey = `movie_kitonga_engagement_${idStr}`;
+            const existingRaw = localStorage.getItem(storageKey);
+            const existing = existingRaw ? JSON.parse(existingRaw) : {};
+            localStorage.setItem(
+              storageKey,
+              JSON.stringify({
+                ...existing,
+                likes: Math.max(
+                  Math.floor(serverLikes),
+                  Number(existing?.likes) || 0
+                ),
+              })
+            );
+          } catch {}
+        }
+      } catch {}
+    },
+    []
+  );
+
+  // Wakati video inacheza, auto-like inapishana kila sekunde 12 (ikianza na sekunde 6 baada ya kuanza)
+  useEffect(() => {
+    if (!selectedMovie || !isVideoPlaying || vpnDetected) return;
+    const movieId = selectedMovie.id;
+    let intervalId: number | undefined;
+
+    const initialDelay = window.setTimeout(() => {
+      sendAutoLikeToServer(movieId);
+      intervalId = window.setInterval(() => {
+        sendAutoLikeToServer(movieId);
+      }, 12000);
+    }, 6000);
+
+    return () => {
+      window.clearTimeout(initialDelay);
+      if (intervalId !== undefined) {
+        window.clearInterval(intervalId);
+      }
+    };
+  }, [selectedMovie, isVideoPlaying, vpnDetected, sendAutoLikeToServer]);
 
   const checkForVpn = useCallback(async (): Promise<boolean> => {
     setVpnChecking(true);
@@ -1376,6 +1464,7 @@ export default function HomePage() {
 
     if (!hasVpn && (!movieIsVip || Boolean(movie.teaserUrl))) {
       sendAutoViewToServer(movie.id, true);
+      window.setTimeout(() => sendAutoLikeToServer(movie.id, true), 2500);
     }
 
     setPlayTick((prev) => prev + 1);
@@ -2538,6 +2627,7 @@ export default function HomePage() {
                       onPlay={() => {
                         setIsVideoPlaying(true);
                         sendAutoViewToServer(activeMovie.id);
+                        sendAutoLikeToServer(activeMovie.id);
                         setPlayTick((prev) => prev + 1);
                       }}
                       onPlaying={() => {
@@ -2546,9 +2636,11 @@ export default function HomePage() {
                       }}
                       onPause={() => {
                         setIsVideoPlaying(false);
+                        sendAutoLikeToServer(activeMovie.id);
                       }}
                       onEnded={() => {
                         setIsVideoPlaying(false);
+                        sendAutoLikeToServer(activeMovie.id, true);
                         if (
                           !isCurrentContentUnlocked &&
                           playerMode === "TEASER"
@@ -2652,6 +2744,10 @@ export default function HomePage() {
                         setIsVideoPlaying(false);
                         setPlayerMode("TEASER");
                         sendAutoViewToServer(activeMovie.id, true);
+                        window.setTimeout(
+                          () => sendAutoLikeToServer(activeMovie.id, true),
+                          2000
+                        );
                         setPlayTick((prev) => prev + 1);
                       }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2689,6 +2785,10 @@ export default function HomePage() {
                       setPlayerMode("MAIN");
                       setActiveEpisode(null);
                       sendAutoViewToServer(activeMovie.id, true);
+                      window.setTimeout(
+                        () => sendAutoLikeToServer(activeMovie.id, true),
+                        2000
+                      );
                       setPlayTick((prev) => prev + 1);
                     }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2803,6 +2903,10 @@ export default function HomePage() {
                           });
                           setPlayerMode("EPISODE");
                           sendAutoViewToServer(activeMovie.id, true);
+                          window.setTimeout(
+                            () => sendAutoLikeToServer(activeMovie.id, true),
+                            2000
+                          );
                           setPlayTick((prev) => prev + 1);
                         }}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
