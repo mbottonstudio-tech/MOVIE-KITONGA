@@ -15,30 +15,6 @@ const DATA_FILE = path.join(DATA_DIR, "engagement.json");
 
 const memoryStore: EngagementStore = {};
 
-async function readStore(): Promise<EngagementStore> {
-  try {
-    const raw = await fs.readFile(DATA_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") {
-      Object.assign(memoryStore, parsed);
-      return { ...memoryStore };
-    }
-  } catch {
-    // Tumia memoryStore ikiwa faili bado halipo
-  }
-  return { ...memoryStore };
-}
-
-async function writeStore(store: EngagementStore): Promise<void> {
-  Object.assign(memoryStore, store);
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(DATA_FILE, JSON.stringify(store, null, 2), "utf8");
-  } catch {
-    // Fallback ikiwa disk haipatikani
-  }
-}
-
 function normalizeId(rawId: unknown): string {
   return String(rawId ?? "").trim();
 }
@@ -47,6 +23,55 @@ function sanitizeCount(raw: unknown): number {
   const num = Number(raw);
   if (!Number.isFinite(num) || num < 0) return 0;
   return Math.floor(num);
+}
+
+function sanitizeRecord(raw: unknown): EngagementRecord {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    views: sanitizeCount(obj.views),
+    likes: sanitizeCount(obj.likes),
+    updatedAt: sanitizeCount(obj.updatedAt),
+  };
+}
+
+async function readStore(): Promise<EngagementStore> {
+  try {
+    const raw = await fs.readFile(DATA_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+        const cleanKey = normalizeId(key);
+        if (!cleanKey) continue;
+        const diskRec = sanitizeRecord(value);
+        const memRec = memoryStore[cleanKey];
+        memoryStore[cleanKey] = memRec
+          ? {
+              views: Math.max(diskRec.views, memRec.views),
+              likes: Math.max(diskRec.likes, memRec.likes),
+              updatedAt: Math.max(diskRec.updatedAt, memRec.updatedAt),
+            }
+          : diskRec;
+      }
+    }
+  } catch {
+    // Tumia memoryStore ikiwa faili bado halipo au halisomeki
+  }
+  return { ...memoryStore };
+}
+
+async function writeStore(store: EngagementStore): Promise<void> {
+  for (const [key, value] of Object.entries(store)) {
+    const cleanKey = normalizeId(key);
+    if (cleanKey) {
+      memoryStore[cleanKey] = sanitizeRecord(value);
+    }
+  }
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(DATA_FILE, JSON.stringify(memoryStore, null, 2), "utf8");
+  } catch {
+    // Fallback ikiwa disk haipatikani
+  }
 }
 
 export async function GET(req: NextRequest) {
@@ -87,11 +112,13 @@ export async function POST(req: NextRequest) {
     }
 
     const store = await readStore();
-    const existing: EngagementRecord = store[videoId] || {
-      views: 0,
-      likes: 0,
-      updatedAt: Date.now(),
-    };
+    const existing: EngagementRecord = store[videoId]
+      ? { ...store[videoId] }
+      : {
+          views: 0,
+          likes: 0,
+          updatedAt: Date.now(),
+        };
 
     if (action === "VIEW") {
       existing.views += 1;
@@ -101,10 +128,10 @@ export async function POST(req: NextRequest) {
       existing.likes = Math.max(0, existing.likes + delta);
       existing.updatedAt = Date.now();
     } else if (action === "SYNC") {
-      if (typeof body?.views === "number") {
+      if (body?.views !== undefined) {
         existing.views = Math.max(existing.views, sanitizeCount(body.views));
       }
-      if (typeof body?.likes === "number") {
+      if (body?.likes !== undefined) {
         existing.likes = Math.max(existing.likes, sanitizeCount(body.likes));
       }
       existing.updatedAt = Date.now();
