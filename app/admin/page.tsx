@@ -265,8 +265,57 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
   };
 }
 
+function getPostDedupeKey(post: AdminPost): string {
+  const id = String(post.id || "").trim().toLowerCase();
+  if (id) return `id:${id}`;
+  const title = String(post.title || "").trim().toLowerCase();
+  return title ? `title:${title}` : "";
+}
+
+function mergeAdminPosts(
+  primaryList: AdminPost[],
+  secondaryList: AdminPost[]
+): AdminPost[] {
+  const map = new Map<string, AdminPost>();
+  const keys: string[] = [];
+
+  const add = (item: AdminPost) => {
+    const key = getPostDedupeKey(item) || `fallback_${keys.length}_${item.title}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, item);
+      keys.push(key);
+    } else {
+      map.set(key, {
+        ...existing,
+        ...item,
+        poster: item.poster || existing.poster,
+        videoUrl: item.videoUrl || existing.videoUrl,
+        teaserUrl: item.teaserUrl || existing.teaserUrl,
+        description: item.description || existing.description,
+        episodes:
+          item.episodes && item.episodes.length > 0
+            ? item.episodes
+            : existing.episodes,
+        views: Math.max(existing.views || 0, item.views || 0),
+        likes: Math.max(existing.likes || 0, item.likes || 0),
+        comments:
+          item.comments && item.comments.length > 0
+            ? item.comments
+            : existing.comments,
+      });
+    }
+  };
+
+  for (const p of primaryList) add(p);
+  for (const p of secondaryList) add(p);
+
+  return keys.map((k) => map.get(k)!).filter(Boolean);
+}
+
 function loadSavedPosts(): AdminPost[] {
   if (typeof window === "undefined") return [];
+  let combined: AdminPost[] = [];
   for (const key of STORAGE_KEYS) {
     try {
       const raw = localStorage.getItem(key);
@@ -280,7 +329,7 @@ function loadSavedPosts(): AdminPost[] {
         ? parsed.movies
         : null;
       if (Array.isArray(list)) {
-        return list.map((item, idx) =>
+        const mapped = list.map((item, idx) =>
           sanitizePostItem(
             (item && typeof item === "object" ? item : {}) as Record<
               string,
@@ -289,10 +338,11 @@ function loadSavedPosts(): AdminPost[] {
             idx
           )
         );
+        combined = mergeAdminPosts(combined, mapped);
       }
     } catch {}
   }
-  return [];
+  return combined;
 }
 
 function saveAllPosts(posts: AdminPost[]) {
@@ -412,9 +462,16 @@ export default function AdminPage() {
         const res = await fetch("/api/posts", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
-        if (!active || !Array.isArray(data?.posts)) return;
+        const rawList = Array.isArray(data?.posts)
+          ? data.posts
+          : Array.isArray(data?.movies)
+          ? data.movies
+          : Array.isArray(data)
+          ? data
+          : [];
+        if (!active) return;
 
-        const cleanServerPosts = data.posts.map((item: unknown, idx: number) =>
+        const cleanServerPosts = rawList.map((item: unknown, idx: number) =>
           sanitizePostItem(
             (item && typeof item === "object" ? item : {}) as Record<
               string,
@@ -424,22 +481,22 @@ export default function AdminPage() {
           )
         );
 
-        const hasEverSynced =
-          typeof window !== "undefined" &&
-          localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
+        const mergedPosts = mergeAdminPosts(cleanServerPosts, localLoaded);
 
-        if (cleanServerPosts.length > 0) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+        if (mergedPosts.length > 0) {
+          setPosts(mergedPosts);
+          saveAllPosts(mergedPosts);
           try {
             localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
           } catch {}
-        } else if (!hasEverSynced && localLoaded.length > 0) {
-          await fetch("/api/posts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ posts: localLoaded }),
-          });
+
+          if (mergedPosts.length > cleanServerPosts.length) {
+            await fetch("/api/posts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ posts: mergedPosts }),
+            });
+          }
         } else if (data?.persistent === true) {
           setPosts(cleanServerPosts);
           saveAllPosts(cleanServerPosts);
