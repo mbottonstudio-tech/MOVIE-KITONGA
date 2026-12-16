@@ -1,33 +1,169 @@
 import { NextResponse } from "next/server";
 
-type PushSubscriptionRecord = {
+export type PushSubscriptionRecord = {
   endpoint: string;
+  expirationTime?: number | null;
   keys?: {
     p256dh?: string;
     auth?: string;
   };
 };
 
-// Hifadhi ya muda ya kumbukumbu za wateja waliowasha push
-const subscribers = new Map<string, PushSubscriptionRecord>();
+type KvNamespaceLike = {
+  get: (key: string, options?: { type?: "text" | "json" }) => Promise<unknown>;
+  put: (key: string, value: string) => Promise<void>;
+};
+
+const KV_PUSH_KEY = "movie_kitonga_push_subscribers_v1";
+
+// Hifadhi mbadala ya muda ikitumika tu kama KV binding haikupatikana kwenye mazingira ya majaribio
+const memorySubscribers = new Map<string, PushSubscriptionRecord>();
+
+async function getPushKv(): Promise<KvNamespaceLike | null> {
+  try {
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const ctx = await getCloudflareContext({ async: true });
+    const env = (ctx?.env || {}) as Record<string, unknown>;
+    const candidate = env.MOVIE_KITONGA_KV || env.PUSH_KV || env.KV;
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      typeof (candidate as KvNamespaceLike).get === "function" &&
+      typeof (candidate as KvNamespaceLike).put === "function"
+    ) {
+      return candidate as KvNamespaceLike;
+    }
+  } catch {
+    // Mazingira yasiyo na Cloudflare runtime context
+  }
+
+  const globalKv = (globalThis as Record<string, unknown>)
+    .MOVIE_KITONGA_KV as KvNamespaceLike | undefined;
+  if (
+    globalKv &&
+    typeof globalKv.get === "function" &&
+    typeof globalKv.put === "function"
+  ) {
+    return globalKv;
+  }
+
+  return null;
+}
+
+function normalizeSubscriptions(raw: unknown): Map<string, PushSubscriptionRecord> {
+  const map = new Map<string, PushSubscriptionRecord>();
+  if (!Array.isArray(raw)) return map;
+
+  for (const item of raw) {
+    if (
+      item &&
+      typeof item === "object" &&
+      typeof (item as PushSubscriptionRecord).endpoint === "string" &&
+      (item as PushSubscriptionRecord).endpoint.trim().length > 0
+    ) {
+      const sub = item as PushSubscriptionRecord;
+      map.set(sub.endpoint, sub);
+    }
+  }
+
+  return map;
+}
+
+async function readSubscribers(): Promise> {
+  const kv = await getPushKv();
+  if (kv) {
+    try {
+      const jsonData = await kv.get(KV_PUSH_KEY, { type: "json" });
+      const parsed = normalizeSubscriptions(jsonData);
+      if (parsed.size > 0) {
+        memorySubscribers.clear();
+        for (const [k, v] of parsed.entries()) {
+          memorySubscribers.set(k, v);
+        }
+        return parsed;
+      }
+    } catch {
+      try {
+        const textData = await kv.get(KV_PUSH_KEY, { type: "text" });
+        if (typeof textData === "string" && textData.trim()) {
+          const parsedText = normalizeSubscriptions(JSON.parse(textData));
+          memorySubscribers.clear();
+          for (const [k, v] of parsedText.entries()) {
+            memorySubscribers.set(k, v);
+          }
+          return parsedText;
+        }
+      } catch {
+        // Endelea na hifadhi mbadala
+      }
+    }
+  }
+
+  return memorySubscribers;
+}
+
+async function writeSubscribers(
+  map: Map<string, PushSubscriptionRecord>
+): Promise<boolean> {
+  memorySubscribers.clear();
+  for (const [k, v] of map.entries()) {
+    memorySubscribers.set(k, v);
+  }
+
+  const kv = await getPushKv();
+  if (kv) {
+    await kv.put(KV_PUSH_KEY, JSON.stringify(Array.from(map.values())));
+    return true;
+  }
+
+  return false;
+}
 
 export async function POST(req: Request) {
   try {
-    const payload = await req.json();
+    const payload = (await req.json()) as Record<string, unknown>;
 
     // 1. Kama ni mtazamaji anajiunga na push notifications
-    if (payload?.subscription?.endpoint) {
-      const sub: PushSubscriptionRecord = payload.subscription;
-      subscribers.set(sub.endpoint, sub);
+    const rawSub =
+      payload?.subscription && typeof payload.subscription === "object"
+        ? (payload.subscription as PushSubscriptionRecord)
+        : typeof payload?.endpoint === "string"
+        ? (payload as unknown as PushSubscriptionRecord)
+        : null;
+
+    if (rawSub?.endpoint) {
+      const currentMap = await readSubscribers();
+      const action = String(payload?.action || "").toLowerCase();
+
+      if (action === "unsubscribe" || payload?.unsubscribe === true) {
+        currentMap.delete(rawSub.endpoint);
+        const saved = await writeSubscribers(currentMap);
+        return NextResponse.json({
+          ok: true,
+          persistent: saved,
+          message: "Unsubscribed from push notifications",
+          totalSubscribers: currentMap.size,
+        });
+      }
+
+      currentMap.set(rawSub.endpoint, {
+        endpoint: rawSub.endpoint,
+        expirationTime: rawSub.expirationTime ?? null,
+        keys: rawSub.keys,
+      });
+
+      const saved = await writeSubscribers(currentMap);
 
       return NextResponse.json({
         ok: true,
+        persistent: saved,
         message: "Subscribed to push notifications",
-        totalSubscribers: subscribers.size,
+        totalSubscribers: currentMap.size,
       });
     }
 
     // 2. Kama ni tukio la post mpya linatumwa kwa muda husika
+    const currentMap = await readSubscribers();
     const title = String(payload?.title || "MOVIE KITONGA — Post Mpya");
     const body = String(
       payload?.body || "Maudhui mapya yamechapishwa sasa hivi. Gusa kuangalia!"
@@ -37,7 +173,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       dispatchedAt: new Date().toISOString(),
-      recipientsCount: subscribers.size,
+      recipientsCount: currentMap.size,
       notification: { title, body, url },
     });
   } catch {
@@ -49,8 +185,19 @@ export async function POST(req: Request) {
 }
 
 export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    totalSubscribers: subscribers.size,
-  });
+  try {
+    const kv = await getPushKv();
+    const currentMap = await readSubscribers();
+    return NextResponse.json({
+      ok: true,
+      persistent: Boolean(kv),
+      totalSubscribers: currentMap.size,
+    });
+  } catch {
+    return NextResponse.json({
+      ok: true,
+      persistent: false,
+      totalSubscribers: memorySubscribers.size,
+    });
+  }
 }
