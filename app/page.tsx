@@ -203,7 +203,7 @@ function parseExactPrice(price?: string): number {
 function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
   const raw = (cat || "Single movie").trim();
   const lower = raw.toLowerCase();
-  if (lower === "single movie") return isEn ? "Single Movie" : "Filamu Moja";
+  if (lower === "single movie") return "Single Movie";
   if (lower === "season") return isEn ? "Season" : "Season";
   if (lower === "bongo movie") return isEn ? "Bongo Movie" : "Bongo Movie";
   if (lower === "simulizi") return isEn ? "Audio Story" : "Simulizi";
@@ -234,7 +234,7 @@ function getSyncedMovieViews(movie: MovieItem): number {
 
 const DEFAULT_SETTINGS: SiteSettings = {
   siteName: "MOVIE KITONGA",
-  tagline: "Movies, Seasons, Stories & Cartoons",
+  tagline: "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo",
   siteLogo: DEFAULT_LOGO_PATH,
   language: "en",
   customAdsEnabled: true,
@@ -857,10 +857,8 @@ export default function HomePage() {
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.documentElement.lang = settings.language;
-    document.title = isEn
-      ? `${siteTitle} — Movies, Seasons, Stories & Cartoons`
-      : `${siteTitle} — Filamu, Season, Simulizi & Cartoon`;
-  }, [settings.language, isEn, siteTitle]);
+    document.title = `${siteTitle} — Single Movie, Season, Simulizi & Cartoon`;
+  }, [settings.language, siteTitle]);
 
   const handleToggleLanguage = () => {
     const nextLang: "sw" | "en" = settings.language === "en" ? "sw" : "en";
@@ -1355,14 +1353,6 @@ export default function HomePage() {
     ? activeOrder?.amount ?? parseExactPrice(activeMovie.price)
     : 1500;
 
-  const canPlayTeaserOnly = Boolean(
-    activeMovie &&
-      isCurrentMoviePaid &&
-      !isCurrentMovieUnlocked &&
-      playerMode === "TEASER" &&
-      activeMovie.teaserUrl
-  );
-
   const heroMovie =
     activeMovie ||
     bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] ||
@@ -1600,9 +1590,7 @@ export default function HomePage() {
                   }`}
                 >
                   {settings.tagline ||
-                    (isEn
-                      ? "Movies, Seasons, Stories & Cartoons"
-                      : "Filamu, Season, Simulizi & Cartoon")}
+                    "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo"}
                 </p>
               </div>
             </div>
@@ -1724,8 +1712,8 @@ export default function HomePage() {
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               isEn
-                ? "Search movies, seasons, stories..."
-                : "Tafuta filamu, season, simulizi..."
+                ? "Search Single Movie, Season, Simulizi, Cartoon..."
+                : "Tafuta Single Movie, Season, Simulizi, Cartoon..."
             }
             className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
               darkMode
@@ -1742,7 +1730,7 @@ export default function HomePage() {
                 value: "Season",
               },
               {
-                label: isEn ? "Single Movie" : "Filamu Moja",
+                label: "Single Movie",
                 value: "Single movie",
               },
               {
@@ -2768,7 +2756,7 @@ export default function HomePage() {
                 <p>
                   {isEn
                     ? "VIP payments unlock designated paid titles according to the displayed price and terms. Content availability, schedules, and prices may be updated from time to time."
-                    : "Malipo ya VIP hufungua maudhui yaliyotengwa kulingana na bei na masharti yanayoonekana. Upatikanaji wa filamu, season, simulizi, cartoon, na bei unaweza kubadilika mara kwa mara."}
+                    : "Malipo ya VIP hufungua maudhui yaliyotengwa kulingana na bei na masharti yanayoonekana. Upatikanaji wa Single Movie, Season, Simulizi, Cartoon, na bei unaweza kubadilika mara kwa mara."}
                 </p>
                 <p>
                   {isEn
