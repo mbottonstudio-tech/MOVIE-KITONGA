@@ -1,8 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { makeMovieSlug } from "../lib/slug";
 import MovieEngagementBox, {
   EngagementStatsSnapshot,
   formatShortCount,
@@ -2488,19 +2486,6 @@ export default function HomePage() {
                             {formatShortCount(viewsCount)}{" "}
                             {isEn ? "VIEWS" : "WATAZAMAJI"}
                           </span>
-                        </div>
-                        <div className="pt-1">
-                          <Link
-                            href={`/movie/${makeMovieSlug(movie)}`}
-                            onClick={(e) => e.stopPropagation()}
-                            className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
-                              darkMode
-                                ? "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                                : "bg-amber-200/70 text-amber-900 hover:bg-amber-300/70"
-                            }`}
-                          >
-                            {isEn ? "Direct Link ↗" : "Link yake ↗"}
-                          </Link>
                         </div>
                       </div>
                     </article>
