@@ -1,20 +1,44 @@
 import { NextResponse } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 const KV_POSTS_KEY = "movie_kitonga_posts_v1";
 const LEGACY_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
 const memoryPosts: Record<string, unknown>[] = [];
 
-function getKv() {
+type KvLike = {
+  get: (key: string, opts?: { type?: "text" | "json" }) => Promise<unknown>;
+  put: (key: string, value: string) => Promise<void>;
+};
+
+function getKv(): KvLike | null {
+  try {
+    const ctx = getCloudflareContext({ async: false }) as {
+      env?: Record<string, unknown>;
+    };
+    const kvFromCtx = ctx?.env?.MOVIE_KITONGA_KV as KvLike | undefined;
+    if (
+      kvFromCtx &&
+      typeof kvFromCtx.get === "function" &&
+      typeof kvFromCtx.put === "function"
+    ) {
+      return kvFromCtx;
+    }
+  } catch {
+    // Endelea kujaribu vyanzo vingine vya env
+  }
+
   const g = globalThis as Record<string, unknown>;
   const env = (g.env && typeof g.env === "object" ? g.env : g) as Record<
     string,
     unknown
   >;
-  const kv = env.MOVIE_KITONGA_KV as
-    | {
-        get: (key: string, opts?: { type?: "text" | "json" }) => Promise<unknown>;
-        put: (key: string, value: string) => Promise<void>;
-      }
+  const procEnv =
+    typeof process !== "undefined" && process.env
+      ? (process.env as Record<string, unknown>)
+      : {};
+
+  const kv = (env.MOVIE_KITONGA_KV || procEnv.MOVIE_KITONGA_KV) as
+    | KvLike
     | undefined;
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
     return kv;
@@ -43,8 +67,54 @@ function extractPosts(raw: unknown): Record<string, unknown>[] {
           Boolean(item && typeof item === "object")
       );
     }
+    if (Array.isArray(obj.data)) {
+      return obj.data.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === "object")
+      );
+    }
   }
   return [];
+}
+
+function postKey(item: Record<string, unknown>): string {
+  const id = item.id !== undefined && item.id !== null ? String(item.id).trim() : "";
+  if (id) return `id:${id.toLowerCase()}`;
+  const title = String(item.title || item.name || "")
+    .trim()
+    .toLowerCase();
+  return title ? `title:${title}` : "";
+}
+
+function mergePosts(
+  primaryList: Record<string, unknown>[],
+  secondaryList: Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const map = new Map<string, Record<string, unknown>>();
+  const orderedKeys: string[] = [];
+
+  const addItem = (item: Record<string, unknown>) => {
+    const key = postKey(item) || `idx_${orderedKeys.length}_${Math.random()}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, item);
+      orderedKeys.push(key);
+    } else {
+      map.set(key, {
+        ...existing,
+        ...item,
+        videoUrl: item.videoUrl || item.video_url || existing.videoUrl || existing.video_url,
+        teaserUrl: item.teaserUrl || item.teaser_url || existing.teaserUrl || existing.teaser_url,
+        poster: item.poster || item.thumbnail || existing.poster || existing.thumbnail,
+        description: item.description || existing.description,
+      });
+    }
+  };
+
+  for (const item of primaryList) addItem(item);
+  for (const item of secondaryList) addItem(item);
+
+  return orderedKeys.map((k) => map.get(k)!).filter(Boolean);
 }
 
 async function fetchLegacyPosts(): Promise<Record<string, unknown>[]> {
@@ -60,36 +130,34 @@ async function fetchLegacyPosts(): Promise<Record<string, unknown>[]> {
 
 async function loadPosts(seedIfEmpty = true): Promise<Record<string, unknown>[]> {
   const kv = getKv();
+  let storedList: Record<string, unknown>[] = [];
+
   if (kv) {
     try {
       const saved = await kv.get(KV_POSTS_KEY, { type: "json" });
-      const list = extractPosts(saved);
-      if (list.length > 0) {
-        return list;
-      }
+      storedList = extractPosts(saved);
     } catch {
-      // Endelea na seed au fallback
+      storedList = [];
     }
-
-    if (seedIfEmpty) {
-      const seeded = await fetchLegacyPosts();
-      if (seeded.length > 0) {
-        await kv.put(KV_POSTS_KEY, JSON.stringify(seeded));
-        return seeded;
-      }
-    }
-    return [];
+  } else if (memoryPosts.length > 0) {
+    storedList = [...memoryPosts];
   }
 
-  if (memoryPosts.length > 0) return memoryPosts;
-  if (seedIfEmpty) {
-    const seeded = await fetchLegacyPosts();
-    if (seeded.length > 0) {
-      memoryPosts.splice(0, memoryPosts.length, ...seeded);
-      return seeded;
+  if (!seedIfEmpty) {
+    return storedList;
+  }
+
+  const legacyList = await fetchLegacyPosts();
+  const merged = mergePosts(storedList, legacyList);
+
+  if (merged.length > 0) {
+    memoryPosts.splice(0, memoryPosts.length, ...merged);
+    if (kv && merged.length > storedList.length) {
+      await kv.put(KV_POSTS_KEY, JSON.stringify(merged)).catch(() => {});
     }
   }
-  return [];
+
+  return merged;
 }
 
 async function savePosts(list: Record<string, unknown>[]) {
@@ -122,17 +190,26 @@ export async function POST(req: Request) {
     const body = (await req.json()) as Record<string, unknown>;
     const bulkList = extractPosts(body);
 
-    if (
-      bulkList.length > 0 ||
-      Array.isArray(body?.posts) ||
-      Array.isArray(body?.movies)
-    ) {
-      const saved = await savePosts(bulkList);
+    if (Array.isArray(body?.posts) || Array.isArray(body?.movies)) {
+      if (bulkList.length === 0) {
+        const existing = await loadPosts(true);
+        return NextResponse.json({
+          ok: true,
+          persistent: Boolean(getKv()),
+          posts: existing,
+          total: existing.length,
+          ignoredEmptyOverwrite: true,
+        });
+      }
+
+      const existing = await loadPosts(false);
+      const mergedBulk = mergePosts(bulkList, existing);
+      const saved = await savePosts(mergedBulk);
       return NextResponse.json({
         ok: true,
         persistent: saved,
-        posts: bulkList,
-        total: bulkList.length,
+        posts: mergedBulk,
+        total: mergedBulk.length,
       });
     }
 
@@ -150,7 +227,7 @@ export async function POST(req: Request) {
         : -1;
       const updated =
         idx >= 0
-          ? current.map((item, i) => (i === idx ? record : item))
+          ? current.map((item, i) => (i === idx ? { ...item, ...record } : item))
           : [record, ...current];
 
       const saved = await savePosts(updated);
