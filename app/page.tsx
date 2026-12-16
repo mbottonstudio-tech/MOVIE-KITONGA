@@ -129,6 +129,7 @@ const HOSTING_POSTS_ENDPOINTS = [
   "/api/posts",
 ];
 
+const POSTS_CACHE_STORAGE_KEY = "movie_kitonga_posts_cache_v1";
 const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
 const ADULT_ROTATION_KEY = "movie_kitonga_adult_rotation_v1";
 const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
@@ -404,6 +405,26 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
+function loadCachedMovies(): MovieItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(POSTS_CACHE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? normalizeMovies(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedMovies(list: MovieItem[]) {
+  if (typeof window === "undefined" || !Array.isArray(list) || list.length === 0)
+    return;
+  try {
+    localStorage.setItem(POSTS_CACHE_STORAGE_KEY, JSON.stringify(list));
+  } catch {}
+}
+
 async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
   for (const endpoint of HOSTING_POSTS_ENDPOINTS) {
     try {
@@ -412,6 +433,7 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
       const data = await res.json();
       const parsed = normalizeMovies(data);
       if (parsed.length > 0) {
+        saveCachedMovies(parsed);
         return parsed;
       }
     } catch {
@@ -659,7 +681,7 @@ function buildQuestionSet(step: number) {
 }
 
 export default function HomePage() {
-  const [movies, setMovies] = useState<MovieItem[]>([]);
+  const [movies, setMovies] = useState<MovieItem[]>(() => loadCachedMovies());
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [logoSrc, setLogoSrc] = useState<string>(DEFAULT_LOGO_PATH);
@@ -697,6 +719,8 @@ export default function HomePage() {
   const verifyPollRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
+  const loadedSourceRef = useRef<string>("");
+  const isFetchingMoviesRef = useRef<boolean>(false);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
@@ -806,63 +830,83 @@ export default function HomePage() {
   );
 
   const syncFromPermanentHost = useCallback(async () => {
-    const loadedSettings = loadSiteSettings();
-    setSettings(loadedSettings);
-    const resolvedLogo =
-      resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
-    setLogoSrc(resolvedLogo);
-    document.documentElement.lang = loadedSettings.language;
+    if (isFetchingMoviesRef.current) return;
+    isFetchingMoviesRef.current = true;
 
-    const savedQuality = loadPreferredQuality();
-    setSelectedQualityLabel(savedQuality);
-    if (savedQuality === "4K" || savedQuality === "2160p")
-      setSelectedQualityLevel(-2160);
-    else if (savedQuality === "1080p") setSelectedQualityLevel(-1080);
-    else if (savedQuality === "720p") setSelectedQualityLevel(-720);
-    else if (savedQuality === "480p") setSelectedQualityLevel(-480);
-    else if (savedQuality === "360p") setSelectedQualityLevel(-360);
-    else setSelectedQualityLevel(-1);
+    try {
+      const loadedSettings = loadSiteSettings();
+      setSettings(loadedSettings);
+      const resolvedLogo =
+        resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+      setLogoSrc(resolvedLogo);
+      document.documentElement.lang = loadedSettings.language;
 
-    const savedMember = loadMemberAccount();
-    setMemberAccount(savedMember);
+      const savedQuality = loadPreferredQuality();
+      setSelectedQualityLabel(savedQuality);
+      if (savedQuality === "4K" || savedQuality === "2160p")
+        setSelectedQualityLevel(-2160);
+      else if (savedQuality === "1080p") setSelectedQualityLevel(-1080);
+      else if (savedQuality === "720p") setSelectedQualityLevel(-720);
+      else if (savedQuality === "480p") setSelectedQualityLevel(-480);
+      else if (savedQuality === "360p") setSelectedQualityLevel(-360);
+      else setSelectedQualityLevel(-1);
 
-    let activePaidIds = loadPaidVideos();
-    if (savedMember) {
-      const vaults = loadMemberVaults();
-      const memberSavedIds =
-        vaults[savedMember.memberKey] || savedMember.paidIds || [];
-      activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
-      savePaidVideos(activePaidIds);
-    }
-    setPaidVideoIds(activePaidIds);
-    setPaymentOrders(loadPaymentOrders());
+      const savedMember = loadMemberAccount();
+      setMemberAccount(savedMember);
 
-    const remoteMovies = await fetchMoviesFromPermanentHost();
-    if (remoteMovies && remoteMovies.length > 0) {
-      setMovies(remoteMovies);
+      let activePaidIds = loadPaidVideos();
+      if (savedMember) {
+        const vaults = loadMemberVaults();
+        const memberSavedIds =
+          vaults[savedMember.memberKey] || savedMember.paidIds || [];
+        activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
+        savePaidVideos(activePaidIds);
+      }
+      setPaidVideoIds(activePaidIds);
+      setPaymentOrders(loadPaymentOrders());
 
-      setSelectedMovie((prev) => {
-        if (!prev) return null;
-        const matched = remoteMovies.find(
-          (m) => String(m.id) === String(prev.id)
-        );
-        return matched ? { ...prev, ...matched } : prev;
-      });
+      const remoteMovies = await fetchMoviesFromPermanentHost();
+      if (remoteMovies && remoteMovies.length > 0) {
+        setMovies(remoteMovies);
 
-      setViewsMap((prev) => {
-        const next: Record<string, number> = { ...prev };
-        for (const m of remoteMovies) {
-          const key = String(m.id);
-          if (typeof next[key] !== "number") {
-            next[key] = getSyncedMovieViews(m);
+        setSelectedMovie((prev) => {
+          if (!prev) return null;
+          const matched = remoteMovies.find(
+            (m) => String(m.id) === String(prev.id)
+          );
+          if (!matched) return prev;
+          return {
+            ...matched,
+            videoUrl: matched.videoUrl || prev.videoUrl,
+            teaserUrl: matched.teaserUrl || prev.teaserUrl,
+            embedUrl: matched.embedUrl || prev.embedUrl,
+            downloadUrl: matched.downloadUrl || prev.downloadUrl,
+            fileName: matched.fileName || prev.fileName,
+            poster: matched.poster || prev.poster,
+            episodes:
+              matched.episodes && matched.episodes.length > 0
+                ? matched.episodes
+                : prev.episodes,
+          };
+        });
+
+        setViewsMap((prev) => {
+          const next: Record<string, number> = { ...prev };
+          for (const m of remoteMovies) {
+            const key = String(m.id);
+            if (typeof next[key] !== "number") {
+              next[key] = getSyncedMovieViews(m);
+            }
           }
-        }
-        return next;
-      });
-    }
+          return next;
+        });
+      }
 
-    if (savedMember?.memberKey) {
-      syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
+      if (savedMember?.memberKey) {
+        syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
+      }
+    } finally {
+      isFetchingMoviesRef.current = false;
     }
   }, [syncRemoteMemberVault]);
 
@@ -877,7 +921,7 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromPermanentHost, 20000);
+    const syncTimer = window.setInterval(syncFromPermanentHost, 30000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
@@ -1172,6 +1216,7 @@ export default function HomePage() {
       ensureOrderForMovie(movie);
     }
 
+    loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisodeUrl("");
 
@@ -1481,20 +1526,43 @@ export default function HomePage() {
   useEffect(() => {
     const videoEl = videoElementRef.current;
 
+    if (!activeVideoSrc) {
+      loadedSourceRef.current = "";
+      if (hlsInstanceRef.current) {
+        hlsInstanceRef.current.destroy();
+        hlsInstanceRef.current = null;
+      }
+      setQualityOptions(FALLBACK_QUALITY_BUTTONS);
+      return;
+    }
+
+    if (!videoEl || typeof window === "undefined") {
+      return;
+    }
+
+    const sourceKey = `${activeVideoSrc}::${playTick}`;
+    const alreadyLoadedSameUrl =
+      loadedSourceRef.current.startsWith(`${activeVideoSrc}::`) &&
+      (videoEl.src || hlsInstanceRef.current);
+
+    if (alreadyLoadedSameUrl && loadedSourceRef.current === sourceKey) {
+      if (autoPlayRequested && videoEl.paused) {
+        videoEl.play().catch(() => {});
+        setAutoPlayRequested(false);
+      }
+      return;
+    }
+
+    loadedSourceRef.current = sourceKey;
+
     if (hlsInstanceRef.current) {
       hlsInstanceRef.current.destroy();
       hlsInstanceRef.current = null;
     }
 
+    let cancelled = false;
     const preferredLabel = loadPreferredQuality();
     setSelectedQualityLabel(preferredLabel);
-
-    if (!videoEl || !activeVideoSrc || typeof window === "undefined") {
-      setQualityOptions(FALLBACK_QUALITY_BUTTONS);
-      return;
-    }
-
-    let cancelled = false;
     const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
     const shouldAutoPlay = autoPlayRequested || Boolean(activeUnlockedUrl);
 
@@ -1565,6 +1633,7 @@ export default function HomePage() {
 
         if (shouldAutoPlay) {
           videoEl.play().catch(() => {});
+          setAutoPlayRequested(false);
         }
       });
     };
@@ -1577,9 +1646,9 @@ export default function HomePage() {
         videoEl.src = activeVideoSrc;
         videoEl.preload = "metadata";
         videoEl.load();
-        setQualityOptions(FALLBACK_QUALITY_BUTTONS);
         if (shouldAutoPlay) {
           videoEl.play().catch(() => {});
+          setAutoPlayRequested(false);
         }
       } else {
         const existingScript = document.querySelector(
@@ -1623,15 +1692,12 @@ export default function HomePage() {
 
       if (shouldAutoPlay) {
         videoEl.play().catch(() => {});
+        setAutoPlayRequested(false);
       }
     }
 
     return () => {
       cancelled = true;
-      if (hlsInstanceRef.current) {
-        hlsInstanceRef.current.destroy();
-        hlsInstanceRef.current = null;
-      }
     };
   }, [activeVideoSrc, playTick, autoPlayRequested, activeUnlockedUrl]);
 
@@ -2341,6 +2407,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
                   }}
