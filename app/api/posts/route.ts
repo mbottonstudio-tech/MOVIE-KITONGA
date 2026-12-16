@@ -192,7 +192,14 @@ function parsePostsArray(rawList: unknown): AdminPost[] {
       items.push(normalizePost(entry));
     }
   }
-  return items;
+  return items.sort((a, b) => {
+    const timeA = Date.parse(a.createdAt);
+    const timeB = Date.parse(b.createdAt);
+    if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
+      return timeB - timeA;
+    }
+    return 0;
+  });
 }
 
 export async function GET() {
