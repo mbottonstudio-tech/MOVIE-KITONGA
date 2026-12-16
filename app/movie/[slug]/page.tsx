@@ -1,7 +1,6 @@
-"use client";
-
-import React, { Suspense, useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { headers } from "next/headers";
 
 type MovieItem = {
   id: string | number;
@@ -78,94 +77,91 @@ function resolveMediaUrl(raw?: string): string {
   return `${R2_PUBLIC_BASE}/${cleanKey.replace(/#/g, "%23")}`;
 }
 
-function MovieDetailContent() {
-  const params = useParams<{ slug: string }>();
-  const slug = params?.slug || "";
+async function getSiteOrigin(): Promise<string> {
+  try {
+    const h = await headers();
+    const host = h.get("x-forwarded-host") || h.get("host") || "";
+    const proto = h.get("x-forwarded-proto") || "https";
+    if (host) return `${proto}://${host}`;
+  } catch {}
+  return "https://moviekitonga.com";
+}
 
-  const [movie, setMovie] = useState<MovieItem | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<"MAIN" | "TEASER">("MAIN");
+async function fetchPublishedMovieBySlug(slug: string): Promise<MovieItem | null> {
+  if (!slug) return null;
+  try {
+    const origin = await getSiteOrigin();
+    const res = await fetch(`${origin}/api/posts`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const list: MovieItem[] = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.posts)
+      ? data.posts
+      : Array.isArray(data?.movies)
+      ? data.movies
+      : [];
 
-  useEffect(() => {
-    let active = true;
+    const published = list.filter((item) => {
+      const st = String(item.status || "PUBLISHED").toUpperCase();
+      return st !== "PRIVATE" && st !== "DRAFT";
+    });
 
-    async function loadMovie() {
-      setLoading(true);
-      try {
-        const res = await fetch("/api/posts", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          const list: MovieItem[] = Array.isArray(data)
-            ? data
-            : Array.isArray(data?.posts)
-            ? data.posts
-            : Array.isArray(data?.movies)
-            ? data.movies
-            : [];
-
-          const published = list.filter((item) => {
-            const st = String(item.status || "PUBLISHED").toUpperCase();
-            return st !== "PRIVATE" && st !== "DRAFT";
-          });
-
-          const found =
-            published.find((item) => matchesMovieSlug(item, slug)) || null;
-
-          if (active) {
-            setMovie(found);
-            if (
-              found &&
-              String(found.access || "").toLowerCase() === "vip" &&
-              found.teaserUrl
-            ) {
-              setMode("TEASER");
-            } else {
-              setMode("MAIN");
-            }
-          }
-        }
-      } catch {
-        if (active) setMovie(null);
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    if (slug) {
-      loadMovie();
-    } else {
-      setLoading(false);
-    }
-
-    return () => {
-      active = false;
-    };
-  }, [slug]);
-
-  useEffect(() => {
-    if (movie?.title) {
-      document.title = `${movie.title} — MOVIE KITONGA`;
-    }
-  }, [movie]);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-200 flex items-center justify-center p-4 text-xs">
-        Inapakia taarifa za movie...
-      </div>
-    );
+    return published.find((item) => matchesMovieSlug(item, slug)) || null;
+  } catch {
+    return null;
   }
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  const movie = await fetchPublishedMovieBySlug(slug);
+
+  if (!movie) {
+    return {
+      title: "Movie haikupatikana — MOVIE KITONGA",
+      description: "Angalia filamu, season, simulizi, na cartoon kwenye MOVIE KITONGA.",
+    };
+  }
+
+  const desc =
+    (movie.description || "").trim() ||
+    `Tazama ${movie.title}${movie.year ? ` (${movie.year})` : ""} kwenye MOVIE KITONGA.`;
+  const poster = resolveMediaUrl(movie.poster);
+
+  return {
+    title: `${movie.title} — MOVIE KITONGA`,
+    description: desc,
+    openGraph: {
+      title: `${movie.title} — MOVIE KITONGA`,
+      description: desc,
+      images: poster ? [poster] : undefined,
+    },
+  };
+}
+
+export default async function MovieDetailPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const movie = await fetchPublishedMovieBySlug(slug);
 
   if (!movie) {
     return (
       <div className="min-h-screen bg-zinc-950 text-zinc-200 flex flex-col items-center justify-center gap-3 p-4 text-center">
         <p className="text-sm font-bold">Movie haikupatikana.</p>
-        <a
+        <Link
           href="/"
           className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-amber-400"
         >
           Rudi Mwanzo
-        </a>
+        </Link>
       </div>
     );
   }
@@ -173,12 +169,9 @@ function MovieDetailContent() {
   const isVip = ["vip", "paid"].includes(
     String(movie.access || "Free").toLowerCase()
   );
-  const videoRaw =
-    isVip && mode === "TEASER"
-      ? movie.teaserUrl || ""
-      : mode === "TEASER" && movie.teaserUrl
-      ? movie.teaserUrl
-      : movie.videoUrl || movie.embedUrl || "";
+  const videoRaw = isVip
+    ? movie.teaserUrl || ""
+    : movie.videoUrl || movie.embedUrl || movie.teaserUrl || "";
   const videoSrc = resolveMediaUrl(videoRaw);
   const posterSrc = resolveMediaUrl(movie.poster);
 
@@ -186,12 +179,12 @@ function MovieDetailContent() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-5">
       <div className="mx-auto max-w-4xl space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <a
+          <Link
             href="/"
             className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-amber-400 hover:bg-zinc-800"
           >
             ← MOVIE KITONGA
-          </a>
+          </Link>
           <span className="rounded-md bg-amber-500/15 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-300">
             {movie.category || "Single movie"}{" "}
             {movie.year ? `· ${movie.year}` : ""}
@@ -218,35 +211,6 @@ function MovieDetailContent() {
           )}
         </div>
 
-        {movie.teaserUrl && (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setMode("TEASER")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
-                mode === "TEASER"
-                  ? "bg-amber-500 text-black"
-                  : "bg-zinc-800 text-zinc-200"
-              }`}
-            >
-              Teaser
-            </button>
-            {!isVip && (
-              <button
-                type="button"
-                onClick={() => setMode("MAIN")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
-                  mode === "MAIN"
-                    ? "bg-amber-500 text-black"
-                    : "bg-zinc-800 text-zinc-200"
-                }`}
-              >
-                Full Video
-              </button>
-            )}
-          </div>
-        )}
-
         {movie.description && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-1">
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
@@ -259,19 +223,5 @@ function MovieDetailContent() {
         )}
       </div>
     </div>
-  );
-}
-
-export default function MovieDetailPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-zinc-950 text-zinc-200 flex items-center justify-center p-4 text-xs">
-          Inapakia taarifa za movie...
-        </div>
-      }
-    >
-      <MovieDetailContent />
-    </Suspense>
   );
 }
