@@ -1,32 +1,33 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
+const LOGO_URL = "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png";
 
 export const metadata: Metadata = {
-  title: "MOVIE KITONGA · Filamu, Season, Simulizi & Cartoon",
+  title: "MOVIE KITONGA — Single Movie, Season, Simulizi & Cartoon",
   description:
-    "Tazama filamu, season, simulizi, cartoon, na maudhui ya VIP kwenye MOVIE KITONGA.",
+    "Furahia Single Movie, Season za kusisimua, Simulizi zenye mguso, Cartoon na VIP kwa ubora wa 4K. Tazama au pakua kwa haraka mahali popote, wakati wowote.",
+  icons: {
+    icon: LOGO_URL,
+    shortcut: LOGO_URL,
+    apple: LOGO_URL,
+  },
+  openGraph: {
+    title: "MOVIE KITONGA — Single Movie, Season, Simulizi & Cartoon",
+    description:
+      "Furahia Single Movie, Season za kusisimua, Simulizi zenye mguso, Cartoon na VIP kwa ubora wa 4K. Tazama au pakua kwa haraka mahali popote, wakati wowote.",
+    images: [{ url: LOGO_URL }],
+  },
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
-    <html
-      lang="sw"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">
-        {children}
-      </body>
+    <html lang="en">
+      <body>{children}</body>
     </html>
   );
 }
