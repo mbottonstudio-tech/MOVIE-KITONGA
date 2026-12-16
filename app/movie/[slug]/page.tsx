@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 
@@ -59,7 +59,7 @@ function getPlayableSource(movie: MovieRecord): string {
   return "";
 }
 
-export default function MovieDetailPage() {
+function MovieDetailContent() {
   const params = useParams<{ slug?: string }>();
   const rawSlug = params?.slug ? decodeURIComponent(String(params.slug)) : "";
 
@@ -92,7 +92,6 @@ export default function MovieDetailPage() {
       const target = toSlug(rawSlug);
       let list: MovieRecord[] = [];
 
-      // 1. Kwanza soma kutoka API ya kudumu ya tovuti (/api/posts -> MOVIE_KITONGA_KV)
       try {
         const res = await fetch(API_POSTS_ENDPOINT, { cache: "no-store" });
         if (res.ok) {
@@ -103,12 +102,9 @@ export default function MovieDetailPage() {
         // Endelea kujaribu chanzo cha pili
       }
 
-      // 2. Kama bado hakuna data, chukua kutoka chanzo cha pamoja cha media.moviekitonga.com
       if (list.length === 0) {
         try {
-          const res = await fetch(FALLBACK_POSTS_ENDPOINT, {
-            cache: "no-store",
-          });
+          const res = await fetch(FALLBACK_POSTS_ENDPOINT, { cache: "no-store" });
           if (res.ok) {
             const data = await res.json();
             list = extractMovies(data);
@@ -162,9 +158,7 @@ export default function MovieDetailPage() {
         WebkitUserSelect: "none",
       }}
     >
-      <main
-        style={{ maxWidth: "920px", margin: "0 auto", padding: "24px 16px" }}
-      >
+      <main style={{ maxWidth: "920px", margin: "0 auto", padding: "24px 16px" }}>
         <div style={{ marginBottom: "16px" }}>
           <Link
             href="/"
@@ -200,13 +194,7 @@ export default function MovieDetailPage() {
           </div>
         ) : (
           <article>
-            <h1
-              style={{
-                fontSize: "1.75rem",
-                fontWeight: 700,
-                marginBottom: "6px",
-              }}
-            >
+            <h1 style={{ fontSize: "1.75rem", fontWeight: 700, marginBottom: "6px" }}>
               {title}
             </h1>
             <p style={{ color: "#94a3b8", marginBottom: "16px" }}>{category}</p>
@@ -270,5 +258,26 @@ export default function MovieDetailPage() {
         )}
       </main>
     </div>
+  );
+}
+
+export default function MovieDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <div
+          style={{
+            minHeight: "100vh",
+            background: "#090d16",
+            color: "#cbd5e1",
+            padding: "24px",
+          }}
+        >
+          Inapakia filamu...
+        </div>
+      }
+    >
+      <MovieDetailContent />
+    </Suspense>
   );
 }
