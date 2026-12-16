@@ -1,344 +1,245 @@
 import { NextResponse } from "next/server";
 
-export type EpisodeItem = {
-  id: string;
-  title: string;
-  url: string;
-  access?: "Free" | "VIP";
-  price?: string;
-  paymentLink?: string;
+export type PostRecord = Record<string, unknown> & {
+  id?: string | number;
+  title?: string;
+  status?: string;
 };
 
-export type AdminPost = {
-  id: string;
-  title: string;
-  season: string;
-  year: string;
-  access: "Free" | "VIP";
-  status: "PUBLISHED" | "DRAFT";
-  category: string;
-  paymentLink: string;
-  price: string;
-  poster: string;
-  videoUrl: string;
-  teaserUrl: string;
-  description: string;
-  featuredTop: boolean;
-  episodes: EpisodeItem[];
-  createdAt: string;
+const KV_POSTS_KEY = "movie_kitonga_posts_v1";
+const LEGACY_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
+
+const memoryFallback = {
+  posts: [] as PostRecord[],
 };
 
-const NO_STORE_HEADERS = {
-  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+type KvNamespaceLike = {
+  get: (key: string, options?: { type?: "text" | "json" }) => Promise<unknown>;
+  put: (key: string, value: string) => Promise<void>;
 };
 
-const TRUEHOST_POSTS_API_URL =
-  process.env.TRUEHOST_POSTS_API_URL?.trim() ||
-  "https://media.moviekitonga.com/api/posts.php";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object");
-}
-
-function normalizeEpisodes(
-  rawEpisodes: unknown,
-  fallbackAccess: "Free" | "VIP" = "Free",
-  fallbackPrice = "",
-  fallbackPaymentLink = ""
-): EpisodeItem[] {
-  if (!Array.isArray(rawEpisodes)) return [];
-
-  const result: EpisodeItem[] = [];
-  for (let i = 0; i < rawEpisodes.length; i++) {
-    const rawEp: unknown = rawEpisodes[i];
-    if (!isRecord(rawEp)) continue;
-
-    const rawAccess = rawEp["access"];
-    const access: "Free" | "VIP" =
-      rawAccess === "VIP"
-        ? "VIP"
-        : rawAccess === "Free"
-        ? "Free"
-        : fallbackAccess;
-
-    const rawPrice = rawEp["price"];
-    const price =
-      typeof rawPrice === "string" && rawPrice.trim()
-        ? rawPrice.trim()
-        : access === "VIP"
-        ? fallbackPrice
-        : "";
-
-    const rawPaymentLink = rawEp["paymentLink"];
-    const paymentLink =
-      typeof rawPaymentLink === "string" && rawPaymentLink.trim()
-        ? rawPaymentLink.trim()
-        : access === "VIP"
-        ? fallbackPaymentLink
-        : "";
-
-    const rawId = rawEp["id"];
-    const rawTitle = rawEp["title"];
-    const rawUrl = rawEp["url"];
-
-    result.push({
-      id:
-        rawId !== undefined && rawId !== null
-          ? String(rawId)
-          : `${Date.now()}-${i + 1}`,
-      title:
-        typeof rawTitle === "string" && rawTitle.trim()
-          ? rawTitle
-          : `Episode ${i + 1}`,
-      url: typeof rawUrl === "string" ? rawUrl : "",
-      access,
-      price,
-      paymentLink,
-    });
+async function getPostsKv(): Promise<KvNamespaceLike | null> {
+  try {
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const ctx = await getCloudflareContext({ async: true });
+    const env = (ctx?.env || {}) as Record<string, unknown>;
+    const candidate = env.MOVIE_KITONGA_KV || env.POSTS_KV || env.KV;
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      typeof (candidate as KvNamespaceLike).get === "function" &&
+      typeof (candidate as KvNamespaceLike).put === "function"
+    ) {
+      return candidate as KvNamespaceLike;
+    }
+  } catch {
+    // Mazingira yasiyo na Cloudflare context ya OpenNext
   }
 
-  return result;
+  const globalEnv = (globalThis as Record<string, unknown>)
+    .MOVIE_KITONGA_KV as KvNamespaceLike | undefined;
+  if (
+    globalEnv &&
+    typeof globalEnv.get === "function" &&
+    typeof globalEnv.put === "function"
+  ) {
+    return globalEnv;
+  }
+
+  return null;
 }
 
-function normalizePost(rawInput: unknown): AdminPost {
-  const src: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
+function parsePostsArray(raw: unknown): PostRecord[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is PostRecord =>
+      Boolean(item && typeof item === "object")
+    );
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.posts)) {
+      return obj.posts.filter((item): item is PostRecord =>
+        Boolean(item && typeof item === "object")
+      );
+    }
+    if (Array.isArray(obj.movies)) {
+      return obj.movies.filter((item): item is PostRecord =>
+        Boolean(item && typeof item === "object")
+      );
+    }
+  }
+  return [];
+}
 
-  let nested: Record<string, unknown> = {};
-  if (typeof src["description"] === "string" && src["description"].trim().startsWith("{")) {
+async function fetchFromLegacySource(): Promise<PostRecord[]> {
+  try {
+    const res = await fetch(LEGACY_POSTS_URL, {
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return parsePostsArray(data);
+  } catch {
+    return [];
+  }
+}
+
+async function readStoredPosts(seedIfEmpty = true): Promise<PostRecord[]> {
+  const kv = await getPostsKv();
+  if (kv) {
     try {
-      const parsedDesc: unknown = JSON.parse(src["description"]);
-      if (isRecord(parsedDesc)) {
-        nested = parsedDesc;
+      const saved = await kv.get(KV_POSTS_KEY, { type: "json" });
+      const parsed = parsePostsArray(saved);
+      if (parsed.length > 0) {
+        memoryFallback.posts = parsed;
+        return parsed;
       }
     } catch {
-      nested = {};
+      try {
+        const textVal = await kv.get(KV_POSTS_KEY, { type: "text" });
+        if (typeof textVal === "string" && textVal.trim()) {
+          const parsedText = parsePostsArray(JSON.parse(textVal));
+          if (parsedText.length > 0) {
+            memoryFallback.posts = parsedText;
+            return parsedText;
+          }
+        }
+      } catch {}
+    }
+
+    if (seedIfEmpty) {
+      const seeded = await fetchFromLegacySource();
+      if (seeded.length > 0) {
+        await writeStoredPosts(seeded);
+        return seeded;
+      }
+    }
+    return [];
+  }
+
+  if (memoryFallback.posts.length > 0) {
+    return memoryFallback.posts;
+  }
+
+  if (seedIfEmpty) {
+    const seeded = await fetchFromLegacySource();
+    if (seeded.length > 0) {
+      memoryFallback.posts = seeded;
+      return seeded;
     }
   }
 
-  const pickString = (key: string, fallback = ""): string => {
-    const v1 = src[key];
-    if (typeof v1 === "string" && v1.trim()) return v1;
-    const v2 = nested[key];
-    if (typeof v2 === "string") return v2;
-    return typeof v1 === "string" ? v1 : fallback;
-  };
-
-  const rawAccess = pickString("access", "Free");
-  const access: "Free" | "VIP" = rawAccess === "VIP" ? "VIP" : "Free";
-
-  const price = pickString("price", "");
-  const paymentLink = pickString("paymentLink", "");
-
-  const rawId = src["id"] ?? nested["id"];
-  const id =
-    typeof rawId === "string" && rawId.trim()
-      ? rawId.trim()
-      : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-  const rawTitle = src["title"] ?? nested["title"];
-  const title =
-    typeof rawTitle === "string" && rawTitle.trim()
-      ? rawTitle.trim()
-      : "Untitled";
-
-  const rawStatus = pickString("status", "PUBLISHED");
-  const status: "PUBLISHED" | "DRAFT" =
-    rawStatus === "DRAFT" ? "DRAFT" : "PUBLISHED";
-
-  const rawCreatedAt =
-    pickString("createdAt", "") || pickString("created_at", "");
-  const createdAt = rawCreatedAt.trim()
-    ? rawCreatedAt.trim()
-    : new Date().toISOString();
-
-  const poster =
-    pickString("poster", "") || pickString("thumbnail_url", "");
-  const videoUrl =
-    pickString("videoUrl", "") || pickString("download_url", "");
-  const teaserUrl = pickString("teaserUrl", "");
-  const category = pickString("category", "");
-  const season = pickString("season", "");
-  const year = pickString("year", "");
-  const description = pickString("description", "");
-  const featuredTop = Boolean(src["featuredTop"] ?? nested["featuredTop"]);
-  const rawEpisodes = src["episodes"] ?? nested["episodes"];
-
-  return {
-    id,
-    title,
-    season,
-    year,
-    access,
-    status,
-    category,
-    paymentLink,
-    price,
-    poster,
-    videoUrl,
-    teaserUrl,
-    description,
-    featuredTop,
-    episodes: normalizeEpisodes(rawEpisodes, access, price, paymentLink),
-    createdAt,
-  };
+  return [];
 }
 
-function parsePostsArray(rawList: unknown): AdminPost[] {
-  if (!Array.isArray(rawList)) return [];
-  const items: AdminPost[] = [];
-  for (let i = 0; i < rawList.length; i++) {
-    const entry: unknown = rawList[i];
-    if (isRecord(entry)) {
-      items.push(normalizePost(entry));
-    }
+async function writeStoredPosts(posts: PostRecord[]): Promise<void> {
+  memoryFallback.posts = posts;
+  const kv = await getPostsKv();
+  if (kv) {
+    await kv.put(KV_POSTS_KEY, JSON.stringify(posts));
   }
-  return items.sort((a, b) => {
-    const timeA = Date.parse(a.createdAt);
-    const timeB = Date.parse(b.createdAt);
-    if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
-      return timeB - timeA;
-    }
-    return 0;
-  });
 }
 
 export async function GET() {
   try {
-    const res = await fetch(TRUEHOST_POSTS_API_URL, {
-      method: "GET",
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      return NextResponse.json(
-        {
-          posts: [],
-          persistent: false,
-          warning: errText || `Truehost GET error (${res.status})`,
+    const posts = await readStoredPosts(true);
+    return NextResponse.json(
+      { ok: true, posts, movies: posts },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
         },
-        { status: 502, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const data: unknown = await res.json();
-    const record = isRecord(data) ? data : {};
-    const posts = parsePostsArray(record["posts"]);
-
-    return NextResponse.json(
-      {
-        posts,
-        persistent: true,
-      },
-      { status: 200, headers: NO_STORE_HEADERS }
+      }
     );
-  } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Imeshindwa kusoma machapisho kutoka Truehost";
+  } catch {
     return NextResponse.json(
-      {
-        posts: [],
-        persistent: false,
-        warning: message,
-      },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { ok: false, error: "Failed to load posts", posts: [] },
+      { status: 500 }
     );
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(req: Request) {
   try {
-    const rawBody: unknown = await request.json();
-    const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
+    const body = (await req.json()) as Record<string, unknown>;
 
-    const res = await fetch(TRUEHOST_POSTS_API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
+    const incomingList = parsePostsArray(body);
+    if (
+      incomingList.length > 0 ||
+      Array.isArray(body?.posts) ||
+      Array.isArray(body?.movies)
+    ) {
+      await writeStoredPosts(incomingList);
+      return NextResponse.json({
+        ok: true,
+        posts: incomingList,
+        total: incomingList.length,
+      });
+    }
 
-    const data: unknown = await res.json().catch(() => ({}));
-    const record = isRecord(data) ? data : {};
+    if (body && typeof body === "object" && (body.title || body.id)) {
+      const current = await readStoredPosts(true);
+      const targetId =
+        body.id !== undefined && body.id !== null ? String(body.id) : "";
+      const record: PostRecord = {
+        ...body,
+        id: targetId || `post_${Date.now()}`,
+      };
 
-    if (!res.ok) {
-      const errMsg =
-        typeof record["error"] === "string"
-          ? record["error"]
-          : "Imeshindwa kuhifadhi chapisho kwenye Truehost";
-      return NextResponse.json(
-        { error: errMsg },
-        { status: res.status || 500, headers: NO_STORE_HEADERS }
-      );
+      const existingIndex = targetId
+        ? current.findIndex((item) => String(item.id) === targetId)
+        : -1;
+
+      const updated =
+        existingIndex >= 0
+          ? current.map((item, idx) => (idx === existingIndex ? record : item))
+          : [record, ...current];
+
+      await writeStoredPosts(updated);
+      return NextResponse.json({
+        ok: true,
+        post: record,
+        posts: updated,
+        total: updated.length,
+      });
     }
 
     return NextResponse.json(
-      {
-        ...(isRecord(record["post"])
-          ? { post: normalizePost(record["post"]) }
-          : {}),
-        posts: parsePostsArray(record["posts"]),
-        persistent: true,
-      },
-      { status: res.status === 201 ? 201 : 200, headers: NO_STORE_HEADERS }
+      { ok: false, error: "Invalid post payload" },
+      { status: 400 }
     );
-  } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Imeshindwa kutuma chapisho kwenda Truehost";
+  } catch {
     return NextResponse.json(
-      { error: message },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { ok: false, error: "Failed to save post" },
+      { status: 500 }
     );
   }
 }
 
-export async function DELETE(request: Request) {
+export async function DELETE(req: Request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const id = (searchParams.get("id") || "").trim();
-    const targetUrl = id
-      ? `${TRUEHOST_POSTS_API_URL}?id=${encodeURIComponent(id)}`
-      : TRUEHOST_POSTS_API_URL;
-
-    const res = await fetch(targetUrl, {
-      method: "DELETE",
-      cache: "no-store",
-    });
-
-    const data: unknown = await res.json().catch(() => ({}));
-    const record = isRecord(data) ? data : {};
-
-    if (!res.ok) {
-      const errMsg =
-        typeof record["error"] === "string"
-          ? record["error"]
-          : "Imeshindwa kufuta chapisho kwenye Truehost";
+    const url = new URL(req.url);
+    const idParam = url.searchParams.get("id") || "";
+    if (!idParam) {
       return NextResponse.json(
-        { error: errMsg },
-        { status: res.status || 500, headers: NO_STORE_HEADERS }
+        { ok: false, error: "Missing id parameter" },
+        { status: 400 }
       );
     }
 
+    const current = await readStoredPosts(true);
+    const filtered = current.filter((item) => String(item.id) !== idParam);
+    await writeStoredPosts(filtered);
+
+    return NextResponse.json({
+      ok: true,
+      posts: filtered,
+      total: filtered.length,
+    });
+  } catch {
     return NextResponse.json(
-      {
-        deletedId: record["deletedId"] ?? id,
-        posts: parsePostsArray(record["posts"]),
-        persistent: true,
-      },
-      { status: 200, headers: NO_STORE_HEADERS }
-    );
-  } catch (err) {
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Imeshindwa kufuta chapisho kwenye Truehost";
-    return NextResponse.json(
-      { error: message },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { ok: false, error: "Failed to delete post" },
+      { status: 500 }
     );
   }
 }
