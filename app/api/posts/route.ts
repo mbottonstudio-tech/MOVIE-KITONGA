@@ -34,7 +34,7 @@ const NO_STORE_HEADERS = {
 
 const TRUEHOST_POSTS_API_URL =
   process.env.TRUEHOST_POSTS_API_URL?.trim() ||
-  "https://moviekitonga.com/api-posts.php";
+  "https://media.moviekitonga.com/api/posts.php";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object");
@@ -103,53 +103,82 @@ function normalizeEpisodes(
 function normalizePost(rawInput: unknown): AdminPost {
   const src: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
 
-  const rawAccess = src["access"];
+  let nested: Record<string, unknown> = {};
+  if (typeof src["description"] === "string" && src["description"].trim().startsWith("{")) {
+    try {
+      const parsedDesc: unknown = JSON.parse(src["description"]);
+      if (isRecord(parsedDesc)) {
+        nested = parsedDesc;
+      }
+    } catch {
+      nested = {};
+    }
+  }
+
+  const pickString = (key: string, fallback = ""): string => {
+    const v1 = src[key];
+    if (typeof v1 === "string" && v1.trim()) return v1;
+    const v2 = nested[key];
+    if (typeof v2 === "string") return v2;
+    return typeof v1 === "string" ? v1 : fallback;
+  };
+
+  const rawAccess = pickString("access", "Free");
   const access: "Free" | "VIP" = rawAccess === "VIP" ? "VIP" : "Free";
 
-  const rawPrice = src["price"];
-  const price = typeof rawPrice === "string" ? rawPrice : "";
+  const price = pickString("price", "");
+  const paymentLink = pickString("paymentLink", "");
 
-  const rawPaymentLink = src["paymentLink"];
-  const paymentLink = typeof rawPaymentLink === "string" ? rawPaymentLink : "";
-
-  const rawId = src["id"];
+  const rawId = src["id"] ?? nested["id"];
   const id =
     typeof rawId === "string" && rawId.trim()
       ? rawId.trim()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-  const rawTitle = src["title"];
+  const rawTitle = src["title"] ?? nested["title"];
   const title =
     typeof rawTitle === "string" && rawTitle.trim()
       ? rawTitle.trim()
       : "Untitled";
 
-  const rawStatus = src["status"];
+  const rawStatus = pickString("status", "PUBLISHED");
   const status: "PUBLISHED" | "DRAFT" =
     rawStatus === "DRAFT" ? "DRAFT" : "PUBLISHED";
 
-  const rawCreatedAt = src["createdAt"];
-  const createdAt =
-    typeof rawCreatedAt === "string" && rawCreatedAt.trim()
-      ? rawCreatedAt
-      : new Date().toISOString();
+  const rawCreatedAt =
+    pickString("createdAt", "") || pickString("created_at", "");
+  const createdAt = rawCreatedAt.trim()
+    ? rawCreatedAt.trim()
+    : new Date().toISOString();
+
+  const poster =
+    pickString("poster", "") || pickString("thumbnail_url", "");
+  const videoUrl =
+    pickString("videoUrl", "") || pickString("download_url", "");
+  const teaserUrl = pickString("teaserUrl", "");
+  const category = pickString("category", "");
+  const season = pickString("season", "");
+  const year = pickString("year", "");
+  const description = pickString("description", "");
+  const featuredTop = Boolean(src["featuredTop"] ?? nested["featuredTop"]);
+  const rawEpisodes = src["episodes"] ?? nested["episodes"];
 
   return {
     id,
     title,
-    season: typeof src["season"] === "string" ? src["season"] : "",
-    year: typeof src["year"] === "string" ? src["year"] : "",
+    season,
+    year,
     access,
     status,
-    category: typeof src["category"] === "string" ? src["category"] : "",
+    category,
     paymentLink,
     price,
-    poster: typeof src["poster"] === "string" ? src["poster"] : "",
-    videoUrl: typeof src["videoUrl"] === "string" ? src["videoUrl"] : "",
-    teaserUrl: typeof src["teaserUrl"] === "string" ? src["teaserUrl"] : "",
-    description: typeof src["description"] === "string" ? src["description"] : "",
-    featuredTop: Boolean(src["featuredTop"]),
-    episodes: normalizeEpisodes(src["episodes"], access, price, paymentLink),
+    poster,
+    videoUrl,
+    teaserUrl,
+    description,
+    featuredTop,
+    episodes: normalizeEpisodes(rawEpisodes, access, price, paymentLink),
     createdAt,
   };
 }
