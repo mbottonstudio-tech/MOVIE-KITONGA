@@ -29,7 +29,10 @@ export type AdminPost = {
 };
 
 type KVLike = {
-  get(key: string, options?: { type?: "text" | "json" | "arrayBuffer" | "stream" }): Promise<string | null>;
+  get(
+    key: string,
+    options?: { type?: "text" | "json" | "arrayBuffer" | "stream" }
+  ): Promise<string | null>;
   put(key: string, value: string): Promise<void>;
 };
 
@@ -48,7 +51,7 @@ function normalizeEpisodes(
   if (!Array.isArray(rawEpisodes)) return [];
 
   return rawEpisodes
-    .filter((item): item is Record<string, unknown> =>
+    .filter((item: unknown): item is Record<string, unknown> =>
       Boolean(item && typeof item === "object")
     )
     .map((ep, index) => {
@@ -88,7 +91,9 @@ function normalizePost(post: Partial<AdminPost>): AdminPost {
   const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
   const price = String(post.price || "");
   const paymentLink = String(post.paymentLink || "");
-  const id = String(post.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  const id = String(
+    post.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  );
 
   return {
     id,
@@ -123,7 +128,10 @@ function getPostsKV(): KVLike | null {
   if (g.__env?.POSTS_KV && typeof g.__env.POSTS_KV.get === "function") {
     return g.__env.POSTS_KV;
   }
-  if (g.process?.env?.POSTS_KV && typeof g.process.env.POSTS_KV.get === "function") {
+  if (
+    g.process?.env?.POSTS_KV &&
+    typeof g.process.env.POSTS_KV.get === "function"
+  ) {
     return g.process.env.POSTS_KV;
   }
   return null;
@@ -133,10 +141,10 @@ async function readPostsFromKV(kv: KVLike): Promise<AdminPost[]> {
   const raw = await kv.get(POSTS_KV_KEY, { type: "text" });
   if (!raw) return [];
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((item): item is Partial<AdminPost> =>
+      .filter((item: unknown): item is Partial<AdminPost> =>
         Boolean(item && typeof item === "object")
       )
       .map((item) => normalizePost(item));
@@ -145,7 +153,10 @@ async function readPostsFromKV(kv: KVLike): Promise<AdminPost[]> {
   }
 }
 
-async function writePostsToKV(kv: KVLike, posts: AdminPost[]): Promise<AdminPost[]> {
+async function writePostsToKV(
+  kv: KVLike,
+  posts: AdminPost[]
+): Promise<AdminPost[]> {
   const sorted = [...posts].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
@@ -177,7 +188,9 @@ export async function GET() {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kusoma machapisho kutoka KV";
+      err instanceof Error
+        ? err.message
+        : "Imeshindwa kusoma machapisho kutoka KV";
     return NextResponse.json(
       {
         posts: [],
@@ -249,7 +262,9 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kuhifadhi chapisho kwenye KV";
+      err instanceof Error
+        ? err.message
+        : "Imeshindwa kuhifadhi chapisho kwenye KV";
     return NextResponse.json(
       { error: message },
       { status: 500, headers: NO_STORE_HEADERS }
@@ -302,7 +317,9 @@ export async function DELETE(request: Request) {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kufuta chapisho kwenye KV";
+      err instanceof Error
+        ? err.message
+        : "Imeshindwa kufuta chapisho kwenye KV";
     return NextResponse.json(
       { error: message },
       { status: 500, headers: NO_STORE_HEADERS }
