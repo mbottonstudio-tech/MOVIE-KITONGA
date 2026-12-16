@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { matchesMovieSlug } from "../../../lib/slug";
 
 type MovieItem = {
   id: string | number;
@@ -20,6 +19,44 @@ type MovieItem = {
 };
 
 const R2_PUBLIC_BASE = "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
+
+function slugifyTitle(title: string): string {
+  return (
+    String(title || "movie")
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "movie"
+  );
+}
+
+function makeMovieSlug(movie: { id?: string | number; title?: string }): string {
+  const base = slugifyTitle(movie.title || "movie");
+  const idPart =
+    movie.id !== undefined && movie.id !== null ? String(movie.id).trim() : "";
+  return idPart ? `${base}--${encodeURIComponent(idPart)}` : base;
+}
+
+function matchesMovieSlug(
+  movie: { id?: string | number; title?: string },
+  rawSlug: string
+): boolean {
+  const decoded = decodeURIComponent(String(rawSlug || "")).trim().toLowerCase();
+  if (!decoded) return false;
+
+  const fullSlug = makeMovieSlug(movie).toLowerCase();
+  const baseSlug = slugifyTitle(movie.title || "movie").toLowerCase();
+  const idStr =
+    movie.id !== undefined && movie.id !== null ? String(movie.id).toLowerCase() : "";
+
+  if (decoded === fullSlug || decoded === baseSlug || (idStr && decoded === idStr)) {
+    return true;
+  }
+
+  const parts = decoded.split("--");
+  const trailingId = parts.length > 1 ? parts[parts.length - 1] : "";
+  return Boolean(idStr && trailingId === idStr);
+}
 
 function resolveMediaUrl(raw?: string): string {
   const candidate = (raw || "").trim();
@@ -65,10 +102,16 @@ export default function MovieDetailPage() {
             return st !== "PRIVATE" && st !== "DRAFT";
           });
 
-          const found = published.find((item) => matchesMovieSlug(item, slug)) || null;
+          const found =
+            published.find((item) => matchesMovieSlug(item, slug)) || null;
+
           if (active) {
             setMovie(found);
-            if (found && String(found.access || "").toLowerCase() === "vip" && found.teaserUrl) {
+            if (
+              found &&
+              String(found.access || "").toLowerCase() === "vip" &&
+              found.teaserUrl
+            ) {
               setMode("TEASER");
             } else {
               setMode("MAIN");
@@ -121,7 +164,9 @@ export default function MovieDetailPage() {
     );
   }
 
-  const isVip = ["vip", "paid"].includes(String(movie.access || "Free").toLowerCase());
+  const isVip = ["vip", "paid"].includes(
+    String(movie.access || "Free").toLowerCase()
+  );
   const videoRaw =
     isVip && mode === "TEASER"
       ? movie.teaserUrl || ""
@@ -142,11 +187,14 @@ export default function MovieDetailPage() {
             ← MOVIE KITONGA
           </a>
           <span className="rounded-md bg-amber-500/15 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-            {movie.category || "Single movie"} {movie.year ? `· ${movie.year}` : ""}
+            {movie.category || "Single movie"}{" "}
+            {movie.year ? `· ${movie.year}` : ""}
           </span>
         </div>
 
-        <h1 className="text-lg sm:text-2xl font-black text-white">{movie.title}</h1>
+        <h1 className="text-lg sm:text-2xl font-black text-white">
+          {movie.title}
+        </h1>
 
         <div className="aspect-video w-full overflow-hidden rounded-2xl border border-zinc-800 bg-black">
           {videoSrc ? (
