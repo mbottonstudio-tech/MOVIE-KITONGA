@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-export type PushSubscriptionRecord = {
+type PushSubscriptionRecord = {
   endpoint: string;
   expirationTime?: number | null;
   keys?: {
@@ -15,66 +15,53 @@ type KvNamespaceLike = {
 };
 
 const KV_PUSH_KEY = "movie_kitonga_push_subscribers_v1";
-
-// Hifadhi mbadala ya muda ikitumika tu kama KV binding haikupatikana kwenye mazingira ya majaribio
 const memorySubscribers = new Map<string, PushSubscriptionRecord>();
 
-async function getPushKv(): Promise<KvNamespaceLike | null> {
-  try {
-    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
-    const ctx = await getCloudflareContext({ async: true });
-    const env = (ctx?.env || {}) as Record<string, unknown>;
-    const candidate = env.MOVIE_KITONGA_KV || env.PUSH_KV || env.KV;
-    if (
-      candidate &&
-      typeof candidate === "object" &&
-      typeof (candidate as KvNamespaceLike).get === "function" &&
-      typeof (candidate as KvNamespaceLike).put === "function"
-    ) {
-      return candidate as KvNamespaceLike;
-    }
-  } catch {
-    // Mazingira yasiyo na Cloudflare runtime context
-  }
+function isKvNamespace(value: unknown): value is KvNamespaceLike {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.get === "function" && typeof candidate.put === "function"
+  );
+}
 
-  const globalKv = (globalThis as Record<string, unknown>)
-    .MOVIE_KITONGA_KV as KvNamespaceLike | undefined;
-  if (
-    globalKv &&
-    typeof globalKv.get === "function" &&
-    typeof globalKv.put === "function"
-  ) {
-    return globalKv;
+function getPushKv(): KvNamespaceLike | null {
+  const g = globalThis as Record<string, unknown>;
+  if (isKvNamespace(g.MOVIE_KITONGA_KV)) return g.MOVIE_KITONGA_KV;
+  if (isKvNamespace(g.PUSH_KV)) return g.PUSH_KV;
+  if (isKvNamespace(g.KV)) return g.KV;
+
+  if (g.env && typeof g.env === "object") {
+    const env = g.env as Record<string, unknown>;
+    if (isKvNamespace(env.MOVIE_KITONGA_KV)) return env.MOVIE_KITONGA_KV;
+    if (isKvNamespace(env.PUSH_KV)) return env.PUSH_KV;
+    if (isKvNamespace(env.KV)) return env.KV;
   }
 
   return null;
 }
 
-function normalizeSubscriptions(raw: unknown): Map<string, PushSubscriptionRecord> {
+function parseList(raw: unknown) {
   const map = new Map<string, PushSubscriptionRecord>();
   if (!Array.isArray(raw)) return map;
 
   for (const item of raw) {
-    if (
-      item &&
-      typeof item === "object" &&
-      typeof (item as PushSubscriptionRecord).endpoint === "string" &&
-      (item as PushSubscriptionRecord).endpoint.trim().length > 0
-    ) {
+    if (item && typeof item === "object") {
       const sub = item as PushSubscriptionRecord;
-      map.set(sub.endpoint, sub);
+      if (typeof sub.endpoint === "string" && sub.endpoint.trim().length > 0) {
+        map.set(sub.endpoint, sub);
+      }
     }
   }
-
   return map;
 }
 
-async function readSubscribers(): Promise> {
-  const kv = await getPushKv();
+async function readSubscribers() {
+  const kv = getPushKv();
   if (kv) {
     try {
-      const jsonData = await kv.get(KV_PUSH_KEY, { type: "json" });
-      const parsed = normalizeSubscriptions(jsonData);
+      const saved = await kv.get(KV_PUSH_KEY, { type: "json" });
+      const parsed = parseList(saved);
       if (parsed.size > 0) {
         memorySubscribers.clear();
         for (const [k, v] of parsed.entries()) {
@@ -84,9 +71,9 @@ async function readSubscribers(): Promise> {
       }
     } catch {
       try {
-        const textData = await kv.get(KV_PUSH_KEY, { type: "text" });
-        if (typeof textData === "string" && textData.trim()) {
-          const parsedText = normalizeSubscriptions(JSON.parse(textData));
+        const textVal = await kv.get(KV_PUSH_KEY, { type: "text" });
+        if (typeof textVal === "string" && textVal.trim()) {
+          const parsedText = parseList(JSON.parse(textVal));
           memorySubscribers.clear();
           for (const [k, v] of parsedText.entries()) {
             memorySubscribers.set(k, v);
@@ -94,36 +81,30 @@ async function readSubscribers(): Promise> {
           return parsedText;
         }
       } catch {
-        // Endelea na hifadhi mbadala
+        // Tumia kumbukumbu ya muda
       }
     }
   }
-
   return memorySubscribers;
 }
 
-async function writeSubscribers(
-  map: Map<string, PushSubscriptionRecord>
-): Promise<boolean> {
+async function writeSubscribers(map: Map<string, PushSubscriptionRecord>) {
   memorySubscribers.clear();
   for (const [k, v] of map.entries()) {
     memorySubscribers.set(k, v);
   }
 
-  const kv = await getPushKv();
+  const kv = getPushKv();
   if (kv) {
     await kv.put(KV_PUSH_KEY, JSON.stringify(Array.from(map.values())));
     return true;
   }
-
   return false;
 }
 
 export async function POST(req: Request) {
   try {
     const payload = (await req.json()) as Record<string, unknown>;
-
-    // 1. Kama ni mtazamaji anajiunga na push notifications
     const rawSub =
       payload?.subscription && typeof payload.subscription === "object"
         ? (payload.subscription as PushSubscriptionRecord)
@@ -153,7 +134,6 @@ export async function POST(req: Request) {
       });
 
       const saved = await writeSubscribers(currentMap);
-
       return NextResponse.json({
         ok: true,
         persistent: saved,
@@ -162,7 +142,6 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2. Kama ni tukio la post mpya linatumwa kwa muda husika
     const currentMap = await readSubscribers();
     const title = String(payload?.title || "MOVIE KITONGA — Post Mpya");
     const body = String(
@@ -186,7 +165,7 @@ export async function POST(req: Request) {
 
 export async function GET() {
   try {
-    const kv = await getPushKv();
+    const kv = getPushKv();
     const currentMap = await readSubscribers();
     return NextResponse.json({
       ok: true,
