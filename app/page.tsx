@@ -1416,20 +1416,44 @@ export default function HomePage() {
   );
   const downloadFileName = buildMp4FileName(activeMovie?.title);
 
-  const handleDirectDownload = () => {
+  const handleDirectDownload = async () => {
     if (!directDownloadUrl || !isCurrentMovieUnlocked || isDownloading) return;
 
     setIsDownloading(true);
 
-    const proxyDownloadUrl = `/api/download?url=${encodeURIComponent(
-      directDownloadUrl
-    )}&filename=${encodeURIComponent(downloadFileName)}`;
+    try {
+      const response = await fetch(directDownloadUrl, { mode: "cors" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
 
-    window.location.assign(proxyDownloadUrl);
+      const blob = await response.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
 
-    window.setTimeout(() => {
-      setIsDownloading(false);
-    }, 1500);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = downloadFileName;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      window.setTimeout(() => {
+        window.URL.revokeObjectURL(blobUrl);
+      }, 10000);
+    } catch {
+      const fallbackLink = document.createElement("a");
+      fallbackLink.href = directDownloadUrl;
+      fallbackLink.download = downloadFileName;
+      fallbackLink.style.display = "none";
+      document.body.appendChild(fallbackLink);
+      fallbackLink.click();
+      document.body.removeChild(fallbackLink);
+    } finally {
+      window.setTimeout(() => {
+        setIsDownloading(false);
+      }, 1500);
+    }
   };
 
   const activeCustomAds = settings.customAdsEnabled
