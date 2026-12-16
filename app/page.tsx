@@ -307,11 +307,13 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       price: String(item.price || ""),
       paymentLink: String(item.paymentLink || ""),
       description: String(item.description || ""),
-      videoUrl: String(item.videoUrl || item.url || ""),
-      teaserUrl: String(item.teaserUrl || ""),
-      embedUrl: String(item.embedUrl || ""),
-      downloadUrl: String(item.downloadUrl || item.videoUrl || item.url || ""),
-      fileName: String(item.fileName || ""),
+      videoUrl: String(item.videoUrl || item.video_url || item.url || ""),
+      teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
+      embedUrl: String(item.embedUrl || item.embed_url || ""),
+      downloadUrl: String(
+        item.downloadUrl || item.download_url || item.videoUrl || item.video_url || item.url || ""
+      ),
+      fileName: String(item.fileName || item.file_name || ""),
       poster: String(item.poster || item.thumbnail || item.image || ""),
       status: String(item.status || "PUBLISHED"),
       episodes: Array.isArray(item.episodes)
@@ -608,6 +610,7 @@ export default function HomePage() {
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
+  const [videoErrorMsg, setVideoErrorMsg] = useState("");
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const verifyPollRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
@@ -707,75 +710,96 @@ export default function HomePage() {
     []
   );
 
-  const syncFromStorage = useCallback(async () => {
-    const loadedSettings = loadSiteSettings();
-    setSettings(loadedSettings);
-    const resolvedLogo =
-      resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
-    setLogoSrc(resolvedLogo);
-    document.documentElement.lang = loadedSettings.language;
+  const syncFromStorage = useCallback(
+    async (forceEvenIfPlaying = false) => {
+      const isPlayingNow =
+        Boolean(videoElementRef.current) &&
+        !videoElementRef.current!.paused &&
+        !videoElementRef.current!.ended;
 
-    const savedMember = loadMemberAccount();
-    setMemberAccount(savedMember);
-
-    let activePaidIds = loadPaidVideos();
-    if (savedMember) {
-      const vaults = loadMemberVaults();
-      const memberSavedIds =
-        vaults[savedMember.memberKey] || savedMember.paidIds || [];
-      activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
-      savePaidVideos(activePaidIds);
-    }
-    setPaidVideoIds(activePaidIds);
-    setPaymentOrders(loadPaymentOrders());
-
-    const localMovies = readMoviesFromStorage();
-    let finalMovies = localMovies;
-
-    try {
-      const res = await fetch("/api/posts", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        const rawList = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.posts)
-          ? data.posts
-          : Array.isArray(data?.movies)
-          ? data.movies
-          : [];
-        const remoteMovies = normalizeMovies(rawList);
-        finalMovies = remoteMovies;
-        writeMoviesToStorage(remoteMovies);
+      if (isPlayingNow && !forceEvenIfPlaying) {
+        return;
       }
-    } catch {}
 
-    setMovies(finalMovies);
+      const loadedSettings = loadSiteSettings();
+      setSettings(loadedSettings);
+      const resolvedLogo =
+        resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+      setLogoSrc(resolvedLogo);
+      document.documentElement.lang = loadedSettings.language;
 
-    setSelectedMovie((prev) => {
-      if (!prev) return null;
-      const updated = finalMovies.find((m) => String(m.id) === String(prev.id));
-      return updated || null;
-    });
+      const savedMember = loadMemberAccount();
+      setMemberAccount(savedMember);
 
-    setViewsMap((prev) => {
-      const next: Record<string, number> = { ...prev };
-      for (const m of finalMovies) {
-        const key = String(m.id);
-        if (typeof next[key] !== "number") {
-          next[key] = getSyncedMovieViews(m);
+      let activePaidIds = loadPaidVideos();
+      if (savedMember) {
+        const vaults = loadMemberVaults();
+        const memberSavedIds =
+          vaults[savedMember.memberKey] || savedMember.paidIds || [];
+        activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
+        savePaidVideos(activePaidIds);
+      }
+      setPaidVideoIds(activePaidIds);
+      setPaymentOrders(loadPaymentOrders());
+
+      const localMovies = readMoviesFromStorage();
+      let finalMovies = localMovies;
+
+      try {
+        const res = await fetch("/api/posts", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          const rawList = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.posts)
+            ? data.posts
+            : Array.isArray(data?.movies)
+            ? data.movies
+            : [];
+          const remoteMovies = normalizeMovies(rawList);
+          finalMovies = remoteMovies;
+          writeMoviesToStorage(remoteMovies);
         }
-      }
-      return next;
-    });
+      } catch {}
 
-    if (savedMember?.memberKey) {
-      syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
-    }
-  }, [syncRemoteMemberVault]);
+      setMovies(finalMovies);
+
+      setSelectedMovie((prev) => {
+        if (!prev) return null;
+        const updated = finalMovies.find(
+          (m) => String(m.id) === String(prev.id)
+        );
+        if (!updated) return prev;
+        return {
+          ...prev,
+          ...updated,
+          videoUrl: updated.videoUrl || prev.videoUrl,
+          fileName: updated.fileName || prev.fileName,
+          poster: updated.poster || prev.poster,
+        };
+      });
+
+      setViewsMap((prev) => {
+        const next: Record<string, number> = { ...prev };
+        for (const m of finalMovies) {
+          const key = String(m.id);
+          if (typeof next[key] !== "number") {
+            next[key] = getSyncedMovieViews(m);
+          }
+        }
+        return next;
+      });
+
+      if (savedMember?.memberKey) {
+        syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
+      }
+    },
+    [syncRemoteMemberVault]
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    syncFromStorage();
+    syncFromStorage(true);
     refreshQuestions(1);
 
     const updateSmoke = () => {
@@ -784,14 +808,16 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromStorage, 5000);
+    const syncTimer = window.setInterval(() => {
+      syncFromStorage(false);
+    }, 20000);
 
     const handleStorageEvent = () => {
-      syncFromStorage();
+      syncFromStorage(false);
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        syncFromStorage();
+        syncFromStorage(false);
       }
     };
 
@@ -1073,6 +1099,7 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
+    setVideoErrorMsg("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
@@ -1247,9 +1274,7 @@ export default function HomePage() {
   const formattedMessageBody = () => {
     const cleanSender = senderEmail.trim();
     const cleanBody = messageBody.trim();
-    return cleanSender
-      ? `${cleanBody}\n\nFrom: ${cleanSender}`
-      : cleanBody;
+    return cleanSender ? `${cleanBody}\n\nFrom: ${cleanSender}` : cleanBody;
   };
 
   const handleSendMessageForm = (e: React.FormEvent) => {
@@ -1274,9 +1299,7 @@ export default function HomePage() {
 
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard
-        .writeText(
-          `To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`
-        )
+        .writeText(`To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`)
         .catch(() => {});
     }
 
@@ -2088,6 +2111,7 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
+                    setVideoErrorMsg("");
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -2150,7 +2174,15 @@ export default function HomePage() {
                     }
                     autoPlay={autoPlayRequested || Boolean(activeUnlockedUrl)}
                     playsInline
-                    preload="auto"
+                    preload="metadata"
+                    onCanPlay={() => setVideoErrorMsg("")}
+                    onError={() =>
+                      setVideoErrorMsg(
+                        isEn
+                          ? "Video stream could not be loaded. Check the video link/file."
+                          : "Video imeshindwa kupakiwa. Hakiki link au faili la video."
+                      )
+                    }
                     onClick={() => {
                       if (
                         videoElementRef.current &&
@@ -2174,12 +2206,19 @@ export default function HomePage() {
                 )}
               </div>
 
+              {videoErrorMsg && (
+                <p className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-[11px] font-semibold text-rose-200">
+                  {videoErrorMsg}
+                </p>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {activeMovie.teaserUrl && (
                     <button
                       type="button"
                       onClick={() => {
+                        setVideoErrorMsg("");
                         setPlayerMode("TEASER");
                         setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
@@ -2198,6 +2237,7 @@ export default function HomePage() {
                     <button
                       type="button"
                       onClick={() => {
+                        setVideoErrorMsg("");
                         setPlayerMode("MAIN");
                         setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
@@ -2245,6 +2285,7 @@ export default function HomePage() {
                           key={ep.id || `${ep.title}-${index}`}
                           type="button"
                           onClick={() => {
+                            setVideoErrorMsg("");
                             setPlayerMode("EPISODE");
                             setActiveEpisodeUrl(epUrl);
                             setAutoPlayRequested(true);
@@ -2258,8 +2299,7 @@ export default function HomePage() {
                               : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
                           }`}
                         >
-                          {ep.title ||
-                            `${isEn ? "Ep" : "Kip"} ${index + 1}`}
+                          {ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`}
                         </button>
                       );
                     })}
@@ -2609,9 +2649,7 @@ export default function HomePage() {
                   type="text"
                   value={messageSubject}
                   onChange={(e) => setMessageSubject(e.target.value)}
-                  placeholder={
-                    isEn ? "How can we help?" : "Tukusaidie vipi?"
-                  }
+                  placeholder={isEn ? "How can we help?" : "Tukusaidie vipi?"}
                   className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
                     darkMode
                       ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
