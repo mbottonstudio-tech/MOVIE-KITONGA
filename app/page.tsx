@@ -88,8 +88,9 @@ type MemberAccount = {
 type LegalModalType = "PRIVACY" | "TERMS" | "HELP" | null;
 
 type QualityOption = {
-  level: number; // -1 = Auto
+  level: number; // -1 = Auto, >= 0 = HLS level index, < -1 = preset label
   label: string;
+  height?: number;
 };
 
 interface HlsLevel {
@@ -101,8 +102,14 @@ interface HlsInstance {
   loadSource: (url: string) => void;
   attachMedia: (video: HTMLVideoElement) => void;
   destroy: () => void;
-  on: (event: string, cb: (_event: string, data: { levels: HlsLevel[] }) => void) => void;
+  on: (
+    event: string,
+    cb: (_event: string, data: { levels: HlsLevel[] }) => void
+  ) => void;
   currentLevel: number;
+  nextLevel: number;
+  loadLevel: number;
+  autoLevelCapping: number;
 }
 
 interface HlsConstructor {
@@ -131,11 +138,21 @@ const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
 const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
+const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
 
 const DEFAULT_LOGO_PATH = "/logo.png";
 const SUPPORT_EMAIL = "info@moviekitonga.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
+
+const FALLBACK_QUALITY_BUTTONS: QualityOption[] = [
+  { level: -2160, label: "4K", height: 2160 },
+  { level: -1080, label: "1080p", height: 1080 },
+  { level: -720, label: "720p", height: 720 },
+  { level: -480, label: "480p", height: 480 },
+  { level: -360, label: "360p", height: 360 },
+  { level: -1, label: "Auto" },
+];
 
 const MATH_QUESTIONS: MathChallenge[] = [
   { prompt: "7 × 6 =", answer: 42 },
@@ -410,6 +427,22 @@ function saveSiteSettings(settings: SiteSettings) {
   } catch {}
 }
 
+function loadPreferredQuality(): string {
+  if (typeof window === "undefined") return "4K";
+  try {
+    return localStorage.getItem(PREFERRED_QUALITY_KEY) || "4K";
+  } catch {
+    return "4K";
+  }
+}
+
+function savePreferredQuality(label: string) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PREFERRED_QUALITY_KEY, label);
+  } catch {}
+}
+
 function loadPaidVideos(): string[] {
   if (typeof window === "undefined") return [];
   try {
@@ -643,10 +676,11 @@ export default function HomePage() {
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
 
-  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([
-    { level: -1, label: "Auto" },
-  ]);
-  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-1);
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
+    FALLBACK_QUALITY_BUTTONS
+  );
+  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-2160);
+  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("4K");
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -754,6 +788,16 @@ export default function HomePage() {
       resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
     setLogoSrc(resolvedLogo);
     document.documentElement.lang = loadedSettings.language;
+
+    const savedQuality = loadPreferredQuality();
+    setSelectedQualityLabel(savedQuality);
+    if (savedQuality === "4K" || savedQuality === "2160p")
+      setSelectedQualityLevel(-2160);
+    else if (savedQuality === "1080p") setSelectedQualityLevel(-1080);
+    else if (savedQuality === "720p") setSelectedQualityLevel(-720);
+    else if (savedQuality === "480p") setSelectedQualityLevel(-480);
+    else if (savedQuality === "360p") setSelectedQualityLevel(-360);
+    else setSelectedQualityLevel(-1);
 
     const savedMember = loadMemberAccount();
     setMemberAccount(savedMember);
@@ -1430,7 +1474,7 @@ export default function HomePage() {
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
 
-  // Build-safe HLS (.m3u8) + Quality Selector
+  // Player + Quality Buttons (4K, 1080p, 720p, 480p, 360p, Auto)
   useEffect(() => {
     const videoEl = videoElementRef.current;
 
@@ -1439,20 +1483,50 @@ export default function HomePage() {
       hlsInstanceRef.current = null;
     }
 
-    setQualityOptions([{ level: -1, label: "Auto" }]);
-    setSelectedQualityLevel(-1);
+    const preferredLabel = loadPreferredQuality();
+    setSelectedQualityLabel(preferredLabel);
 
-    if (!videoEl || !activeVideoSrc || typeof window === "undefined") return;
+    if (!videoEl || !activeVideoSrc || typeof window === "undefined") {
+      setQualityOptions(FALLBACK_QUALITY_BUTTONS);
+      return;
+    }
 
     let cancelled = false;
     const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
     const shouldAutoPlay = autoPlayRequested || Boolean(activeUnlockedUrl);
+
+    const matchPresetLevel = (
+      levels: HlsLevel[],
+      targetLabel: string
+    ): number => {
+      if (targetLabel === "Auto") return -1;
+      const numericHeight =
+        targetLabel === "4K"
+          ? 2160
+          : Number(targetLabel.replace(/[^0-9]/g, ""));
+      if (!numericHeight || !levels.length) return -1;
+
+      let bestIdx = -1;
+      let bestDiff = Infinity;
+      levels.forEach((lvl, idx) => {
+        if (typeof lvl.height === "number" && lvl.height > 0) {
+          const diff = Math.abs(lvl.height - numericHeight);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = idx;
+          }
+        }
+      });
+      return bestIdx;
+    };
 
     const setupHlsPlayer = (HlsLib: HlsConstructor) => {
       if (cancelled || !videoEl) return;
       const hls = new HlsLib({
         autoStartLoad: true,
         capLevelToPlayerSize: false,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
       });
       hlsInstanceRef.current = hls;
       hls.loadSource(activeVideoSrc);
@@ -1460,15 +1534,31 @@ export default function HomePage() {
 
       hls.on(HlsLib.Events.MANIFEST_PARSED, (_, data) => {
         if (cancelled) return;
-        const opts: QualityOption[] = [{ level: -1, label: "Auto" }];
-        (data?.levels || []).forEach((lvl, idx) => {
-          const label = lvl.height
-            ? `${lvl.height}p`
-            : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
-          opts.push({ level: idx, label });
+        const levels = data?.levels || [];
+        const opts: QualityOption[] = [];
+
+        levels.forEach((lvl, idx) => {
+          const label =
+            lvl.height && lvl.height >= 2160
+              ? "4K"
+              : lvl.height
+              ? `${lvl.height}p`
+              : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
+          opts.push({ level: idx, label, height: lvl.height });
         });
-        setQualityOptions(opts);
-        setSelectedQualityLevel(-1);
+
+        opts.push({ level: -1, label: "Auto" });
+        setQualityOptions(opts.length > 1 ? opts : FALLBACK_QUALITY_BUTTONS);
+
+        const matchedIdx = matchPresetLevel(levels, preferredLabel);
+        if (matchedIdx >= 0) {
+          hls.currentLevel = matchedIdx;
+          hls.loadLevel = matchedIdx;
+          setSelectedQualityLevel(matchedIdx);
+        } else {
+          hls.currentLevel = -1;
+          setSelectedQualityLevel(-1);
+        }
 
         if (shouldAutoPlay) {
           videoEl.play().catch(() => {});
@@ -1477,13 +1567,14 @@ export default function HomePage() {
     };
 
     if (isHlsStream) {
+      setQualityOptions(FALLBACK_QUALITY_BUTTONS);
       if (window.Hls && window.Hls.isSupported()) {
         setupHlsPlayer(window.Hls);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
         videoEl.src = activeVideoSrc;
+        videoEl.preload = "metadata";
         videoEl.load();
-        setQualityOptions([{ level: -1, label: "Auto" }]);
-        setSelectedQualityLevel(-1);
+        setQualityOptions(FALLBACK_QUALITY_BUTTONS);
         if (shouldAutoPlay) {
           videoEl.play().catch(() => {});
         }
@@ -1497,6 +1588,7 @@ export default function HomePage() {
             setupHlsPlayer(window.Hls);
           } else {
             videoEl.src = activeVideoSrc;
+            videoEl.preload = "metadata";
             videoEl.load();
           }
         };
@@ -1513,6 +1605,7 @@ export default function HomePage() {
           script.onerror = () => {
             if (!cancelled && videoEl) {
               videoEl.src = activeVideoSrc;
+              videoEl.preload = "metadata";
               videoEl.load();
             }
           };
@@ -1520,10 +1613,10 @@ export default function HomePage() {
         }
       }
     } else {
+      setQualityOptions(FALLBACK_QUALITY_BUTTONS);
       videoEl.src = activeVideoSrc;
+      videoEl.preload = "metadata";
       videoEl.load();
-      setQualityOptions([{ level: -1, label: "Auto / Original" }]);
-      setSelectedQualityLevel(-1);
 
       if (shouldAutoPlay) {
         videoEl.play().catch(() => {});
@@ -1539,10 +1632,23 @@ export default function HomePage() {
     };
   }, [activeVideoSrc, playTick, autoPlayRequested, activeUnlockedUrl]);
 
-  const handleQualitySelect = (levelValue: number) => {
-    setSelectedQualityLevel(levelValue);
+  const handleQualityButtonClick = (opt: QualityOption) => {
+    setSelectedQualityLevel(opt.level);
+    setSelectedQualityLabel(opt.label);
+    savePreferredQuality(opt.label);
+
     if (hlsInstanceRef.current) {
-      hlsInstanceRef.current.currentLevel = levelValue; // -1 = Auto
+      if (opt.level >= 0) {
+        hlsInstanceRef.current.currentLevel = opt.level;
+        hlsInstanceRef.current.loadLevel = opt.level;
+      } else if (opt.level === -1) {
+        hlsInstanceRef.current.currentLevel = -1;
+        hlsInstanceRef.current.loadLevel = -1;
+      }
+    }
+
+    if (videoElementRef.current && videoElementRef.current.paused) {
+      videoElementRef.current.play().catch(() => {});
     }
   };
 
@@ -2293,7 +2399,7 @@ export default function HomePage() {
                       !isCurrentMovieUnlocked ? "nodownload" : undefined
                     }
                     playsInline
-                    preload="auto"
+                    preload="metadata"
                     onClick={() => {
                       if (
                         videoElementRef.current &&
@@ -2316,6 +2422,42 @@ export default function HomePage() {
                   </div>
                 )}
               </div>
+
+              {/* Vitufe / Namba za kuchagua ubora moja kwa moja (pamoja na 4K) */}
+              {activeVideoSrc && (
+                <div
+                  className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-950/90"
+                      : "border-[#d8d3c8] bg-[#efede6]"
+                  }`}
+                >
+                  <span className="px-1.5 text-[11px] font-extrabold text-amber-400">
+                    {isEn ? "Quality:" : "Ubora:"}
+                  </span>
+                  {qualityOptions.map((opt) => {
+                    const isSelected =
+                      selectedQualityLevel === opt.level ||
+                      selectedQualityLabel === opt.label;
+                    return (
+                      <button
+                        key={`${opt.level}-${opt.label}`}
+                        type="button"
+                        onClick={() => handleQualityButtonClick(opt)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition cursor-pointer ${
+                          isSelected
+                            ? "bg-amber-500 text-black shadow-xs"
+                            : darkMode
+                            ? "bg-zinc-900 text-zinc-200 border border-zinc-700/80 hover:border-amber-400/60"
+                            : "bg-white text-zinc-800 border border-[#d4cfc4] hover:border-amber-600/60"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2356,54 +2498,23 @@ export default function HomePage() {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {activeVideoSrc && qualityOptions.length > 0 && (
-                    <div className="flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs">
-                      <label
-                        htmlFor="mk-quality-selector"
-                        className="text-[11px] font-bold text-zinc-300"
-                      >
-                        {isEn ? "Quality:" : "Ubora:"}
-                      </label>
-                      <select
-                        id="mk-quality-selector"
-                        value={selectedQualityLevel}
-                        onChange={(e) =>
-                          handleQualitySelect(Number(e.target.value))
-                        }
-                        className="bg-transparent text-xs font-extrabold text-amber-400 focus:outline-none cursor-pointer"
-                      >
-                        {qualityOptions.map((opt) => (
-                          <option
-                            key={`${opt.level}-${opt.label}`}
-                            value={opt.level}
-                            className="bg-zinc-900 text-white"
-                          >
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {isCurrentMovieUnlocked && (
-                    <button
-                      type="button"
-                      onClick={handleDirectDownload}
-                      disabled={isDownloading || !directDownloadUrl}
-                      className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
-                    >
-                      ⬇{" "}
-                      {isDownloading
-                        ? isEn
-                          ? "Downloading..."
-                          : "Inapakua..."
-                        : isEn
-                        ? "Download"
-                        : "Pakua"}
-                    </button>
-                  )}
-                </div>
+                {isCurrentMovieUnlocked && (
+                  <button
+                    type="button"
+                    onClick={handleDirectDownload}
+                    disabled={isDownloading || !directDownloadUrl}
+                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                  >
+                    ⬇{" "}
+                    {isDownloading
+                      ? isEn
+                        ? "Downloading..."
+                        : "Inapakua..."
+                      : isEn
+                      ? "Download"
+                      : "Pakua"}
+                  </button>
+                )}
               </div>
 
               {isCurrentMovieUnlocked &&
