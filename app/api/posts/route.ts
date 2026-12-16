@@ -28,19 +28,13 @@ export type AdminPost = {
   createdAt: string;
 };
 
-type KVLike = {
-  get(
-    key: string,
-    options?: { type?: "text" | "json" | "arrayBuffer" | "stream" }
-  ): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
-};
-
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
 
-const POSTS_KV_KEY = "movie_kitonga_posts_v1";
+const TRUEHOST_POSTS_API_URL =
+  process.env.TRUEHOST_POSTS_API_URL?.trim() ||
+  "https://moviekitonga.com/api-posts.php";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object");
@@ -88,8 +82,14 @@ function normalizeEpisodes(
     const rawUrl = rawEp["url"];
 
     result.push({
-      id: rawId !== undefined && rawId !== null ? String(rawId) : `${Date.now()}-${i + 1}`,
-      title: typeof rawTitle === "string" && rawTitle.trim() ? rawTitle : `Episode ${i + 1}`,
+      id:
+        rawId !== undefined && rawId !== null
+          ? String(rawId)
+          : `${Date.now()}-${i + 1}`,
+      title:
+        typeof rawTitle === "string" && rawTitle.trim()
+          ? rawTitle
+          : `Episode ${i + 1}`,
       url: typeof rawUrl === "string" ? rawUrl : "",
       access,
       price,
@@ -120,7 +120,9 @@ function normalizePost(rawInput: unknown): AdminPost {
 
   const rawTitle = src["title"];
   const title =
-    typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : "Untitled";
+    typeof rawTitle === "string" && rawTitle.trim()
+      ? rawTitle.trim()
+      : "Untitled";
 
   const rawStatus = src["status"];
   const status: "PUBLISHED" | "DRAFT" =
@@ -164,65 +166,29 @@ function parsePostsArray(rawList: unknown): AdminPost[] {
   return items;
 }
 
-function getPostsKV(): KVLike | null {
-  const g = globalThis as unknown as {
-    POSTS_KV?: KVLike;
-    __env?: { POSTS_KV?: KVLike };
-    process?: { env?: { POSTS_KV?: KVLike } };
-  };
-
-  if (g.POSTS_KV && typeof g.POSTS_KV.get === "function") {
-    return g.POSTS_KV;
-  }
-  if (g.__env?.POSTS_KV && typeof g.__env.POSTS_KV.get === "function") {
-    return g.__env.POSTS_KV;
-  }
-  if (
-    g.process?.env?.POSTS_KV &&
-    typeof g.process.env.POSTS_KV.get === "function"
-  ) {
-    return g.process.env.POSTS_KV;
-  }
-  return null;
-}
-
-async function readPostsFromKV(kv: KVLike): Promise<AdminPost[]> {
-  const raw = await kv.get(POSTS_KV_KEY, { type: "text" });
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsePostsArray(parsed);
-  } catch {
-    return [];
-  }
-}
-
-async function writePostsToKV(
-  kv: KVLike,
-  posts: AdminPost[]
-): Promise<AdminPost[]> {
-  const sorted = [...posts].sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
-  await kv.put(POSTS_KV_KEY, JSON.stringify(sorted));
-  return sorted;
-}
-
 export async function GET() {
   try {
-    const kv = getPostsKV();
-    if (!kv) {
+    const res = await fetch(TRUEHOST_POSTS_API_URL, {
+      method: "GET",
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
       return NextResponse.json(
         {
           posts: [],
           persistent: false,
-          warning: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker.",
+          warning: errText || `Truehost GET error (${res.status})`,
         },
-        { status: 200, headers: NO_STORE_HEADERS }
+        { status: 502, headers: NO_STORE_HEADERS }
       );
     }
 
-    const posts = await readPostsFromKV(kv);
+    const data: unknown = await res.json();
+    const record = isRecord(data) ? data : {};
+    const posts = parsePostsArray(record["posts"]);
+
     return NextResponse.json(
       {
         posts,
@@ -234,7 +200,7 @@ export async function GET() {
     const message =
       err instanceof Error
         ? err.message
-        : "Imeshindwa kusoma machapisho kutoka KV";
+        : "Imeshindwa kusoma machapisho kutoka Truehost";
     return NextResponse.json(
       {
         posts: [],
@@ -251,62 +217,42 @@ export async function POST(request: Request) {
     const rawBody: unknown = await request.json();
     const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
 
-    const kv = getPostsKV();
-    if (!kv) {
+    const res = await fetch(TRUEHOST_POSTS_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+
+    const data: unknown = await res.json().catch(() => ({}));
+    const record = isRecord(data) ? data : {};
+
+    if (!res.ok) {
+      const errMsg =
+        typeof record["error"] === "string"
+          ? record["error"]
+          : "Imeshindwa kuhifadhi chapisho kwenye Truehost";
       return NextResponse.json(
-        { error: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const existing = await readPostsFromKV(kv);
-    const rawPosts = body["posts"];
-
-    if (Array.isArray(rawPosts)) {
-      const incomingList = parsePostsArray(rawPosts);
-      const mergedMap = new Map<string, AdminPost>();
-      for (const post of existing) {
-        mergedMap.set(post.id, post);
-      }
-      for (const post of incomingList) {
-        mergedMap.set(post.id, post);
-      }
-
-      const updated = await writePostsToKV(kv, Array.from(mergedMap.values()));
-      return NextResponse.json(
-        {
-          posts: updated,
-          persistent: true,
-        },
-        { status: 200, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const singlePost = body["post"];
-    if (isRecord(singlePost)) {
-      const normalized = normalizePost(singlePost);
-      const withoutDup = existing.filter((item) => item.id !== normalized.id);
-      const updated = await writePostsToKV(kv, [normalized, ...withoutDup]);
-
-      return NextResponse.json(
-        {
-          post: normalized,
-          posts: updated,
-          persistent: true,
-        },
-        { status: 201, headers: NO_STORE_HEADERS }
+        { error: errMsg },
+        { status: res.status || 500, headers: NO_STORE_HEADERS }
       );
     }
 
     return NextResponse.json(
-      { error: "Muundo wa data si sahihi" },
-      { status: 400, headers: NO_STORE_HEADERS }
+      {
+        ...(isRecord(record["post"])
+          ? { post: normalizePost(record["post"]) }
+          : {}),
+        posts: parsePostsArray(record["posts"]),
+        persistent: true,
+      },
+      { status: res.status === 201 ? 201 : 200, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     const message =
       err instanceof Error
         ? err.message
-        : "Imeshindwa kuhifadhi chapisho kwenye KV";
+        : "Imeshindwa kutuma chapisho kwenda Truehost";
     return NextResponse.json(
       { error: message },
       { status: 500, headers: NO_STORE_HEADERS }
@@ -317,42 +263,34 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    let id = (searchParams.get("id") || "").trim();
+    const id = (searchParams.get("id") || "").trim();
+    const targetUrl = id
+      ? `${TRUEHOST_POSTS_API_URL}?id=${encodeURIComponent(id)}`
+      : TRUEHOST_POSTS_API_URL;
 
-    if (!id) {
-      try {
-        const rawBody: unknown = await request.json();
-        if (isRecord(rawBody) && typeof rawBody["id"] === "string") {
-          id = rawBody["id"].trim();
-        }
-      } catch {
-        // Hakuna JSON body
-      }
-    }
+    const res = await fetch(targetUrl, {
+      method: "DELETE",
+      cache: "no-store",
+    });
 
-    if (!id) {
+    const data: unknown = await res.json().catch(() => ({}));
+    const record = isRecord(data) ? data : {};
+
+    if (!res.ok) {
+      const errMsg =
+        typeof record["error"] === "string"
+          ? record["error"]
+          : "Imeshindwa kufuta chapisho kwenye Truehost";
       return NextResponse.json(
-        { error: "ID ya chapisho inahitajika" },
-        { status: 400, headers: NO_STORE_HEADERS }
+        { error: errMsg },
+        { status: res.status || 500, headers: NO_STORE_HEADERS }
       );
     }
-
-    const kv = getPostsKV();
-    if (!kv) {
-      return NextResponse.json(
-        { error: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const existing = await readPostsFromKV(kv);
-    const remaining = existing.filter((item) => item.id !== id);
-    const updated = await writePostsToKV(kv, remaining);
 
     return NextResponse.json(
       {
-        deletedId: id,
-        posts: updated,
+        deletedId: record["deletedId"] ?? id,
+        posts: parsePostsArray(record["posts"]),
         persistent: true,
       },
       { status: 200, headers: NO_STORE_HEADERS }
@@ -361,7 +299,7 @@ export async function DELETE(request: Request) {
     const message =
       err instanceof Error
         ? err.message
-        : "Imeshindwa kufuta chapisho kwenye KV";
+        : "Imeshindwa kufuta chapisho kwenye Truehost";
     return NextResponse.json(
       { error: message },
       { status: 500, headers: NO_STORE_HEADERS }
