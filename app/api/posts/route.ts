@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 export type EpisodeItem = {
   id: string;
@@ -32,15 +33,7 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
 
-type DbPostRow = {
-  id: string | number;
-  title: string;
-  category: string | null;
-  download_url: string | null;
-  thumbnail_url: string | null;
-  description: string | null;
-  created_at: string;
-};
+const POSTS_KV_KEY = "movie_kitonga_posts_v1";
 
 function normalizeEpisodes(
   rawEpisodes: unknown,
@@ -87,82 +80,13 @@ function normalizeEpisodes(
     });
 }
 
-function getSupabaseConfig() {
-  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
-  const url = rawUrl.replace(/\/+$/, "");
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
-    "";
-
-  if (!url || !key) return null;
-  return { url, key };
-}
-
-function supabaseHeaders(key: string, prefer?: string) {
-  return {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
-    "Content-Type": "application/json",
-    ...(prefer ? { Prefer: prefer } : {}),
-  };
-}
-
-function rowToAdminPost(row: DbPostRow): AdminPost {
-  let payload: Partial<AdminPost> | null = null;
-  if (row.description) {
-    try {
-      const parsed = JSON.parse(row.description);
-      if (parsed && typeof parsed === "object" && "title" in parsed) {
-        payload = parsed as Partial<AdminPost>;
-      }
-    } catch {
-      payload = null;
-    }
-  }
-
-  const access: "Free" | "VIP" = payload?.access === "VIP" ? "VIP" : "Free";
-  const price = String(payload?.price ?? "");
-  const paymentLink = String(payload?.paymentLink ?? "");
-  const dbId = String(row.id ?? payload?.id ?? "");
-
-  return {
-    id: dbId,
-    title: String(payload?.title ?? row.title ?? ""),
-    season: String(payload?.season ?? ""),
-    year: String(payload?.year ?? ""),
-    access,
-    status: payload?.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
-    category: String(payload?.category ?? row.category ?? ""),
-    paymentLink,
-    price,
-    poster: String(payload?.poster ?? row.thumbnail_url ?? ""),
-    videoUrl: String(payload?.videoUrl ?? row.download_url ?? ""),
-    teaserUrl: String(payload?.teaserUrl ?? ""),
-    description: String(
-      payload?.description ?? (payload ? "" : row.description ?? "")
-    ),
-    featuredTop: Boolean(payload?.featuredTop ?? false),
-    episodes: normalizeEpisodes(
-      payload?.episodes,
-      access,
-      price,
-      paymentLink
-    ),
-    createdAt: String(
-      payload?.createdAt ?? row.created_at ?? new Date().toISOString()
-    ),
-  };
-}
-
-function adminPostToRow(post: AdminPost) {
+function normalizePost(post: Partial<AdminPost>): AdminPost {
   const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
   const price = String(post.price || "");
   const paymentLink = String(post.paymentLink || "");
-  const id = String(post.id || Date.now());
+  const id = String(post.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
 
-  const normalized: AdminPost = {
+  return {
     id,
     title: String(post.title || "Untitled"),
     season: String(post.season || ""),
@@ -180,113 +104,91 @@ function adminPostToRow(post: AdminPost) {
     episodes: normalizeEpisodes(post.episodes, access, price, paymentLink),
     createdAt: String(post.createdAt || new Date().toISOString()),
   };
-
-  return {
-    normalized,
-    row: {
-      title: normalized.title,
-      category: normalized.category || null,
-      download_url: normalized.videoUrl || null,
-      thumbnail_url: normalized.poster || null,
-      description: JSON.stringify(normalized),
-    },
-  };
 }
 
-async function readPostsFromSupabase(): Promise<{
-  posts: AdminPost[];
-  persistent: boolean;
-  warning?: string;
-}> {
-  const cfg = getSupabaseConfig();
-  if (!cfg) {
-    return {
-      posts: [],
-      persistent: false,
-      warning: "NEXT_PUBLIC_SUPABASE_URL au KEY hazijawekwa.",
-    };
+async function getPostsKV(): Promise<KVNamespace> {
+  const { env } = await getCloudflareContext({ async: true });
+  const kv = (env as unknown as { POSTS_KV?: KVNamespace }).POSTS_KV;
+  if (!kv) {
+    throw new Error("Binding ya POSTS_KV haijapatikana kwenye Cloudflare Worker.");
   }
+  return kv;
+}
 
-  const res = await fetch(
-    `${cfg.url}/rest/v1/posts?select=*&order=created_at.desc`,
-    {
-      method: "GET",
-      headers: supabaseHeaders(cfg.key),
-      cache: "no-store",
-    }
-  );
-
-  if (!res.ok) {
-    const errText = await res.text();
-    return {
-      posts: [],
-      persistent: false,
-      warning: errText || `Supabase GET error (${res.status})`,
-    };
+async function readPostsFromKV(kv: KVNamespace): Promise<AdminPost[]> {
+  const raw = await kv.get(POSTS_KV_KEY, { type: "text" });
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Partial<AdminPost> =>
+        Boolean(item && typeof item === "object")
+      )
+      .map((item) => normalizePost(item));
+  } catch {
+    return [];
   }
+}
 
-  const data = (await res.json()) as DbPostRow[];
-  const posts = (Array.isArray(data) ? data : []).map((row) =>
-    rowToAdminPost(row)
+async function writePostsToKV(kv: KVNamespace, posts: AdminPost[]): Promise<AdminPost[]> {
+  const sorted = [...posts].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
-  return { posts, persistent: true };
+  await kv.put(POSTS_KV_KEY, JSON.stringify(sorted));
+  return sorted;
 }
 
 export async function GET() {
-  const store = await readPostsFromSupabase();
-  return NextResponse.json(
-    {
-      posts: store.posts,
-      persistent: store.persistent,
-      ...(store.warning ? { warning: store.warning } : {}),
-    },
-    { status: 200, headers: NO_STORE_HEADERS }
-  );
+  try {
+    const kv = await getPostsKV();
+    const posts = await readPostsFromKV(kv);
+    return NextResponse.json(
+      {
+        posts,
+        persistent: true,
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Imeshindwa kusoma machapisho kutoka KV";
+    return NextResponse.json(
+      {
+        posts: [],
+        persistent: false,
+        warning: message,
+      },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
 }
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const cfg = getSupabaseConfig();
-
-    if (!cfg) {
-      return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
+    const kv = await getPostsKV();
+    const existing = await readPostsFromKV(kv);
 
     if (Array.isArray(body?.posts)) {
-      const incomingList = body.posts.filter(
-        (item: unknown): item is AdminPost =>
+      const incomingList = body.posts
+        .filter((item: unknown): item is Partial<AdminPost> =>
           Boolean(item && typeof item === "object")
-      );
+        )
+        .map((item) => normalizePost(item));
 
-      const rows = incomingList.map((item: AdminPost) =>
-        adminPostToRow(item).row
-      );
-
-      if (rows.length > 0) {
-        const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
-          method: "POST",
-          headers: supabaseHeaders(cfg.key, "return=minimal"),
-          body: JSON.stringify(rows),
-          cache: "no-store",
-        });
-
-        if (!insRes.ok) {
-          const errText = await insRes.text();
-          return NextResponse.json(
-            { error: errText || "Imeshindwa kuhifadhi machapisho." },
-            { status: 500, headers: NO_STORE_HEADERS }
-          );
-        }
+      const mergedMap = new Map<string, AdminPost>();
+      for (const post of existing) {
+        mergedMap.set(post.id, post);
+      }
+      for (const post of incomingList) {
+        mergedMap.set(post.id, post);
       }
 
-      const latest = await readPostsFromSupabase();
+      const updated = await writePostsToKV(kv, Array.from(mergedMap.values()));
       return NextResponse.json(
         {
-          posts: latest.posts,
+          posts: updated,
           persistent: true,
         },
         { status: 200, headers: NO_STORE_HEADERS }
@@ -294,31 +196,14 @@ export async function POST(request: Request) {
     }
 
     if (body?.post && typeof body.post === "object") {
-      const { normalized, row } = adminPostToRow({
-        ...(body.post as AdminPost),
-        id: String((body.post as AdminPost).id ?? Date.now()),
-      });
+      const normalized = normalizePost(body.post as Partial<AdminPost>);
+      const withoutDup = existing.filter((item) => item.id !== normalized.id);
+      const updated = await writePostsToKV(kv, [normalized, ...withoutDup]);
 
-      const insRes = await fetch(`${cfg.url}/rest/v1/posts`, {
-        method: "POST",
-        headers: supabaseHeaders(cfg.key, "return=minimal"),
-        body: JSON.stringify([row]),
-        cache: "no-store",
-      });
-
-      if (!insRes.ok) {
-        const errText = await insRes.text();
-        return NextResponse.json(
-          { error: errText || "Imeshindwa kuhifadhi chapisho." },
-          { status: 500, headers: NO_STORE_HEADERS }
-        );
-      }
-
-      const latest = await readPostsFromSupabase();
       return NextResponse.json(
         {
           post: normalized,
-          posts: latest.posts,
+          posts: updated,
           persistent: true,
         },
         { status: 201, headers: NO_STORE_HEADERS }
@@ -331,10 +216,10 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kusoma ombi la POST";
+      err instanceof Error ? err.message : "Imeshindwa kuhifadhi chapisho kwenye KV";
     return NextResponse.json(
       { error: message },
-      { status: 400, headers: NO_STORE_HEADERS }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }
@@ -342,7 +227,19 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id")?.trim();
+    let id = searchParams.get("id")?.trim() || "";
+
+    if (!id) {
+      try {
+        const body = await request.json();
+        if (typeof body?.id === "string") {
+          id = body.id.trim();
+        }
+      } catch {
+        // Hakuna JSON body
+      }
+    }
+
     if (!id) {
       return NextResponse.json(
         { error: "ID ya chapisho inahitajika" },
@@ -350,46 +247,25 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const cfg = getSupabaseConfig();
-    if (!cfg) {
-      return NextResponse.json(
-        { error: "Supabase environment variables hazijawekwa." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
+    const kv = await getPostsKV();
+    const existing = await readPostsFromKV(kv);
+    const remaining = existing.filter((item) => item.id !== id);
+    const updated = await writePostsToKV(kv, remaining);
 
-    const delRes = await fetch(
-      `${cfg.url}/rest/v1/posts?id=eq.${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-        headers: supabaseHeaders(cfg.key, "return=minimal"),
-        cache: "no-store",
-      }
-    );
-
-    if (!delRes.ok) {
-      const errText = await delRes.text();
-      return NextResponse.json(
-        { error: errText || "Imeshindwa kufuta chapisho." },
-        { status: 500, headers: NO_STORE_HEADERS }
-      );
-    }
-
-    const latest = await readPostsFromSupabase();
     return NextResponse.json(
       {
         deletedId: id,
-        posts: latest.posts,
+        posts: updated,
         persistent: true,
       },
       { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Imeshindwa kufuta chapisho";
+      err instanceof Error ? err.message : "Imeshindwa kufuta chapisho kwenye KV";
     return NextResponse.json(
       { error: message },
-      { status: 400, headers: NO_STORE_HEADERS }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }
