@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import Hls from "hls.js";
 import MovieEngagementBox, {
   EngagementStatsSnapshot,
   formatShortCount,
@@ -86,6 +87,11 @@ type MemberAccount = {
 };
 
 type LegalModalType = "PRIVACY" | "TERMS" | "HELP" | null;
+
+type QualityOption = {
+  level: number; // -1 = Auto
+  label: string;
+};
 
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
@@ -307,13 +313,11 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       price: String(item.price || ""),
       paymentLink: String(item.paymentLink || ""),
       description: String(item.description || ""),
-      videoUrl: String(item.videoUrl || item.video_url || item.url || ""),
-      teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
-      embedUrl: String(item.embedUrl || item.embed_url || ""),
-      downloadUrl: String(
-        item.downloadUrl || item.download_url || item.videoUrl || item.video_url || item.url || ""
-      ),
-      fileName: String(item.fileName || item.file_name || ""),
+      videoUrl: String(item.videoUrl || item.url || ""),
+      teaserUrl: String(item.teaserUrl || ""),
+      embedUrl: String(item.embedUrl || ""),
+      downloadUrl: String(item.downloadUrl || item.videoUrl || item.url || ""),
+      fileName: String(item.fileName || ""),
       poster: String(item.poster || item.thumbnail || item.image || ""),
       status: String(item.status || "PUBLISHED"),
       episodes: Array.isArray(item.episodes)
@@ -610,10 +614,15 @@ export default function HomePage() {
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
-  const [videoErrorMsg, setVideoErrorMsg] = useState("");
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const verifyPollRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
+  const hlsInstanceRef = useRef<Hls | null>(null);
+
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([
+    { level: -1, label: "Auto" },
+  ]);
+  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-1);
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -650,6 +659,10 @@ export default function HomePage() {
     return () => {
       if (verifyPollRef.current !== null) {
         window.clearInterval(verifyPollRef.current);
+      }
+      if (hlsInstanceRef.current) {
+        hlsInstanceRef.current.destroy();
+        hlsInstanceRef.current = null;
       }
     };
   }, []);
@@ -710,96 +723,75 @@ export default function HomePage() {
     []
   );
 
-  const syncFromStorage = useCallback(
-    async (forceEvenIfPlaying = false) => {
-      const isPlayingNow =
-        Boolean(videoElementRef.current) &&
-        !videoElementRef.current!.paused &&
-        !videoElementRef.current!.ended;
+  const syncFromStorage = useCallback(async () => {
+    const loadedSettings = loadSiteSettings();
+    setSettings(loadedSettings);
+    const resolvedLogo =
+      resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+    setLogoSrc(resolvedLogo);
+    document.documentElement.lang = loadedSettings.language;
 
-      if (isPlayingNow && !forceEvenIfPlaying) {
-        return;
+    const savedMember = loadMemberAccount();
+    setMemberAccount(savedMember);
+
+    let activePaidIds = loadPaidVideos();
+    if (savedMember) {
+      const vaults = loadMemberVaults();
+      const memberSavedIds =
+        vaults[savedMember.memberKey] || savedMember.paidIds || [];
+      activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
+      savePaidVideos(activePaidIds);
+    }
+    setPaidVideoIds(activePaidIds);
+    setPaymentOrders(loadPaymentOrders());
+
+    const localMovies = readMoviesFromStorage();
+    let finalMovies = localMovies;
+
+    try {
+      const res = await fetch("/api/posts", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        const rawList = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.posts)
+          ? data.posts
+          : Array.isArray(data?.movies)
+          ? data.movies
+          : [];
+        const remoteMovies = normalizeMovies(rawList);
+        finalMovies = remoteMovies;
+        writeMoviesToStorage(remoteMovies);
       }
+    } catch {}
 
-      const loadedSettings = loadSiteSettings();
-      setSettings(loadedSettings);
-      const resolvedLogo =
-        resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
-      setLogoSrc(resolvedLogo);
-      document.documentElement.lang = loadedSettings.language;
+    setMovies(finalMovies);
 
-      const savedMember = loadMemberAccount();
-      setMemberAccount(savedMember);
+    setSelectedMovie((prev) => {
+      if (!prev) return null;
+      const updated = finalMovies.find((m) => String(m.id) === String(prev.id));
+      return updated || null;
+    });
 
-      let activePaidIds = loadPaidVideos();
-      if (savedMember) {
-        const vaults = loadMemberVaults();
-        const memberSavedIds =
-          vaults[savedMember.memberKey] || savedMember.paidIds || [];
-        activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
-        savePaidVideos(activePaidIds);
-      }
-      setPaidVideoIds(activePaidIds);
-      setPaymentOrders(loadPaymentOrders());
-
-      const localMovies = readMoviesFromStorage();
-      let finalMovies = localMovies;
-
-      try {
-        const res = await fetch("/api/posts", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          const rawList = Array.isArray(data)
-            ? data
-            : Array.isArray(data?.posts)
-            ? data.posts
-            : Array.isArray(data?.movies)
-            ? data.movies
-            : [];
-          const remoteMovies = normalizeMovies(rawList);
-          finalMovies = remoteMovies;
-          writeMoviesToStorage(remoteMovies);
+    setViewsMap((prev) => {
+      const next: Record<string, number> = { ...prev };
+      for (const m of finalMovies) {
+        const key = String(m.id);
+        if (typeof next[key] !== "number") {
+          next[key] = getSyncedMovieViews(m);
         }
-      } catch {}
-
-      setMovies(finalMovies);
-
-      setSelectedMovie((prev) => {
-        if (!prev) return null;
-        const updated = finalMovies.find(
-          (m) => String(m.id) === String(prev.id)
-        );
-        if (!updated) return prev;
-        return {
-          ...prev,
-          ...updated,
-          videoUrl: updated.videoUrl || prev.videoUrl,
-          fileName: updated.fileName || prev.fileName,
-          poster: updated.poster || prev.poster,
-        };
-      });
-
-      setViewsMap((prev) => {
-        const next: Record<string, number> = { ...prev };
-        for (const m of finalMovies) {
-          const key = String(m.id);
-          if (typeof next[key] !== "number") {
-            next[key] = getSyncedMovieViews(m);
-          }
-        }
-        return next;
-      });
-
-      if (savedMember?.memberKey) {
-        syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
       }
-    },
-    [syncRemoteMemberVault]
-  );
+      return next;
+    });
+
+    if (savedMember?.memberKey) {
+      syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
+    }
+  }, [syncRemoteMemberVault]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    syncFromStorage(true);
+    syncFromStorage();
     refreshQuestions(1);
 
     const updateSmoke = () => {
@@ -808,16 +800,14 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(() => {
-      syncFromStorage(false);
-    }, 20000);
+    const syncTimer = window.setInterval(syncFromStorage, 5000);
 
     const handleStorageEvent = () => {
-      syncFromStorage(false);
+      syncFromStorage();
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        syncFromStorage(false);
+        syncFromStorage();
       }
     };
 
@@ -1099,7 +1089,6 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
-    setVideoErrorMsg("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
@@ -1274,7 +1263,9 @@ export default function HomePage() {
   const formattedMessageBody = () => {
     const cleanSender = senderEmail.trim();
     const cleanBody = messageBody.trim();
-    return cleanSender ? `${cleanBody}\n\nFrom: ${cleanSender}` : cleanBody;
+    return cleanSender
+      ? `${cleanBody}\n\nFrom: ${cleanSender}`
+      : cleanBody;
   };
 
   const handleSendMessageForm = (e: React.FormEvent) => {
@@ -1299,7 +1290,9 @@ export default function HomePage() {
 
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard
-        .writeText(`To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`)
+        .writeText(
+          `To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`
+        )
         .catch(() => {});
     }
 
@@ -1413,15 +1406,72 @@ export default function HomePage() {
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
 
+  // Unganisha HLS (.m3u8) + Quality Selector (Auto / 360p / 480p / 720p / 1080p)
   useEffect(() => {
-    if (!autoPlayRequested || !activeVideoSrc || !videoElementRef.current) return;
-    const el = videoElementRef.current;
-    el.load();
-    const playPromise = el.play();
-    if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch(() => {});
+    const videoEl = videoElementRef.current;
+
+    if (hlsInstanceRef.current) {
+      hlsInstanceRef.current.destroy();
+      hlsInstanceRef.current = null;
     }
-  }, [activeVideoSrc, playTick, autoPlayRequested]);
+
+    setQualityOptions([{ level: -1, label: "Auto" }]);
+    setSelectedQualityLevel(-1);
+
+    if (!videoEl || !activeVideoSrc) return;
+
+    const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
+    const shouldAutoPlay = autoPlayRequested || Boolean(activeUnlockedUrl);
+
+    if (isHlsStream && Hls.isSupported()) {
+      const hls = new Hls({
+        autoStartLoad: true,
+        capLevelToPlayerSize: false,
+      });
+      hlsInstanceRef.current = hls;
+      hls.loadSource(activeVideoSrc);
+      hls.attachMedia(videoEl);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+        const opts: QualityOption[] = [{ level: -1, label: "Auto" }];
+        data.levels.forEach((lvl, idx) => {
+          const label = lvl.height
+            ? `${lvl.height}p`
+            : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
+          opts.push({ level: idx, label });
+        });
+        setQualityOptions(opts);
+        setSelectedQualityLevel(-1);
+
+        if (shouldAutoPlay) {
+          videoEl.play().catch(() => {});
+        }
+      });
+    } else {
+      videoEl.src = activeVideoSrc;
+      videoEl.load();
+      setQualityOptions([{ level: -1, label: "Auto / Original" }]);
+      setSelectedQualityLevel(-1);
+
+      if (shouldAutoPlay) {
+        videoEl.play().catch(() => {});
+      }
+    }
+
+    return () => {
+      if (hlsInstanceRef.current) {
+        hlsInstanceRef.current.destroy();
+        hlsInstanceRef.current = null;
+      }
+    };
+  }, [activeVideoSrc, playTick, autoPlayRequested, activeUnlockedUrl]);
+
+  const handleQualitySelect = (levelValue: number) => {
+    setSelectedQualityLevel(levelValue);
+    if (hlsInstanceRef.current) {
+      hlsInstanceRef.current.currentLevel = levelValue; // -1 = Auto
+    }
+  };
 
   const downloadTarget =
     activeMovie && isCurrentMovieUnlocked
@@ -2111,7 +2161,6 @@ export default function HomePage() {
                   onClick={() => {
                     setSelectedMovie(null);
                     setPaymentNotice("");
-                    setVideoErrorMsg("");
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -2165,24 +2214,13 @@ export default function HomePage() {
                 {activeVideoSrc ? (
                   <video
                     ref={videoElementRef}
-                    key={`${activeVideoSrc}-${playTick}`}
-                    src={activeVideoSrc}
                     poster={resolveImageUrl(activeMovie.poster) || undefined}
                     controls
                     controlsList={
                       !isCurrentMovieUnlocked ? "nodownload" : undefined
                     }
-                    autoPlay={autoPlayRequested || Boolean(activeUnlockedUrl)}
                     playsInline
-                    preload="metadata"
-                    onCanPlay={() => setVideoErrorMsg("")}
-                    onError={() =>
-                      setVideoErrorMsg(
-                        isEn
-                          ? "Video stream could not be loaded. Check the video link/file."
-                          : "Video imeshindwa kupakiwa. Hakiki link au faili la video."
-                      )
-                    }
+                    preload="auto"
                     onClick={() => {
                       if (
                         videoElementRef.current &&
@@ -2206,19 +2244,12 @@ export default function HomePage() {
                 )}
               </div>
 
-              {videoErrorMsg && (
-                <p className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-[11px] font-semibold text-rose-200">
-                  {videoErrorMsg}
-                </p>
-              )}
-
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {activeMovie.teaserUrl && (
                     <button
                       type="button"
                       onClick={() => {
-                        setVideoErrorMsg("");
                         setPlayerMode("TEASER");
                         setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
@@ -2237,7 +2268,6 @@ export default function HomePage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setVideoErrorMsg("");
                         setPlayerMode("MAIN");
                         setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
@@ -2253,23 +2283,54 @@ export default function HomePage() {
                   )}
                 </div>
 
-                {isCurrentMovieUnlocked && (
-                  <button
-                    type="button"
-                    onClick={handleDirectDownload}
-                    disabled={isDownloading || !directDownloadUrl}
-                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
-                  >
-                    ⬇{" "}
-                    {isDownloading
-                      ? isEn
-                        ? "Downloading..."
-                        : "Inapakua..."
-                      : isEn
-                      ? "Download"
-                      : "Pakua"}
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeVideoSrc && qualityOptions.length > 0 && (
+                    <div className="flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-2.5 py-1.5 text-xs">
+                      <label
+                        htmlFor="mk-quality-selector"
+                        className="text-[11px] font-bold text-zinc-300"
+                      >
+                        {isEn ? "Quality:" : "Ubora:"}
+                      </label>
+                      <select
+                        id="mk-quality-selector"
+                        value={selectedQualityLevel}
+                        onChange={(e) =>
+                          handleQualitySelect(Number(e.target.value))
+                        }
+                        className="bg-transparent text-xs font-extrabold text-amber-400 focus:outline-none cursor-pointer"
+                      >
+                        {qualityOptions.map((opt) => (
+                          <option
+                            key={`${opt.level}-${opt.label}`}
+                            value={opt.level}
+                            className="bg-zinc-900 text-white"
+                          >
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {isCurrentMovieUnlocked && (
+                    <button
+                      type="button"
+                      onClick={handleDirectDownload}
+                      disabled={isDownloading || !directDownloadUrl}
+                      className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                    >
+                      ⬇{" "}
+                      {isDownloading
+                        ? isEn
+                          ? "Downloading..."
+                          : "Inapakua..."
+                        : isEn
+                        ? "Download"
+                        : "Pakua"}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {isCurrentMovieUnlocked &&
@@ -2285,7 +2346,6 @@ export default function HomePage() {
                           key={ep.id || `${ep.title}-${index}`}
                           type="button"
                           onClick={() => {
-                            setVideoErrorMsg("");
                             setPlayerMode("EPISODE");
                             setActiveEpisodeUrl(epUrl);
                             setAutoPlayRequested(true);
@@ -2299,7 +2359,8 @@ export default function HomePage() {
                               : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
                           }`}
                         >
-                          {ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`}
+                          {ep.title ||
+                            `${isEn ? "Ep" : "Kip"} ${index + 1}`}
                         </button>
                       );
                     })}
@@ -2649,7 +2710,9 @@ export default function HomePage() {
                   type="text"
                   value={messageSubject}
                   onChange={(e) => setMessageSubject(e.target.value)}
-                  placeholder={isEn ? "How can we help?" : "Tukusaidie vipi?"}
+                  placeholder={
+                    isEn ? "How can we help?" : "Tukusaidie vipi?"
+                  }
                   className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
                     darkMode
                       ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
