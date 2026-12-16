@@ -155,6 +155,28 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
   },
 ];
 
+async function translateDescriptionFromServer(
+  rawText: string,
+  targetLang: "en" | "sw"
+): Promise<string> {
+  const clean = rawText.trim();
+  if (!clean) return "";
+
+  try {
+    const res = await fetch("/api/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: clean, target: targetLang }),
+      cache: "no-store",
+    });
+    if (!res.ok) return clean;
+    const data = (await res.json()) as { translatedText?: string };
+    return data?.translatedText?.trim() || clean;
+  } catch {
+    return clean;
+  }
+}
+
 function isAdultCategory(cat?: string): boolean {
   const clean = (cat || "").trim().toLowerCase();
   return (
@@ -615,6 +637,9 @@ export default function HomePage() {
     midSmoke: "rgba(99, 102, 241, 0.14)",
   });
 
+  const [translatedDescription, setTranslatedDescription] = useState("");
+  const [isTranslatingDesc, setIsTranslatingDesc] = useState(false);
+
   const refreshQuestions = useCallback((step = 1) => {
     const nextStep = bumpRotationStep(step);
     const q = buildQuestionSet(nextStep);
@@ -769,6 +794,38 @@ export default function HomePage() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [darkMode, refreshQuestions, syncFromStorage]);
+
+  const activeMovie = selectedMovie;
+  const activeRawDescription = activeMovie?.description || "";
+
+  useEffect(() => {
+    const clean = activeRawDescription.trim();
+    if (!clean) {
+      setTranslatedDescription("");
+      setIsTranslatingDesc(false);
+      return;
+    }
+
+    let cancelled = false;
+    setTranslatedDescription(clean);
+    setIsTranslatingDesc(true);
+
+    translateDescriptionFromServer(clean, settings.language)
+      .then((resText) => {
+        if (!cancelled) {
+          setTranslatedDescription(resText || clean);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsTranslatingDesc(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRawDescription, settings.language]);
 
   const handleEngagementStatsChange = useCallback(
     (movieId: string | number, stats: EngagementStatsSnapshot) => {
@@ -1187,7 +1244,6 @@ export default function HomePage() {
     return () => window.clearInterval(rotateTimer);
   }, [bannerCandidates.length]);
 
-  const activeMovie = selectedMovie;
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
   const activeOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
   const activeUnlockedUrl = activeMovie
@@ -2109,14 +2165,23 @@ export default function HomePage() {
                   </div>
                 )}
 
-              {activeMovie.description && (
-                <p
-                  className={`text-xs leading-relaxed ${
-                    darkMode ? "text-zinc-300" : "text-zinc-700"
-                  }`}
-                >
-                  {activeMovie.description}
-                </p>
+              {activeRawDescription.trim() && (
+                <div className="space-y-1">
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      darkMode ? "text-zinc-300" : "text-zinc-700"
+                    }`}
+                  >
+                    {translatedDescription || activeRawDescription}
+                  </p>
+                  {isTranslatingDesc && (
+                    <p className="text-[10px] text-amber-400/90">
+                      {isEn
+                        ? "Translating description..."
+                        : "Inatafsiri maelezo..."}
+                    </p>
+                  )}
+                </div>
               )}
 
               {belowPlayerAds.length > 0 && (
@@ -2130,7 +2195,7 @@ export default function HomePage() {
                   videoId={String(activeMovie.id)}
                   movieTitle={activeMovie.title}
                   category={activeMovie.category}
-                  description={activeMovie.description}
+                  description={translatedDescription || activeMovie.description}
                   language={settings.language}
                   externalPlayTick={playTick}
                   isVip={isCurrentMoviePaid}
