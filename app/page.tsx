@@ -608,6 +608,7 @@ export default function HomePage() {
   const [paymentNotice, setPaymentNotice] = useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
+  const verifyPollRef = useRef<number | null>(null);
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -639,6 +640,14 @@ export default function HomePage() {
 
   const [translatedDescription, setTranslatedDescription] = useState("");
   const [isTranslatingDesc, setIsTranslatingDesc] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (verifyPollRef.current !== null) {
+        window.clearInterval(verifyPollRef.current);
+      }
+    };
+  }, []);
 
   const refreshQuestions = useCallback((step = 1) => {
     const nextStep = bumpRotationStep(step);
@@ -989,6 +998,69 @@ export default function HomePage() {
     [paymentOrders, memberAccount]
   );
 
+  const startAutoVerifyForMovie = useCallback(
+    (movie: MovieItem, order: PendingPaymentOrder) => {
+      if (typeof window === "undefined") return;
+      if (verifyPollRef.current !== null) {
+        window.clearInterval(verifyPollRef.current);
+      }
+
+      const movieIdStr = String(movie.id);
+      const resolvedFullUrl = resolveR2VideoUrl(
+        movie.videoUrl || movie.embedUrl || movie.fileName || "",
+        movie.fileName
+      );
+
+      const checkOnce = async () => {
+        try {
+          const res = await fetch("/api/payments/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              orderId: order.orderId,
+              customerRef: order.customerRef,
+            }),
+            cache: "no-store",
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+
+          if (data?.paid === true) {
+            if (verifyPollRef.current !== null) {
+              window.clearInterval(verifyPollRef.current);
+              verifyPollRef.current = null;
+            }
+            addPaidVideoAuto(movieIdStr);
+            if (resolvedFullUrl) {
+              setAutoUnlockedUrls((prev) => ({
+                ...prev,
+                [movieIdStr]: resolvedFullUrl,
+              }));
+            }
+            setPlayerMode("MAIN");
+            setPlayTick((prev) => prev + 1);
+            setPaymentNotice(
+              isEn
+                ? "Payment confirmed! Full video unlocked automatically."
+                : "Malipo yamethibitishwa! Video kamili imefunguka kiotomatiki."
+            );
+          }
+        } catch {}
+      };
+
+      checkOnce();
+      verifyPollRef.current = window.setInterval(checkOnce, 4000);
+
+      window.setTimeout(() => {
+        if (verifyPollRef.current !== null) {
+          window.clearInterval(verifyPollRef.current);
+          verifyPollRef.current = null;
+        }
+      }, 180000);
+    },
+    [addPaidVideoAuto, isEn]
+  );
+
   const resetAdultPrompt = (seedOffset: number) => {
     setAgeInput("");
     setMathInput("");
@@ -1027,9 +1099,11 @@ export default function HomePage() {
 
     setPaymentNotice(
       isEn
-        ? `Payment ready for ${amountTzs.toLocaleString()} TZS (${order.orderId}).`
-        : `Malipo ya ${amountTzs.toLocaleString()} TZS yameandaliwa (${order.orderId}).`
+        ? `Payment ready for ${amountTzs.toLocaleString()} TZS (${order.orderId}). Checking automatically...`
+        : `Malipo ya ${amountTzs.toLocaleString()} TZS yameandaliwa (${order.orderId}). Tunakagua kiotomatiki...`
     );
+
+    startAutoVerifyForMovie(movie, order);
 
     if (
       externalPayUrl &&
