@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 export type EpisodeItem = {
   id: string;
@@ -27,6 +26,11 @@ export type AdminPost = {
   featuredTop: boolean;
   episodes: EpisodeItem[];
   createdAt: string;
+};
+
+type KVLike = {
+  get(key: string, options?: { type?: "text" | "json" | "arrayBuffer" | "stream" }): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
 };
 
 const NO_STORE_HEADERS = {
@@ -106,16 +110,26 @@ function normalizePost(post: Partial<AdminPost>): AdminPost {
   };
 }
 
-async function getPostsKV(): Promise<KVNamespace> {
-  const { env } = await getCloudflareContext({ async: true });
-  const kv = (env as unknown as { POSTS_KV?: KVNamespace }).POSTS_KV;
-  if (!kv) {
-    throw new Error("Binding ya POSTS_KV haijapatikana kwenye Cloudflare Worker.");
+function getPostsKV(): KVLike | null {
+  const g = globalThis as unknown as {
+    POSTS_KV?: KVLike;
+    __env?: { POSTS_KV?: KVLike };
+    process?: { env?: { POSTS_KV?: KVLike } };
+  };
+
+  if (g.POSTS_KV && typeof g.POSTS_KV.get === "function") {
+    return g.POSTS_KV;
   }
-  return kv;
+  if (g.__env?.POSTS_KV && typeof g.__env.POSTS_KV.get === "function") {
+    return g.__env.POSTS_KV;
+  }
+  if (g.process?.env?.POSTS_KV && typeof g.process.env.POSTS_KV.get === "function") {
+    return g.process.env.POSTS_KV;
+  }
+  return null;
 }
 
-async function readPostsFromKV(kv: KVNamespace): Promise<AdminPost[]> {
+async function readPostsFromKV(kv: KVLike): Promise<AdminPost[]> {
   const raw = await kv.get(POSTS_KV_KEY, { type: "text" });
   if (!raw) return [];
   try {
@@ -131,7 +145,7 @@ async function readPostsFromKV(kv: KVNamespace): Promise<AdminPost[]> {
   }
 }
 
-async function writePostsToKV(kv: KVNamespace, posts: AdminPost[]): Promise<AdminPost[]> {
+async function writePostsToKV(kv: KVLike, posts: AdminPost[]): Promise<AdminPost[]> {
   const sorted = [...posts].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
@@ -141,7 +155,18 @@ async function writePostsToKV(kv: KVNamespace, posts: AdminPost[]): Promise<Admi
 
 export async function GET() {
   try {
-    const kv = await getPostsKV();
+    const kv = getPostsKV();
+    if (!kv) {
+      return NextResponse.json(
+        {
+          posts: [],
+          persistent: false,
+          warning: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker.",
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const posts = await readPostsFromKV(kv);
     return NextResponse.json(
       {
@@ -167,7 +192,15 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const kv = await getPostsKV();
+    const kv = getPostsKV();
+
+    if (!kv) {
+      return NextResponse.json(
+        { error: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const existing = await readPostsFromKV(kv);
 
     if (Array.isArray(body?.posts)) {
@@ -247,7 +280,14 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const kv = await getPostsKV();
+    const kv = getPostsKV();
+    if (!kv) {
+      return NextResponse.json(
+        { error: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker." },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const existing = await readPostsFromKV(kv);
     const remaining = existing.filter((item) => item.id !== id);
     const updated = await writePostsToKV(kv, remaining);
