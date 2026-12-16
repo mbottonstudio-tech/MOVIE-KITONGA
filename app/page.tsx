@@ -1421,15 +1421,22 @@ export default function HomePage() {
 
     setIsDownloading(true);
 
-    const proxyDownloadUrl = `/api/download?url=${encodeURIComponent(
-      directDownloadUrl
-    )}&filename=${encodeURIComponent(downloadFileName)}`;
-
-    window.location.assign(proxyDownloadUrl);
-
-    window.setTimeout(() => {
-      setIsDownloading(false);
-    }, 1500);
+    try {
+      const link = document.createElement("a");
+      link.href = directDownloadUrl;
+      link.download = downloadFileName;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      window.open(directDownloadUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      window.setTimeout(() => {
+        setIsDownloading(false);
+      }, 1500);
+    }
   };
 
   const activeCustomAds = settings.customAdsEnabled
