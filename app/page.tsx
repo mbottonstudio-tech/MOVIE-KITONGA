@@ -1416,39 +1416,20 @@ export default function HomePage() {
   );
   const downloadFileName = buildMp4FileName(activeMovie?.title);
 
-  const handleDirectDownload = async () => {
+  const handleDirectDownload = () => {
     if (!directDownloadUrl || !isCurrentMovieUnlocked || isDownloading) return;
 
     setIsDownloading(true);
 
     try {
-      const response = await fetch(directDownloadUrl, { mode: "cors" });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-
       const link = document.createElement("a");
-      link.href = blobUrl;
-      link.download = downloadFileName;
+      link.href = directDownloadUrl;
+      link.setAttribute("download", downloadFileName);
+      link.rel = "noopener noreferrer";
       link.style.display = "none";
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-
-      window.setTimeout(() => {
-        window.URL.revokeObjectURL(blobUrl);
-      }, 10000);
-    } catch {
-      const fallbackLink = document.createElement("a");
-      fallbackLink.href = directDownloadUrl;
-      fallbackLink.download = downloadFileName;
-      fallbackLink.style.display = "none";
-      document.body.appendChild(fallbackLink);
-      fallbackLink.click();
-      document.body.removeChild(fallbackLink);
     } finally {
       window.setTimeout(() => {
         setIsDownloading(false);
