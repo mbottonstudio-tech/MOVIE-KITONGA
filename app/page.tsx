@@ -2339,8 +2339,8 @@ export default function HomePage() {
               <h2
                 className={`${
                   isLongHeroTitle
-                    ? "text-xl sm:text-3xl md:text-4xl leading-tight"
-                    : "text-2xl sm:text-4xl md:text-5xl leading-none"
+                    ? "text-base sm:text-xl md:text-2xl leading-snug"
+                    : "text-lg sm:text-2xl md:text-3xl leading-tight"
                 } font-black tracking-tight break-words drop-shadow ${
                   darkMode ? "text-white" : "text-zinc-900"
                 }`}
