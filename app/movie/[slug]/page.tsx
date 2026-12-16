@@ -1,227 +1,157 @@
-import type { Metadata } from "next";
 import Link from "next/link";
-import { headers } from "next/headers";
+import { Suspense } from "react";
 
-type MovieItem = {
-  id: string | number;
-  title: string;
+export const dynamic = "force-dynamic";
+
+type MovieRecord = Record<string, unknown> & {
+  id?: string | number;
+  slug?: string;
+  title?: string;
   category?: string;
-  year?: string | number;
-  access?: string;
-  price?: string;
+  download_url?: string;
+  thumbnail_url?: string;
   description?: string;
-  videoUrl?: string;
-  teaserUrl?: string;
-  embedUrl?: string;
-  poster?: string;
-  status?: string;
 };
 
-const R2_PUBLIC_BASE = "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
+function toSlug(input: unknown): string {
+  return String(input ?? "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
 
-function slugifyTitle(title: string): string {
+function extractList(raw: unknown): MovieRecord[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((x): x is MovieRecord => Boolean(x && typeof x === "object"));
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.posts)) {
+      return obj.posts.filter((x): x is MovieRecord => Boolean(x && typeof x === "object"));
+    }
+    if (Array.isArray(obj.movies)) {
+      return obj.movies.filter((x): x is MovieRecord => Boolean(x && typeof x === "object"));
+    }
+  }
+  return [];
+}
+
+async function findMovie(slug: string): Promise<MovieRecord | null> {
+  const target = toSlug(slug);
+  let items: MovieRecord[] = [];
+
+  try {
+    const g = globalThis as Record<string, unknown>;
+    const env = (g.env && typeof g.env === "object" ? g.env : g) as Record<string, unknown>;
+    const kv = env.MOVIE_KITONGA_KV as
+      | { get: (key: string, opts?: { type?: "text" | "json" }) => Promise<unknown> }
+      | undefined;
+    if (kv && typeof kv.get === "function") {
+      const fromKv = await kv.get("movie_kitonga_posts_v1", { type: "json" });
+      items = extractList(fromKv);
+    }
+  } catch {
+    // Endelea na chanzo mbadala
+  }
+
+  if (items.length === 0) {
+    try {
+      const res = await fetch("https://media.moviekitonga.com/api/posts.php", {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        items = extractList(data);
+      }
+    } catch {
+      // Hakuna data
+    }
+  }
+
   return (
-    String(title || "movie")
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "movie"
+    items.find((m) => {
+      const mSlug = m.slug ? toSlug(m.slug) : "";
+      const mId = m.id !== undefined ? toSlug(m.id) : "";
+      const tSlug = m.title ? toSlug(m.title) : "";
+      return (
+        (mSlug && mSlug === target) ||
+        (mId && mId === target) ||
+        (tSlug && tSlug === target) ||
+        String(m.id ?? "") === slug
+      );
+    }) || null
   );
 }
 
-function makeMovieSlug(movie: { id?: string | number; title?: string }): string {
-  const base = slugifyTitle(movie.title || "movie");
-  const idPart =
-    movie.id !== undefined && movie.id !== null ? String(movie.id).trim() : "";
-  return idPart ? `${base}--${encodeURIComponent(idPart)}` : base;
-}
-
-function matchesMovieSlug(
-  movie: { id?: string | number; title?: string },
-  rawSlug: string
-): boolean {
-  const decoded = decodeURIComponent(String(rawSlug || "")).trim().toLowerCase();
-  if (!decoded) return false;
-
-  const fullSlug = makeMovieSlug(movie).toLowerCase();
-  const baseSlug = slugifyTitle(movie.title || "movie").toLowerCase();
-  const idStr =
-    movie.id !== undefined && movie.id !== null
-      ? String(movie.id).toLowerCase()
-      : "";
-
-  if (
-    decoded === fullSlug ||
-    decoded === baseSlug ||
-    (idStr && decoded === idStr)
-  ) {
-    return true;
-  }
-
-  const parts = decoded.split("--");
-  const trailingId = parts.length > 1 ? parts[parts.length - 1] : "";
-  return Boolean(idStr && trailingId === idStr);
-}
-
-function resolveMediaUrl(raw?: string): string {
-  const candidate = (raw || "").trim();
-  if (!candidate) return "";
-  if (
-    candidate.startsWith("/") ||
-    candidate.startsWith("http://") ||
-    candidate.startsWith("https://")
-  ) {
-    return candidate.replace(/#/g, "%23");
-  }
-  const cleanKey = candidate.replace(/^\/+/, "");
-  return `${R2_PUBLIC_BASE}/${cleanKey.replace(/#/g, "%23")}`;
-}
-
-async function getSiteOrigin(): Promise<string> {
-  try {
-    const h = await headers();
-    const host = h.get("x-forwarded-host") || h.get("host") || "";
-    const proto = h.get("x-forwarded-proto") || "https";
-    if (host) return `${proto}://${host}`;
-  } catch {}
-  return "https://moviekitonga.com";
-}
-
-async function fetchPublishedMovieBySlug(slug: string): Promise<MovieItem | null> {
-  if (!slug) return null;
-  try {
-    const origin = await getSiteOrigin();
-    const res = await fetch(`${origin}/api/posts`, { cache: "no-store" });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const list: MovieItem[] = Array.isArray(data)
-      ? data
-      : Array.isArray(data?.posts)
-      ? data.posts
-      : Array.isArray(data?.movies)
-      ? data.movies
-      : [];
-
-    const published = list.filter((item) => {
-      const st = String(item.status || "PUBLISHED").toUpperCase();
-      return st !== "PRIVATE" && st !== "DRAFT";
-    });
-
-    return published.find((item) => matchesMovieSlug(item, slug)) || null;
-  } catch {
-    return null;
-  }
-}
-
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}): Promise<Metadata> {
-  const { slug } = await params;
-  const movie = await fetchPublishedMovieBySlug(slug);
+async function MovieBody({ slugPromise }: { slugPromise: Promise<{ slug: string }> }) {
+  const { slug } = await slugPromise;
+  const movie = await findMovie(slug);
 
   if (!movie) {
-    return {
-      title: "Movie haikupatikana — MOVIE KITONGA",
-      description: "Angalia filamu, season, simulizi, na cartoon kwenye MOVIE KITONGA.",
-    };
+    return (
+      <main style={{ padding: "24px", maxWidth: "820px", margin: "0 auto" }}>
+        <Link href="/">← Rudi Mwanzo</Link>
+        <h1 style={{ marginTop: "16px" }}>Filamu haikupatikana</h1>
+        <p>Hatukuweza kupata filamu yenye anwani: {slug}</p>
+      </main>
+    );
   }
 
-  const desc =
-    (movie.description || "").trim() ||
-    `Tazama ${movie.title}${movie.year ? ` (${movie.year})` : ""} kwenye MOVIE KITONGA.`;
-  const poster = resolveMediaUrl(movie.poster);
+  const title = String(movie.title || "MOVIE KITONGA");
+  const category = String(movie.category || "Single movie");
+  const description = String(movie.description || "");
+  const thumbnail = String(movie.thumbnail_url || "");
+  const videoUrl = String(movie.download_url || "");
 
-  return {
-    title: `${movie.title} — MOVIE KITONGA`,
-    description: desc,
-    openGraph: {
-      title: `${movie.title} — MOVIE KITONGA`,
-      description: desc,
-      images: poster ? [poster] : undefined,
-    },
-  };
+  return (
+    <main style={{ padding: "24px", maxWidth: "900px", margin: "0 auto" }}>
+      <Link href="/">← Rudi Mwanzo</Link>
+      <h1 style={{ marginTop: "16px" }}>{title}</h1>
+      <p style={{ opacity: 0.8 }}>{category}</p>
+
+      {thumbnail ? (
+        <img
+          src={thumbnail}
+          alt={title}
+          style={{
+            width: "100%",
+            maxHeight: "460px",
+            objectFit: "cover",
+            borderRadius: "10px",
+            marginTop: "12px",
+          }}
+        />
+      ) : null}
+
+      {videoUrl ? (
+        <div style={{ marginTop: "18px" }}>
+          <video
+            src={videoUrl}
+            controls
+            playsInline
+            style={{ width: "100%", borderRadius: "10px", background: "#000" }}
+          />
+        </div>
+      ) : null}
+
+      {description ? (
+        <p style={{ marginTop: "16px", whiteSpace: "pre-line", lineHeight: 1.6 }}>
+          {description}
+        </p>
+      ) : null}
+    </main>
+  );
 }
 
-export default async function MovieDetailPage({
+export default function MovieDetailPage({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
-  const { slug } = await params;
-  const movie = await fetchPublishedMovieBySlug(slug);
-
-  if (!movie) {
-    return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-200 flex flex-col items-center justify-center gap-3 p-4 text-center">
-        <p className="text-sm font-bold">Movie haikupatikana.</p>
-        <Link
-          href="/"
-          className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-amber-400"
-        >
-          Rudi Mwanzo
-        </Link>
-      </div>
-    );
-  }
-
-  const isVip = ["vip", "paid"].includes(
-    String(movie.access || "Free").toLowerCase()
-  );
-  const videoRaw = isVip
-    ? movie.teaserUrl || ""
-    : movie.videoUrl || movie.embedUrl || movie.teaserUrl || "";
-  const videoSrc = resolveMediaUrl(videoRaw);
-  const posterSrc = resolveMediaUrl(movie.poster);
-
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 px-3 py-5">
-      <div className="mx-auto max-w-4xl space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <Link
-            href="/"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-bold text-amber-400 hover:bg-zinc-800"
-          >
-            ← MOVIE KITONGA
-          </Link>
-          <span className="rounded-md bg-amber-500/15 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-            {movie.category || "Single movie"}{" "}
-            {movie.year ? `· ${movie.year}` : ""}
-          </span>
-        </div>
-
-        <h1 className="text-lg sm:text-2xl font-black text-white">
-          {movie.title}
-        </h1>
-
-        <div className="aspect-video w-full overflow-hidden rounded-2xl border border-zinc-800 bg-black">
-          {videoSrc ? (
-            <video
-              src={videoSrc}
-              poster={posterSrc || undefined}
-              controls
-              playsInline
-              className="h-full w-full object-contain"
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center p-4 text-xs text-zinc-400">
-              {isVip ? "Maudhui haya ni ya VIP." : "Hakuna video iliyowekwa."}
-            </div>
-          )}
-        </div>
-
-        {movie.description && (
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 space-y-1">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
-              Maelezo
-            </h2>
-            <p className="text-xs sm:text-sm leading-relaxed text-zinc-300">
-              {movie.description}
-            </p>
-          </div>
-        )}
-      </div>
-    </div>
+    <Suspense fallback={<div style={{ padding: "24px" }}>Inapakia maelezo ya filamu...</div>}>
+      <MovieBody slugPromise={params} />
+    </Suspense>
   );
 }
