@@ -18,32 +18,34 @@ type KvNamespaceLike = {
   put: (key: string, value: string) => Promise<void>;
 };
 
+function isKvNamespace(value: unknown): value is KvNamespaceLike {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof (value as KvNamespaceLike).get === "function" &&
+      typeof (value as KvNamespaceLike).put === "function"
+  );
+}
+
 async function getPostsKv(): Promise<KvNamespaceLike | null> {
-  try {
-    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
-    const ctx = await getCloudflareContext({ async: true });
-    const env = (ctx?.env || {}) as Record<string, unknown>;
-    const candidate = env.MOVIE_KITONGA_KV || env.POSTS_KV || env.KV;
-    if (
-      candidate &&
-      typeof candidate === "object" &&
-      typeof (candidate as KvNamespaceLike).get === "function" &&
-      typeof (candidate as KvNamespaceLike).put === "function"
-    ) {
-      return candidate as KvNamespaceLike;
-    }
-  } catch {
-    // Mazingira yasiyo na Cloudflare context ya OpenNext
+  const g = globalThis as Record<string, unknown>;
+
+  if (isKvNamespace(g.MOVIE_KITONGA_KV)) return g.MOVIE_KITONGA_KV;
+  if (isKvNamespace(g.POSTS_KV)) return g.POSTS_KV;
+  if (isKvNamespace(g.KV)) return g.KV;
+
+  const envObj = g.env;
+  if (envObj && typeof envObj === "object") {
+    const envRecord = envObj as Record<string, unknown>;
+    if (isKvNamespace(envRecord.MOVIE_KITONGA_KV)) return envRecord.MOVIE_KITONGA_KV;
+    if (isKvNamespace(envRecord.POSTS_KV)) return envRecord.POSTS_KV;
+    if (isKvNamespace(envRecord.KV)) return envRecord.KV;
   }
 
-  const globalEnv = (globalThis as Record<string, unknown>)
-    .MOVIE_KITONGA_KV as KvNamespaceLike | undefined;
-  if (
-    globalEnv &&
-    typeof globalEnv.get === "function" &&
-    typeof globalEnv.put === "function"
-  ) {
-    return globalEnv;
+  const processEnv = (globalThis as { process?: { env?: Record<string, unknown> } })
+    .process?.env;
+  if (processEnv && isKvNamespace(processEnv.MOVIE_KITONGA_KV)) {
+    return processEnv.MOVIE_KITONGA_KV;
   }
 
   return null;
@@ -104,7 +106,9 @@ async function readStoredPosts(seedIfEmpty = true): Promise<PostRecord[]> {
             return parsedText;
           }
         }
-      } catch {}
+      } catch {
+        // Endelea kujaribu chanzo mbadala
+      }
     }
 
     if (seedIfEmpty) {
