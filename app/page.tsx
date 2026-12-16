@@ -583,6 +583,7 @@ export default function HomePage() {
   const [accessFilter, setAccessFilter] = useState("Zote");
   const [darkMode, setDarkMode] = useState(true);
   const [playTick, setPlayTick] = useState(0);
+  const [autoPlayRequested, setAutoPlayRequested] = useState(false);
   const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">(
     "MAIN"
   );
@@ -609,6 +610,7 @@ export default function HomePage() {
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const verifyPollRef = useRef<number | null>(null);
+  const videoElementRef = useRef<HTMLVideoElement | null>(null);
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -1038,6 +1040,7 @@ export default function HomePage() {
               }));
             }
             setPlayerMode("MAIN");
+            setAutoPlayRequested(true);
             setPlayTick((prev) => prev + 1);
             setPaymentNotice(
               isEn
@@ -1072,13 +1075,29 @@ export default function HomePage() {
 
   const openMovieDirectly = (movie: MovieItem) => {
     setPaymentNotice("");
-    if (isPaidAccess(movie.access)) {
+    const movieIdStr = String(movie.id);
+    const isPaid = isPaidAccess(movie.access);
+    const alreadyUnlocked =
+      !isPaid ||
+      Boolean(autoUnlockedUrls[movieIdStr]) ||
+      paidVideoIds.includes(movieIdStr);
+
+    if (isPaid && !alreadyUnlocked) {
       ensureOrderForMovie(movie);
     }
+
     setSelectedMovie(movie);
-    setPlayerMode("MAIN");
     setActiveEpisodeUrl("");
+
+    if (isPaid && !alreadyUnlocked && movie.teaserUrl) {
+      setPlayerMode("TEASER");
+    } else {
+      setPlayerMode("MAIN");
+    }
+
+    setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
+
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -1373,15 +1392,23 @@ export default function HomePage() {
             activeMovie.embedUrl ||
             activeMovie.fileName ||
             "")
-      : canPlayTeaserOnly
-      ? activeMovie.teaserUrl || ""
-      : ""
+      : activeMovie.teaserUrl || ""
     : "";
 
   const activeVideoSrc = resolveR2VideoUrl(
     rawVideoSource,
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
+
+  useEffect(() => {
+    if (!autoPlayRequested || !activeVideoSrc || !videoElementRef.current) return;
+    const el = videoElementRef.current;
+    el.load();
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+  }, [activeVideoSrc, playTick, autoPlayRequested]);
 
   const downloadTarget =
     activeMovie && isCurrentMovieUnlocked
@@ -2125,6 +2152,7 @@ export default function HomePage() {
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
                 {activeVideoSrc ? (
                   <video
+                    ref={videoElementRef}
                     key={`${activeVideoSrc}-${playTick}`}
                     src={activeVideoSrc}
                     poster={resolveImageUrl(activeMovie.poster) || undefined}
@@ -2132,9 +2160,17 @@ export default function HomePage() {
                     controlsList={
                       !isCurrentMovieUnlocked ? "nodownload" : undefined
                     }
-                    autoPlay={Boolean(activeUnlockedUrl)}
+                    autoPlay={autoPlayRequested || Boolean(activeUnlockedUrl)}
                     playsInline
-                    preload="metadata"
+                    preload="auto"
+                    onClick={() => {
+                      if (
+                        videoElementRef.current &&
+                        videoElementRef.current.paused
+                      ) {
+                        videoElementRef.current.play().catch(() => {});
+                      }
+                    }}
                     className="h-full w-full object-contain"
                   />
                 ) : (
@@ -2157,6 +2193,7 @@ export default function HomePage() {
                       type="button"
                       onClick={() => {
                         setPlayerMode("TEASER");
+                        setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
                       }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2174,6 +2211,7 @@ export default function HomePage() {
                       type="button"
                       onClick={() => {
                         setPlayerMode("MAIN");
+                        setAutoPlayRequested(true);
                         setPlayTick((prev) => prev + 1);
                       }}
                       className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -2221,6 +2259,7 @@ export default function HomePage() {
                           onClick={() => {
                             setPlayerMode("EPISODE");
                             setActiveEpisodeUrl(epUrl);
+                            setAutoPlayRequested(true);
                             setPlayTick((prev) => prev + 1);
                           }}
                           className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
@@ -2285,6 +2324,7 @@ export default function HomePage() {
                       [activeMovieIdStr]: unlockedUrl,
                     }));
                     setPlayerMode("MAIN");
+                    setAutoPlayRequested(true);
                     setPlayTick((prev) => prev + 1);
                   }}
                   onStatsChange={(stats) =>
