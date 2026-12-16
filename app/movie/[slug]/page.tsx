@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 
@@ -17,7 +17,52 @@ type MovieItem = Record<string, unknown> & {
   description?: string;
 };
 
+type QualityOption = {
+  level: number;
+  label: string;
+};
+
+interface HlsLevel {
+  height?: number;
+  bitrate?: number;
+}
+
+interface HlsInstance {
+  loadSource: (url: string) => void;
+  attachMedia: (video: HTMLVideoElement) => void;
+  destroy: () => void;
+  startLoad: () => void;
+  on: (
+    event: string,
+    cb: (_event: string, data: { levels: HlsLevel[] }) => void
+  ) => void;
+  currentLevel: number;
+  loadLevel: number;
+}
+
+interface HlsConstructor {
+  isSupported: () => boolean;
+  Events: { MANIFEST_PARSED: string };
+  new (config?: Record<string, unknown>): HlsInstance;
+}
+
+declare global {
+  interface Window {
+    Hls?: HlsConstructor;
+  }
+}
+
 const HOSTING_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
+const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
+
+const FALLBACK_QUALITIES: QualityOption[] = [
+  { level: -2160, label: "4K" },
+  { level: -1080, label: "1080p" },
+  { level: -720, label: "720p" },
+  { level: -480, label: "480p" },
+  { level: -360, label: "360p" },
+  { level: -1, label: "Auto" },
+];
 
 function toSlug(val: unknown): string {
   return String(val ?? "")
@@ -29,7 +74,9 @@ function toSlug(val: unknown): string {
 
 function getList(raw: unknown): MovieItem[] {
   if (Array.isArray(raw)) {
-    return raw.filter((x): x is MovieItem => Boolean(x && typeof x === "object"));
+    return raw.filter((x): x is MovieItem =>
+      Boolean(x && typeof x === "object")
+    );
   }
   if (raw && typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
@@ -49,9 +96,9 @@ function getList(raw: unknown): MovieItem[] {
 
 function getVideoSrc(item: MovieItem): string {
   const keys = [
-    "download_url",
-    "video_url",
     "stream_url",
+    "video_url",
+    "download_url",
     "mp4_url",
     "file_url",
     "episode_url",
@@ -67,29 +114,39 @@ function getVideoSrc(item: MovieItem): string {
   return "";
 }
 
+function loadSavedQuality(): string {
+  if (typeof window === "undefined") return "720p";
+  try {
+    return localStorage.getItem(PREFERRED_QUALITY_KEY) || "720p";
+  } catch {
+    return "720p";
+  }
+}
+
+function saveQuality(label: string) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(PREFERRED_QUALITY_KEY, label);
+  } catch {}
+}
+
 function MovieViewContent() {
   const params = useParams<{ slug?: string }>();
   const rawSlug = params?.slug ? decodeURIComponent(String(params.slug)) : "";
 
   const [movie, setMovie] = useState<MovieItem | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [playerError, setPlayerError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        (k === "c" || k === "u" || k === "s" || k === "x")
-      ) {
-        e.preventDefault();
-      }
-      if (e.key === "F12") {
-        e.preventDefault();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  const [qualityOptions, setQualityOptions] =
+    useState<QualityOption[]>(FALLBACK_QUALITIES);
+  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("720p");
+  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-720);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hlsRef = useRef<HlsInstance | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -106,7 +163,19 @@ function MovieViewContent() {
           items = getList(json);
         }
       } catch {
-        // Hakuna data iliyopatikana
+        // Jaribu akiba ya ndani ikishindikana
+      }
+
+      if (items.length === 0 && typeof window !== "undefined") {
+        for (const k of ["movie_kitonga_posts_v1", "posts", "movies"]) {
+          try {
+            const raw = localStorage.getItem(k);
+            if (raw) {
+              items = getList(JSON.parse(raw));
+              if (items.length > 0) break;
+            }
+          } catch {}
+        }
       }
 
       const found =
@@ -140,17 +209,174 @@ function MovieViewContent() {
   const poster = String(movie?.thumbnail_url || "");
   const videoSrc = movie ? getVideoSrc(movie) : "";
 
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    setPlayerError("");
+    setIsBuffering(false);
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    const savedLabel = loadSavedQuality();
+    setSelectedQualityLabel(savedLabel);
+
+    if (!videoEl || !videoSrc || typeof window === "undefined") {
+      setQualityOptions(FALLBACK_QUALITIES);
+      return;
+    }
+
+    let cancelled = false;
+    const isHls = videoSrc.toLowerCase().includes(".m3u8");
+
+    const matchLevel = (levels: HlsLevel[], label: string): number => {
+      if (label === "Auto") return -1;
+      const targetHeight =
+        label === "4K" ? 2160 : Number(label.replace(/[^0-9]/g, ""));
+      if (!targetHeight || !levels.length) return -1;
+
+      let bestIdx = -1;
+      let bestDiff = Infinity;
+      levels.forEach((lvl, idx) => {
+        if (typeof lvl.height === "number" && lvl.height > 0) {
+          const diff = Math.abs(lvl.height - targetHeight);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = idx;
+          }
+        }
+      });
+      return bestIdx;
+    };
+
+    const initHls = (HlsLib: HlsConstructor) => {
+      if (cancelled || !videoEl) return;
+      const hls = new HlsLib({
+        autoStartLoad: true,
+        capLevelToPlayerSize: false,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 45,
+        backBufferLength: 30,
+      });
+      hlsRef.current = hls;
+      hls.loadSource(videoSrc);
+      hls.attachMedia(videoEl);
+
+      hls.on(HlsLib.Events.MANIFEST_PARSED, (_, data) => {
+        if (cancelled) return;
+        const levels = data?.levels || [];
+        const opts: QualityOption[] = [];
+
+        levels.forEach((lvl, idx) => {
+          const lbl =
+            lvl.height && lvl.height >= 2160
+              ? "4K"
+              : lvl.height
+              ? `${lvl.height}p`
+              : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
+          opts.push({ level: idx, label: lbl });
+        });
+        opts.push({ level: -1, label: "Auto" });
+        setQualityOptions(opts.length > 1 ? opts : FALLBACK_QUALITIES);
+
+        const matched = matchLevel(levels, savedLabel);
+        if (matched >= 0) {
+          hls.currentLevel = matched;
+          hls.loadLevel = matched;
+          setSelectedQualityLevel(matched);
+        } else {
+          hls.currentLevel = -1;
+          setSelectedQualityLevel(-1);
+        }
+      });
+    };
+
+    if (isHls) {
+      setQualityOptions(FALLBACK_QUALITIES);
+      if (window.Hls && window.Hls.isSupported()) {
+        initHls(window.Hls);
+      } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        videoEl.src = videoSrc;
+        videoEl.preload = "metadata";
+        videoEl.load();
+      } else {
+        const existing = document.querySelector(
+          'script[data-mk-hls="true"]'
+        ) as HTMLScriptElement | null;
+
+        const onReady = () => {
+          if (window.Hls && window.Hls.isSupported()) {
+            initHls(window.Hls);
+          } else {
+            videoEl.src = videoSrc;
+            videoEl.preload = "metadata";
+            videoEl.load();
+          }
+        };
+
+        if (existing) {
+          existing.addEventListener("load", onReady, { once: true });
+        } else {
+          const script = document.createElement("script");
+          script.src =
+            "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+          script.async = true;
+          script.dataset.mkHls = "true";
+          script.onload = onReady;
+          script.onerror = () => {
+            if (!cancelled) {
+              setPlayerError("Imeshindwa kupakia injini ya video.");
+            }
+          };
+          document.head.appendChild(script);
+        }
+      }
+    } else {
+      setQualityOptions(FALLBACK_QUALITIES);
+      videoEl.src = videoSrc;
+      videoEl.preload = "metadata";
+      videoEl.load();
+    }
+
+    return () => {
+      cancelled = true;
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [videoSrc, reloadNonce]);
+
+  const handleSelectQuality = (opt: QualityOption) => {
+    setSelectedQualityLabel(opt.label);
+    setSelectedQualityLevel(opt.level);
+    saveQuality(opt.label);
+
+    if (hlsRef.current) {
+      hlsRef.current.currentLevel = opt.level;
+      hlsRef.current.loadLevel = opt.level;
+      hlsRef.current.startLoad();
+    }
+
+    if (videoRef.current && videoRef.current.paused) {
+      videoRef.current.play().catch(() => {});
+    }
+  };
+
+  const handleRetryPlayback = () => {
+    setPlayerError("");
+    setIsBuffering(true);
+    setReloadNonce((n) => n + 1);
+  };
+
   return (
     <div
       onContextMenu={(e) => e.preventDefault()}
-      onCopy={(e) => e.preventDefault()}
-      onCut={(e) => e.preventDefault()}
       style={{
         minHeight: "100vh",
         background: "#090d16",
         color: "#f8fafc",
-        userSelect: "none",
-        WebkitUserSelect: "none",
       }}
     >
       <main style={{ maxWidth: "920px", margin: "0 auto", padding: "24px 16px" }}>
@@ -185,37 +411,160 @@ function MovieViewContent() {
           </div>
         ) : (
           <article>
-            <h1 style={{ fontSize: "1.75rem", fontWeight: 700, marginBottom: "6px" }}>
+            <h1
+              style={{
+                fontSize: "1.75rem",
+                fontWeight: 700,
+                marginBottom: "6px",
+              }}
+            >
               {title}
             </h1>
             <p style={{ color: "#94a3b8", marginBottom: "16px" }}>{category}</p>
 
             {videoSrc ? (
-              <div
-                onContextMenu={(e) => e.preventDefault()}
-                style={{
-                  borderRadius: "12px",
-                  overflow: "hidden",
-                  background: "#000",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                }}
-              >
-                <video
-                  src={videoSrc}
-                  poster={poster || undefined}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  disablePictureInPicture
-                  controlsList="nodownload noremoteplayback"
+              <div style={{ display: "grid", gap: "10px" }}>
+                <div
                   onContextMenu={(e) => e.preventDefault()}
                   style={{
-                    width: "100%",
-                    maxHeight: "520px",
-                    display: "block",
+                    position: "relative",
+                    borderRadius: "12px",
+                    overflow: "hidden",
                     background: "#000",
+                    border: "1px solid rgba(255,255,255,0.1)",
                   }}
-                />
+                >
+                  <video
+                    ref={videoRef}
+                    poster={poster || undefined}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    disablePictureInPicture
+                    controlsList="nodownload noremoteplayback"
+                    onWaiting={() => setIsBuffering(true)}
+                    onCanPlay={() => setIsBuffering(false)}
+                    onPlaying={() => {
+                      setIsBuffering(false);
+                      setPlayerError("");
+                    }}
+                    onError={() => {
+                      setIsBuffering(false);
+                      setPlayerError(
+                        "Video imesita au linki haijafunguka vizuri."
+                      );
+                    }}
+                    onContextMenu={(e) => e.preventDefault()}
+                    style={{
+                      width: "100%",
+                      maxHeight: "520px",
+                      display: "block",
+                      background: "#000",
+                    }}
+                  />
+
+                  {isBuffering && !playerError && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: "12px",
+                        right: "12px",
+                        background: "rgba(0,0,0,0.75)",
+                        color: "#fbbf24",
+                        padding: "4px 10px",
+                        borderRadius: "999px",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      Inapakia buffer...
+                    </div>
+                  )}
+                </div>
+
+                {/* Vitufe / Namba za kuchagua ubora moja kwa moja */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: "8px",
+                    padding: "10px",
+                    borderRadius: "10px",
+                    background: "#111827",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 800,
+                      color: "#fbbf24",
+                      marginRight: "4px",
+                    }}
+                  >
+                    Ubora:
+                  </span>
+                  {qualityOptions.map((opt) => {
+                    const active =
+                      selectedQualityLevel === opt.level ||
+                      selectedQualityLabel === opt.label;
+                    return (
+                      <button
+                        key={`${opt.level}-${opt.label}`}
+                        type="button"
+                        onClick={() => handleSelectQuality(opt)}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "7px",
+                          border: active
+                            ? "1px solid #f59e0b"
+                            : "1px solid rgba(255,255,255,0.14)",
+                          background: active ? "#f59e0b" : "#1f2937",
+                          color: active ? "#000000" : "#f8fafc",
+                          fontSize: "12px",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={handleRetryPlayback}
+                    style={{
+                      marginLeft: "auto",
+                      padding: "5px 10px",
+                      borderRadius: "7px",
+                      border: "1px solid rgba(52,211,153,0.4)",
+                      background: "rgba(16,185,129,0.15)",
+                      color: "#6ee7b7",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ↻ Jaribu Tena
+                  </button>
+                </div>
+
+                {playerError && (
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "8px",
+                      background: "rgba(220,38,38,0.16)",
+                      border: "1px solid rgba(248,113,113,0.4)",
+                      color: "#fecaca",
+                      fontSize: "13px",
+                    }}
+                  >
+                    {playerError}
+                  </div>
+                )}
               </div>
             ) : poster ? (
               <img
