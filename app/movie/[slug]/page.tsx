@@ -22,34 +22,34 @@ type QualityOption = {
   label: string;
 };
 
-interface HlsLevel {
+interface MovieHlsLevel {
   height?: number;
   bitrate?: number;
 }
 
-interface HlsInstance {
+interface MovieHlsInstance {
   loadSource: (url: string) => void;
   attachMedia: (video: HTMLVideoElement) => void;
   destroy: () => void;
-  startLoad: () => void;
+  startLoad?: () => void;
   on: (
     event: string,
-    cb: (_event: string, data: { levels: HlsLevel[] }) => void
+    cb: (_event: string, data: { levels?: MovieHlsLevel[] }) => void
   ) => void;
   currentLevel: number;
   loadLevel: number;
 }
 
-interface HlsConstructor {
+interface MovieHlsConstructor {
   isSupported: () => boolean;
   Events: { MANIFEST_PARSED: string };
-  new (config?: Record<string, unknown>): HlsInstance;
+  new (config?: Record<string, unknown>): MovieHlsInstance;
 }
 
-declare global {
-  interface Window {
-    Hls?: HlsConstructor;
-  }
+function getGlobalHls(): MovieHlsConstructor | undefined {
+  if (typeof window === "undefined") return undefined;
+  const w = window as unknown as { Hls?: MovieHlsConstructor };
+  return w.Hls;
 }
 
 const HOSTING_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
@@ -142,11 +142,13 @@ function MovieViewContent() {
 
   const [qualityOptions, setQualityOptions] =
     useState<QualityOption[]>(FALLBACK_QUALITIES);
-  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("720p");
-  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-720);
+  const [selectedQualityLabel, setSelectedQualityLabel] =
+    useState<string>("720p");
+  const [selectedQualityLevel, setSelectedQualityLevel] =
+    useState<number>(-720);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const hlsRef = useRef<HlsInstance | null>(null);
+  const hlsRef = useRef<MovieHlsInstance | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -230,7 +232,7 @@ function MovieViewContent() {
     let cancelled = false;
     const isHls = videoSrc.toLowerCase().includes(".m3u8");
 
-    const matchLevel = (levels: HlsLevel[], label: string): number => {
+    const matchLevel = (levels: MovieHlsLevel[], label: string): number => {
       if (label === "Auto") return -1;
       const targetHeight =
         label === "4K" ? 2160 : Number(label.replace(/[^0-9]/g, ""));
@@ -250,7 +252,7 @@ function MovieViewContent() {
       return bestIdx;
     };
 
-    const initHls = (HlsLib: HlsConstructor) => {
+    const initHls = (HlsLib: MovieHlsConstructor) => {
       if (cancelled || !videoEl) return;
       const hls = new HlsLib({
         autoStartLoad: true,
@@ -294,8 +296,9 @@ function MovieViewContent() {
 
     if (isHls) {
       setQualityOptions(FALLBACK_QUALITIES);
-      if (window.Hls && window.Hls.isSupported()) {
-        initHls(window.Hls);
+      const existingHls = getGlobalHls();
+      if (existingHls && existingHls.isSupported()) {
+        initHls(existingHls);
       } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
         videoEl.src = videoSrc;
         videoEl.preload = "metadata";
@@ -306,8 +309,9 @@ function MovieViewContent() {
         ) as HTMLScriptElement | null;
 
         const onReady = () => {
-          if (window.Hls && window.Hls.isSupported()) {
-            initHls(window.Hls);
+          const loadedHls = getGlobalHls();
+          if (loadedHls && loadedHls.isSupported()) {
+            initHls(loadedHls);
           } else {
             videoEl.src = videoSrc;
             videoEl.preload = "metadata";
@@ -356,7 +360,9 @@ function MovieViewContent() {
     if (hlsRef.current) {
       hlsRef.current.currentLevel = opt.level;
       hlsRef.current.loadLevel = opt.level;
-      hlsRef.current.startLoad();
+      if (typeof hlsRef.current.startLoad === "function") {
+        hlsRef.current.startLoad();
+      }
     }
 
     if (videoRef.current && videoRef.current.paused) {
