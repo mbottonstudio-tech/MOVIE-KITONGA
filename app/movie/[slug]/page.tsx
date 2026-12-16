@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 
 type MovieItem = {
@@ -47,9 +47,15 @@ function matchesMovieSlug(
   const fullSlug = makeMovieSlug(movie).toLowerCase();
   const baseSlug = slugifyTitle(movie.title || "movie").toLowerCase();
   const idStr =
-    movie.id !== undefined && movie.id !== null ? String(movie.id).toLowerCase() : "";
+    movie.id !== undefined && movie.id !== null
+      ? String(movie.id).toLowerCase()
+      : "";
 
-  if (decoded === fullSlug || decoded === baseSlug || (idStr && decoded === idStr)) {
+  if (
+    decoded === fullSlug ||
+    decoded === baseSlug ||
+    (idStr && decoded === idStr)
+  ) {
     return true;
   }
 
@@ -72,7 +78,7 @@ function resolveMediaUrl(raw?: string): string {
   return `${R2_PUBLIC_BASE}/${cleanKey.replace(/#/g, "%23")}`;
 }
 
-export default function MovieDetailPage() {
+function MovieDetailContent() {
   const params = useParams<{ slug: string }>();
   const slug = params?.slug || "";
 
@@ -218,7 +224,9 @@ export default function MovieDetailPage() {
               type="button"
               onClick={() => setMode("TEASER")}
               className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
-                mode === "TEASER" ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-200"
+                mode === "TEASER"
+                  ? "bg-amber-500 text-black"
+                  : "bg-zinc-800 text-zinc-200"
               }`}
             >
               Teaser
@@ -228,7 +236,9 @@ export default function MovieDetailPage() {
                 type="button"
                 onClick={() => setMode("MAIN")}
                 className={`rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
-                  mode === "MAIN" ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-200"
+                  mode === "MAIN"
+                    ? "bg-amber-500 text-black"
+                    : "bg-zinc-800 text-zinc-200"
                 }`}
               >
                 Full Video
@@ -249,5 +259,19 @@ export default function MovieDetailPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function MovieDetailPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-zinc-950 text-zinc-200 flex items-center justify-center p-4 text-xs">
+          Inapakia taarifa za movie...
+        </div>
+      }
+    >
+      <MovieDetailContent />
+    </Suspense>
   );
 }
