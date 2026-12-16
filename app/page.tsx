@@ -88,7 +88,7 @@ type MemberAccount = {
 type LegalModalType = "PRIVACY" | "TERMS" | "HELP" | null;
 
 type QualityOption = {
-  level: number; // -1 = Auto, >= 0 = HLS level index, < -1 = preset label
+  level: number;
   label: string;
   height?: number;
 };
@@ -124,12 +124,9 @@ declare global {
   }
 }
 
-const STORAGE_KEYS = [
-  "movie_kitonga_posts_v1",
-  "movie_kitonga_movies_v1",
-  "movie_kitonga_content_v1",
-  "posts",
-  "movies",
+const HOSTING_POSTS_ENDPOINTS = [
+  "https://media.moviekitonga.com/api/posts.php",
+  "/api/posts",
 ];
 
 const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
@@ -333,12 +330,36 @@ function getMajiraSmoke(hour: number, isDark: boolean): MajiraSmoke {
       };
 }
 
+function extractMovieArray(payload: unknown): Record<string, unknown>[] {
+  if (Array.isArray(payload)) {
+    return payload.filter((x): x is Record<string, unknown> =>
+      Boolean(x && typeof x === "object")
+    );
+  }
+  if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.posts)) {
+      return obj.posts.filter((x): x is Record<string, unknown> =>
+        Boolean(x && typeof x === "object")
+      );
+    }
+    if (Array.isArray(obj.movies)) {
+      return obj.movies.filter((x): x is Record<string, unknown> =>
+        Boolean(x && typeof x === "object")
+      );
+    }
+    if (Array.isArray(obj.data)) {
+      return obj.data.filter((x): x is Record<string, unknown> =>
+        Boolean(x && typeof x === "object")
+      );
+    }
+  }
+  return [];
+}
+
 function normalizeMovies(raw: unknown): MovieItem[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((item): item is Record<string, unknown> =>
-      Boolean(item && typeof item === "object")
-    )
+  const list = extractMovieArray(raw);
+  return list
     .filter((item) => {
       const status = String(item.status || "PUBLISHED").toUpperCase();
       return status !== "PRIVATE" && status !== "DRAFT";
@@ -352,14 +373,30 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       quality: "4K",
       access: String(item.access || "Free"),
       price: String(item.price || ""),
-      paymentLink: String(item.paymentLink || ""),
+      paymentLink: String(item.paymentLink || item.payment_link || ""),
       description: String(item.description || ""),
-      videoUrl: String(item.videoUrl || item.url || ""),
-      teaserUrl: String(item.teaserUrl || ""),
-      embedUrl: String(item.embedUrl || ""),
-      downloadUrl: String(item.downloadUrl || item.videoUrl || item.url || ""),
-      fileName: String(item.fileName || ""),
-      poster: String(item.poster || item.thumbnail || item.image || ""),
+      videoUrl: String(
+        item.videoUrl ||
+          item.video_url ||
+          item.stream_url ||
+          item.download_url ||
+          item.url ||
+          ""
+      ),
+      teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
+      embedUrl: String(item.embedUrl || item.embed_url || ""),
+      downloadUrl: String(
+        item.downloadUrl ||
+          item.download_url ||
+          item.video_url ||
+          item.videoUrl ||
+          item.url ||
+          ""
+      ),
+      fileName: String(item.fileName || item.file_name || ""),
+      poster: String(
+        item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
+      ),
       status: String(item.status || "PUBLISHED"),
       episodes: Array.isArray(item.episodes)
         ? (item.episodes as EpisodeItem[])
@@ -367,36 +404,21 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
-function writeMoviesToStorage(list: MovieItem[]) {
-  if (typeof window === "undefined") return;
-  const serialized = JSON.stringify(list);
-  for (const key of STORAGE_KEYS) {
+async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
+  for (const endpoint of HOSTING_POSTS_ENDPOINTS) {
     try {
-      localStorage.setItem(key, serialized);
-    } catch {}
-  }
-}
-
-function readMoviesFromStorage(): MovieItem[] {
-  if (typeof window === "undefined") return [];
-  for (const key of STORAGE_KEYS) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      const list = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.movies)
-        ? parsed.movies
-        : Array.isArray(parsed?.posts)
-        ? parsed.posts
-        : null;
-      if (Array.isArray(list)) {
-        return normalizeMovies(list);
+      const res = await fetch(endpoint, { cache: "no-store" });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parsed = normalizeMovies(data);
+      if (parsed.length > 0) {
+        return parsed;
       }
-    } catch {}
+    } catch {
+      // Jaribu endpoint inayofuata
+    }
   }
-  return [];
+  return null;
 }
 
 function loadSiteSettings(): SiteSettings {
@@ -679,8 +701,10 @@ export default function HomePage() {
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
   );
-  const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-2160);
-  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("4K");
+  const [selectedQualityLevel, setSelectedQualityLevel] =
+    useState<number>(-2160);
+  const [selectedQualityLabel, setSelectedQualityLabel] =
+    useState<string>("4K");
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -781,7 +805,7 @@ export default function HomePage() {
     []
   );
 
-  const syncFromStorage = useCallback(async () => {
+  const syncFromPermanentHost = useCallback(async () => {
     const loadedSettings = loadSiteSettings();
     setSettings(loadedSettings);
     const resolvedLogo =
@@ -813,44 +837,29 @@ export default function HomePage() {
     setPaidVideoIds(activePaidIds);
     setPaymentOrders(loadPaymentOrders());
 
-    const localMovies = readMoviesFromStorage();
-    let finalMovies = localMovies;
+    const remoteMovies = await fetchMoviesFromPermanentHost();
+    if (remoteMovies && remoteMovies.length > 0) {
+      setMovies(remoteMovies);
 
-    try {
-      const res = await fetch("/api/posts", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        const rawList = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.posts)
-          ? data.posts
-          : Array.isArray(data?.movies)
-          ? data.movies
-          : [];
-        const remoteMovies = normalizeMovies(rawList);
-        finalMovies = remoteMovies;
-        writeMoviesToStorage(remoteMovies);
-      }
-    } catch {}
+      setSelectedMovie((prev) => {
+        if (!prev) return null;
+        const matched = remoteMovies.find(
+          (m) => String(m.id) === String(prev.id)
+        );
+        return matched ? { ...prev, ...matched } : prev;
+      });
 
-    setMovies(finalMovies);
-
-    setSelectedMovie((prev) => {
-      if (!prev) return null;
-      const updated = finalMovies.find((m) => String(m.id) === String(prev.id));
-      return updated || null;
-    });
-
-    setViewsMap((prev) => {
-      const next: Record<string, number> = { ...prev };
-      for (const m of finalMovies) {
-        const key = String(m.id);
-        if (typeof next[key] !== "number") {
-          next[key] = getSyncedMovieViews(m);
+      setViewsMap((prev) => {
+        const next: Record<string, number> = { ...prev };
+        for (const m of remoteMovies) {
+          const key = String(m.id);
+          if (typeof next[key] !== "number") {
+            next[key] = getSyncedMovieViews(m);
+          }
         }
-      }
-      return next;
-    });
+        return next;
+      });
+    }
 
     if (savedMember?.memberKey) {
       syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
@@ -859,7 +868,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    syncFromStorage();
+    syncFromPermanentHost();
     refreshQuestions(1);
 
     const updateSmoke = () => {
@@ -868,27 +877,22 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromStorage, 5000);
+    const syncTimer = window.setInterval(syncFromPermanentHost, 20000);
 
-    const handleStorageEvent = () => {
-      syncFromStorage();
-    };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        syncFromStorage();
+        syncFromPermanentHost();
       }
     };
 
-    window.addEventListener("storage", handleStorageEvent);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       window.clearInterval(smokeTimer);
       window.clearInterval(syncTimer);
-      window.removeEventListener("storage", handleStorageEvent);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [darkMode, refreshQuestions, syncFromStorage]);
+  }, [darkMode, refreshQuestions, syncFromPermanentHost]);
 
   const activeMovie = selectedMovie;
   const activeRawDescription = activeMovie?.description || "";
@@ -1474,7 +1478,6 @@ export default function HomePage() {
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
 
-  // Player + Quality Buttons (4K, 1080p, 720p, 480p, 360p, Auto)
   useEffect(() => {
     const videoEl = videoElementRef.current;
 
@@ -2423,7 +2426,6 @@ export default function HomePage() {
                 )}
               </div>
 
-              {/* Vitufe / Namba za kuchagua ubora moja kwa moja (pamoja na 4K) */}
               {activeVideoSrc && (
                 <div
                   className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
