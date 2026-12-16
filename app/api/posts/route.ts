@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 const KV_POSTS_KEY = "movie_kitonga_posts_v1";
 const LEGACY_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
@@ -11,22 +10,6 @@ type KvLike = {
 };
 
 function getKv(): KvLike | null {
-  try {
-    const ctx = getCloudflareContext({ async: false }) as {
-      env?: Record<string, unknown>;
-    };
-    const kvFromCtx = ctx?.env?.MOVIE_KITONGA_KV as KvLike | undefined;
-    if (
-      kvFromCtx &&
-      typeof kvFromCtx.get === "function" &&
-      typeof kvFromCtx.put === "function"
-    ) {
-      return kvFromCtx;
-    }
-  } catch {
-    // Endelea kujaribu vyanzo vingine vya env
-  }
-
   const g = globalThis as Record<string, unknown>;
   const env = (g.env && typeof g.env === "object" ? g.env : g) as Record<
     string,
@@ -78,7 +61,8 @@ function extractPosts(raw: unknown): Record<string, unknown>[] {
 }
 
 function postKey(item: Record<string, unknown>): string {
-  const id = item.id !== undefined && item.id !== null ? String(item.id).trim() : "";
+  const id =
+    item.id !== undefined && item.id !== null ? String(item.id).trim() : "";
   if (id) return `id:${id.toLowerCase()}`;
   const title = String(item.title || item.name || "")
     .trim()
@@ -103,9 +87,21 @@ function mergePosts(
       map.set(key, {
         ...existing,
         ...item,
-        videoUrl: item.videoUrl || item.video_url || existing.videoUrl || existing.video_url,
-        teaserUrl: item.teaserUrl || item.teaser_url || existing.teaserUrl || existing.teaser_url,
-        poster: item.poster || item.thumbnail || existing.poster || existing.thumbnail,
+        videoUrl:
+          item.videoUrl ||
+          item.video_url ||
+          existing.videoUrl ||
+          existing.video_url,
+        teaserUrl:
+          item.teaserUrl ||
+          item.teaser_url ||
+          existing.teaserUrl ||
+          existing.teaser_url,
+        poster:
+          item.poster ||
+          item.thumbnail ||
+          existing.poster ||
+          existing.thumbnail,
         description: item.description || existing.description,
       });
     }
