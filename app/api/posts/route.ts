@@ -42,6 +42,10 @@ const NO_STORE_HEADERS = {
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object");
+}
+
 function normalizeEpisodes(
   rawEpisodes: unknown,
   fallbackAccess: "Free" | "VIP" = "Free",
@@ -50,69 +54,114 @@ function normalizeEpisodes(
 ): EpisodeItem[] {
   if (!Array.isArray(rawEpisodes)) return [];
 
-  return rawEpisodes
-    .filter((item: unknown): item is Record<string, unknown> =>
-      Boolean(item && typeof item === "object")
-    )
-    .map((ep, index) => {
-      const access: "Free" | "VIP" =
-        ep.access === "VIP"
-          ? "VIP"
-          : ep.access === "Free"
-          ? "Free"
-          : fallbackAccess;
+  const result: EpisodeItem[] = [];
+  for (let i = 0; i < rawEpisodes.length; i++) {
+    const rawEp: unknown = rawEpisodes[i];
+    if (!isRecord(rawEp)) continue;
 
-      const price =
-        typeof ep.price === "string" && ep.price.trim()
-          ? ep.price.trim()
-          : access === "VIP"
-          ? fallbackPrice
-          : "";
+    const rawAccess = rawEp["access"];
+    const access: "Free" | "VIP" =
+      rawAccess === "VIP"
+        ? "VIP"
+        : rawAccess === "Free"
+        ? "Free"
+        : fallbackAccess;
 
-      const paymentLink =
-        typeof ep.paymentLink === "string" && ep.paymentLink.trim()
-          ? ep.paymentLink.trim()
-          : access === "VIP"
-          ? fallbackPaymentLink
-          : "";
+    const rawPrice = rawEp["price"];
+    const price =
+      typeof rawPrice === "string" && rawPrice.trim()
+        ? rawPrice.trim()
+        : access === "VIP"
+        ? fallbackPrice
+        : "";
 
-      return {
-        id: String(ep.id ?? `${Date.now()}-${index + 1}`),
-        title: String(ep.title ?? `Episode ${index + 1}`),
-        url: String(ep.url ?? ""),
-        access,
-        price,
-        paymentLink,
-      };
+    const rawPaymentLink = rawEp["paymentLink"];
+    const paymentLink =
+      typeof rawPaymentLink === "string" && rawPaymentLink.trim()
+        ? rawPaymentLink.trim()
+        : access === "VIP"
+        ? fallbackPaymentLink
+        : "";
+
+    const rawId = rawEp["id"];
+    const rawTitle = rawEp["title"];
+    const rawUrl = rawEp["url"];
+
+    result.push({
+      id: rawId !== undefined && rawId !== null ? String(rawId) : `${Date.now()}-${i + 1}`,
+      title: typeof rawTitle === "string" && rawTitle.trim() ? rawTitle : `Episode ${i + 1}`,
+      url: typeof rawUrl === "string" ? rawUrl : "",
+      access,
+      price,
+      paymentLink,
     });
+  }
+
+  return result;
 }
 
-function normalizePost(post: Partial<AdminPost>): AdminPost {
-  const access: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
-  const price = String(post.price || "");
-  const paymentLink = String(post.paymentLink || "");
-  const id = String(
-    post.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-  );
+function normalizePost(rawInput: unknown): AdminPost {
+  const src: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
+
+  const rawAccess = src["access"];
+  const access: "Free" | "VIP" = rawAccess === "VIP" ? "VIP" : "Free";
+
+  const rawPrice = src["price"];
+  const price = typeof rawPrice === "string" ? rawPrice : "";
+
+  const rawPaymentLink = src["paymentLink"];
+  const paymentLink = typeof rawPaymentLink === "string" ? rawPaymentLink : "";
+
+  const rawId = src["id"];
+  const id =
+    typeof rawId === "string" && rawId.trim()
+      ? rawId.trim()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const rawTitle = src["title"];
+  const title =
+    typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : "Untitled";
+
+  const rawStatus = src["status"];
+  const status: "PUBLISHED" | "DRAFT" =
+    rawStatus === "DRAFT" ? "DRAFT" : "PUBLISHED";
+
+  const rawCreatedAt = src["createdAt"];
+  const createdAt =
+    typeof rawCreatedAt === "string" && rawCreatedAt.trim()
+      ? rawCreatedAt
+      : new Date().toISOString();
 
   return {
     id,
-    title: String(post.title || "Untitled"),
-    season: String(post.season || ""),
-    year: String(post.year || ""),
+    title,
+    season: typeof src["season"] === "string" ? src["season"] : "",
+    year: typeof src["year"] === "string" ? src["year"] : "",
     access,
-    status: post.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
-    category: String(post.category || ""),
+    status,
+    category: typeof src["category"] === "string" ? src["category"] : "",
     paymentLink,
     price,
-    poster: String(post.poster || ""),
-    videoUrl: String(post.videoUrl || ""),
-    teaserUrl: String(post.teaserUrl || ""),
-    description: String(post.description || ""),
-    featuredTop: Boolean(post.featuredTop ?? false),
-    episodes: normalizeEpisodes(post.episodes, access, price, paymentLink),
-    createdAt: String(post.createdAt || new Date().toISOString()),
+    poster: typeof src["poster"] === "string" ? src["poster"] : "",
+    videoUrl: typeof src["videoUrl"] === "string" ? src["videoUrl"] : "",
+    teaserUrl: typeof src["teaserUrl"] === "string" ? src["teaserUrl"] : "",
+    description: typeof src["description"] === "string" ? src["description"] : "",
+    featuredTop: Boolean(src["featuredTop"]),
+    episodes: normalizeEpisodes(src["episodes"], access, price, paymentLink),
+    createdAt,
   };
+}
+
+function parsePostsArray(rawList: unknown): AdminPost[] {
+  if (!Array.isArray(rawList)) return [];
+  const items: AdminPost[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const entry: unknown = rawList[i];
+    if (isRecord(entry)) {
+      items.push(normalizePost(entry));
+    }
+  }
+  return items;
 }
 
 function getPostsKV(): KVLike | null {
@@ -142,12 +191,7 @@ async function readPostsFromKV(kv: KVLike): Promise<AdminPost[]> {
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item: unknown): item is Partial<AdminPost> =>
-        Boolean(item && typeof item === "object")
-      )
-      .map((item) => normalizePost(item));
+    return parsePostsArray(parsed);
   } catch {
     return [];
   }
@@ -204,9 +248,10 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
-    const kv = getPostsKV();
+    const rawBody: unknown = await request.json();
+    const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
 
+    const kv = getPostsKV();
     if (!kv) {
       return NextResponse.json(
         { error: "Binding ya POSTS_KV haikupatikana kwenye runtime ya Worker." },
@@ -215,14 +260,10 @@ export async function POST(request: Request) {
     }
 
     const existing = await readPostsFromKV(kv);
+    const rawPosts = body["posts"];
 
-    if (Array.isArray(body?.posts)) {
-      const incomingList = body.posts
-        .filter((item: unknown): item is Partial<AdminPost> =>
-          Boolean(item && typeof item === "object")
-        )
-        .map((item) => normalizePost(item));
-
+    if (Array.isArray(rawPosts)) {
+      const incomingList = parsePostsArray(rawPosts);
       const mergedMap = new Map<string, AdminPost>();
       for (const post of existing) {
         mergedMap.set(post.id, post);
@@ -241,8 +282,9 @@ export async function POST(request: Request) {
       );
     }
 
-    if (body?.post && typeof body.post === "object") {
-      const normalized = normalizePost(body.post as Partial<AdminPost>);
+    const singlePost = body["post"];
+    if (isRecord(singlePost)) {
+      const normalized = normalizePost(singlePost);
       const withoutDup = existing.filter((item) => item.id !== normalized.id);
       const updated = await writePostsToKV(kv, [normalized, ...withoutDup]);
 
@@ -275,13 +317,13 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    let id = searchParams.get("id")?.trim() || "";
+    let id = (searchParams.get("id") || "").trim();
 
     if (!id) {
       try {
-        const body = await request.json();
-        if (typeof body?.id === "string") {
-          id = body.id.trim();
+        const rawBody: unknown = await request.json();
+        if (isRecord(rawBody) && typeof rawBody["id"] === "string") {
+          id = rawBody["id"].trim();
         }
       } catch {
         // Hakuna JSON body
