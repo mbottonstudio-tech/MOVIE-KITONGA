@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
 import MovieEngagementBox, {
   EngagementStatsSnapshot,
   formatShortCount,
@@ -92,6 +91,31 @@ type QualityOption = {
   level: number; // -1 = Auto
   label: string;
 };
+
+interface HlsLevel {
+  height?: number;
+  bitrate?: number;
+}
+
+interface HlsInstance {
+  loadSource: (url: string) => void;
+  attachMedia: (video: HTMLVideoElement) => void;
+  destroy: () => void;
+  on: (event: string, cb: (_event: string, data: { levels: HlsLevel[] }) => void) => void;
+  currentLevel: number;
+}
+
+interface HlsConstructor {
+  isSupported: () => boolean;
+  Events: { MANIFEST_PARSED: string };
+  new (config?: Record<string, unknown>): HlsInstance;
+}
+
+declare global {
+  interface Window {
+    Hls?: HlsConstructor;
+  }
+}
 
 const STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
@@ -617,7 +641,7 @@ export default function HomePage() {
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const verifyPollRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
-  const hlsInstanceRef = useRef<Hls | null>(null);
+  const hlsInstanceRef = useRef<HlsInstance | null>(null);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([
     { level: -1, label: "Auto" },
@@ -1406,7 +1430,7 @@ export default function HomePage() {
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
 
-  // Unganisha HLS (.m3u8) + Quality Selector (Auto / 360p / 480p / 720p / 1080p)
+  // Build-safe HLS (.m3u8) + Quality Selector
   useEffect(() => {
     const videoEl = videoElementRef.current;
 
@@ -1418,13 +1442,15 @@ export default function HomePage() {
     setQualityOptions([{ level: -1, label: "Auto" }]);
     setSelectedQualityLevel(-1);
 
-    if (!videoEl || !activeVideoSrc) return;
+    if (!videoEl || !activeVideoSrc || typeof window === "undefined") return;
 
+    let cancelled = false;
     const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
     const shouldAutoPlay = autoPlayRequested || Boolean(activeUnlockedUrl);
 
-    if (isHlsStream && Hls.isSupported()) {
-      const hls = new Hls({
+    const setupHlsPlayer = (HlsLib: HlsConstructor) => {
+      if (cancelled || !videoEl) return;
+      const hls = new HlsLib({
         autoStartLoad: true,
         capLevelToPlayerSize: false,
       });
@@ -1432,9 +1458,10 @@ export default function HomePage() {
       hls.loadSource(activeVideoSrc);
       hls.attachMedia(videoEl);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+      hls.on(HlsLib.Events.MANIFEST_PARSED, (_, data) => {
+        if (cancelled) return;
         const opts: QualityOption[] = [{ level: -1, label: "Auto" }];
-        data.levels.forEach((lvl, idx) => {
+        (data?.levels || []).forEach((lvl, idx) => {
           const label = lvl.height
             ? `${lvl.height}p`
             : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
@@ -1447,6 +1474,51 @@ export default function HomePage() {
           videoEl.play().catch(() => {});
         }
       });
+    };
+
+    if (isHlsStream) {
+      if (window.Hls && window.Hls.isSupported()) {
+        setupHlsPlayer(window.Hls);
+      } else if (videoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        videoEl.src = activeVideoSrc;
+        videoEl.load();
+        setQualityOptions([{ level: -1, label: "Auto" }]);
+        setSelectedQualityLevel(-1);
+        if (shouldAutoPlay) {
+          videoEl.play().catch(() => {});
+        }
+      } else {
+        const existingScript = document.querySelector(
+          'script[data-mk-hls-cdn="true"]'
+        ) as HTMLScriptElement | null;
+
+        const onScriptReady = () => {
+          if (window.Hls && window.Hls.isSupported()) {
+            setupHlsPlayer(window.Hls);
+          } else {
+            videoEl.src = activeVideoSrc;
+            videoEl.load();
+          }
+        };
+
+        if (existingScript) {
+          existingScript.addEventListener("load", onScriptReady, { once: true });
+        } else {
+          const script = document.createElement("script");
+          script.src =
+            "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+          script.async = true;
+          script.dataset.mkHlsCdn = "true";
+          script.onload = onScriptReady;
+          script.onerror = () => {
+            if (!cancelled && videoEl) {
+              videoEl.src = activeVideoSrc;
+              videoEl.load();
+            }
+          };
+          document.head.appendChild(script);
+        }
+      }
     } else {
       videoEl.src = activeVideoSrc;
       videoEl.load();
@@ -1459,6 +1531,7 @@ export default function HomePage() {
     }
 
     return () => {
+      cancelled = true;
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
