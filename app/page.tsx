@@ -130,6 +130,11 @@ const HOSTING_POSTS_ENDPOINTS = [
 ];
 
 const POSTS_CACHE_STORAGE_KEY = "movie_kitonga_posts_cache_v1";
+const ADMIN_POSTS_STORAGE_KEYS = [
+  "movie_kitonga_posts_v1",
+  "moviekitonga_posts_v1",
+  "mk_posts_v1",
+];
 const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
 const ADULT_ROTATION_KEY = "movie_kitonga_adult_rotation_v1";
 const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
@@ -405,15 +410,73 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     }));
 }
 
+function mergeMovieLists(
+  primary: MovieItem[],
+  secondary: MovieItem[]
+): MovieItem[] {
+  const map = new Map<string, MovieItem>();
+  const order: string[] = [];
+
+  const add = (item: MovieItem) => {
+    const idPart = String(item.id || "").trim().toLowerCase();
+    const titlePart = String(item.title || "").trim().toLowerCase();
+    const key = idPart ? `id:${idPart}` : `title:${titlePart}_${order.length}`;
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+      order.push(key);
+    } else {
+      map.set(key, {
+        ...prev,
+        ...item,
+        videoUrl: item.videoUrl || prev.videoUrl,
+        teaserUrl: item.teaserUrl || prev.teaserUrl,
+        embedUrl: item.embedUrl || prev.embedUrl,
+        downloadUrl: item.downloadUrl || prev.downloadUrl,
+        poster: item.poster || prev.poster,
+        description: item.description || prev.description,
+        episodes:
+          item.episodes && item.episodes.length > 0
+            ? item.episodes
+            : prev.episodes,
+      });
+    }
+  };
+
+  for (const item of primary) add(item);
+  for (const item of secondary) add(item);
+
+  return order.map((k) => map.get(k)!).filter(Boolean);
+}
+
+function loadAdminLocalMovies(): MovieItem[] {
+  if (typeof window === "undefined") return [];
+  let combined: MovieItem[] = [];
+  for (const key of ADMIN_POSTS_STORAGE_KEYS) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const normalized = normalizeMovies(parsed);
+      if (normalized.length > 0) {
+        combined = mergeMovieLists(combined, normalized);
+      }
+    } catch {}
+  }
+  return combined;
+}
+
 function loadCachedMovies(): MovieItem[] {
   if (typeof window === "undefined") return [];
+  const adminLocal = loadAdminLocalMovies();
   try {
     const raw = localStorage.getItem(POSTS_CACHE_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) return adminLocal;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? normalizeMovies(parsed) : [];
+    const cached = normalizeMovies(parsed);
+    return mergeMovieLists(adminLocal, cached);
   } catch {
-    return [];
+    return adminLocal;
   }
 }
 
@@ -426,6 +489,7 @@ function saveCachedMovies(list: MovieItem[]) {
 }
 
 async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
+  let collected: MovieItem[] = [];
   for (const endpoint of HOSTING_POSTS_ENDPOINTS) {
     try {
       const res = await fetch(endpoint, { cache: "no-store" });
@@ -433,12 +497,19 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
       const data = await res.json();
       const parsed = normalizeMovies(data);
       if (parsed.length > 0) {
-        saveCachedMovies(parsed);
-        return parsed;
+        collected = mergeMovieLists(collected, parsed);
       }
     } catch {
       // Jaribu endpoint inayofuata
     }
+  }
+
+  const adminLocal = loadAdminLocalMovies();
+  const mergedFinal = mergeMovieLists(collected, adminLocal);
+
+  if (mergedFinal.length > 0) {
+    saveCachedMovies(mergedFinal);
+    return mergedFinal;
   }
   return null;
 }
@@ -864,6 +935,11 @@ export default function HomePage() {
       }
       setPaidVideoIds(activePaidIds);
       setPaymentOrders(loadPaymentOrders());
+
+      const localFallbackMovies = loadCachedMovies();
+      if (localFallbackMovies.length > 0) {
+        setMovies((prev) => mergeMovieLists(prev, localFallbackMovies));
+      }
 
       const remoteMovies = await fetchMoviesFromPermanentHost();
       if (remoteMovies && remoteMovies.length > 0) {
