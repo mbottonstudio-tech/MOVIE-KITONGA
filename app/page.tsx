@@ -124,10 +124,7 @@ declare global {
   }
 }
 
-const HOSTING_POSTS_ENDPOINTS = [
-  "https://media.moviekitonga.com/api/posts.php",
-  "/api/posts",
-];
+const HOSTING_POSTS_ENDPOINTS = ["/api/posts"];
 
 const POSTS_CACHE_STORAGE_KEY = "movie_kitonga_posts_cache_v1";
 const ADMIN_POSTS_STORAGE_KEYS = [
