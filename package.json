@@ -1,27 +1,16 @@
 {
   "name": "movie-kitonga",
-  "version": "0.1.0",
-  "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": ".open-next/assets"
   },
-  "dependencies": {
-    "@supabase/supabase-js": "^2.45.0",
-    "next": "16.4.6",
-    "react": "19.3.0",
-    "react-dom": "19.3.0"
-  },
-  "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "eslint": "^9",
-    "eslint-config-next": "16.4.6",
-    "tailwindcss": "4.3.3",
-    "typescript": "^5"
-  }
+  "kv_namespaces": [
+    {
+      "binding": "MOVIE_KITONGA_KV",
+      "id": "fca850c4fe6742458ef475aacd3cf080"
+    }
+  ]
 }
