@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
 
-const KV_POSTS_KEY = "movie_kitonga_posts_v1";
-const LEGACY_POSTS_URL = "https://media.moviekitonga.com/api/posts.php";
+const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
 const memoryPosts: Record<string, unknown>[] = [];
 
-type KvLike = {
-  get: (key: string, opts?: { type?: "text" | "json" }) => Promise<unknown>;
-  put: (key: string, value: string) => Promise<void>;
+type R2ObjectBodyLike = {
+  json: <T = unknown>() => Promise<T>;
 };
 
-function getKv(): KvLike | null {
+type R2BucketLike = {
+  get: (key: string) => Promise<R2ObjectBodyLike | null>;
+  put: (
+    key: string,
+    value: string,
+    options?: { httpMetadata?: { contentType?: string } }
+  ) => Promise<unknown>;
+};
+
+function getR2Bucket(): R2BucketLike | null {
   const g = globalThis as Record<string, unknown>;
   const envFromGlobal =
     g.env && typeof g.env === "object"
@@ -30,13 +37,17 @@ function getKv(): KvLike | null {
       ? (process.env as Record<string, unknown>)
       : {};
 
-  const kv = (ctxEnv.MOVIE_KITONGA_KV ||
-    envFromGlobal.MOVIE_KITONGA_KV ||
-    g.MOVIE_KITONGA_KV ||
-    procEnv.MOVIE_KITONGA_KV) as KvLike | undefined;
+  const bucket = (ctxEnv.NEXT_INC_CACHE_R2_BUCKET ||
+    envFromGlobal.NEXT_INC_CACHE_R2_BUCKET ||
+    g.NEXT_INC_CACHE_R2_BUCKET ||
+    procEnv.NEXT_INC_CACHE_R2_BUCKET) as R2BucketLike | undefined;
 
-  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
-    return kv;
+  if (
+    bucket &&
+    typeof bucket.get === "function" &&
+    typeof bucket.put === "function"
+  ) {
+    return bucket;
   }
   return null;
 }
@@ -125,54 +136,31 @@ function mergePosts(
   return orderedKeys.map((k) => map.get(k)!).filter(Boolean);
 }
 
-async function fetchLegacyPosts(): Promise<Record<string, unknown>[]> {
-  try {
-    const res = await fetch(LEGACY_POSTS_URL, { cache: "no-store" });
-    if (!res.ok) return [];
-    const json = await res.json();
-    return extractPosts(json);
-  } catch {
-    return [];
-  }
-}
-
-async function loadPosts(seedIfEmpty = true): Promise<Record<string, unknown>[]> {
-  const kv = getKv();
-  let storedList: Record<string, unknown>[] = [];
-
-  if (kv) {
+async function loadPosts(): Promise<Record<string, unknown>[]> {
+  const bucket = getR2Bucket();
+  if (bucket) {
     try {
-      const saved = await kv.get(KV_POSTS_KEY, { type: "json" });
-      storedList = extractPosts(saved);
+      const obj = await bucket.get(POSTS_R2_KEY);
+      if (obj) {
+        const saved = await obj.json();
+        const parsed = extractPosts(saved);
+        memoryPosts.splice(0, memoryPosts.length, ...parsed);
+        return parsed;
+      }
     } catch {
-      storedList = [];
-    }
-  } else if (memoryPosts.length > 0) {
-    storedList = [...memoryPosts];
-  }
-
-  if (!seedIfEmpty) {
-    return storedList;
-  }
-
-  const legacyList = await fetchLegacyPosts();
-  const merged = mergePosts(storedList, legacyList);
-
-  if (merged.length > 0) {
-    memoryPosts.splice(0, memoryPosts.length, ...merged);
-    if (kv && merged.length > storedList.length) {
-      await kv.put(KV_POSTS_KEY, JSON.stringify(merged)).catch(() => {});
+      // Rudi kwenye memory kama usomaji wa R2 umekataa
     }
   }
-
-  return merged;
+  return [...memoryPosts];
 }
 
-async function savePosts(list: Record<string, unknown>[]) {
+async function savePosts(list: Record<string, unknown>[]): Promise<boolean> {
   memoryPosts.splice(0, memoryPosts.length, ...list);
-  const kv = getKv();
-  if (kv) {
-    await kv.put(KV_POSTS_KEY, JSON.stringify(list));
+  const bucket = getR2Bucket();
+  if (bucket) {
+    await bucket.put(POSTS_R2_KEY, JSON.stringify(list), {
+      httpMetadata: { contentType: "application/json" },
+    });
     return true;
   }
   return false;
@@ -180,12 +168,12 @@ async function savePosts(list: Record<string, unknown>[]) {
 
 export async function GET() {
   try {
-    const kv = getKv();
-    const posts = await loadPosts(true);
+    const bucket = getR2Bucket();
+    const posts = await loadPosts();
     return NextResponse.json(
       {
         ok: true,
-        persistent: Boolean(kv),
+        persistent: Boolean(bucket),
         posts,
         movies: posts,
       },
@@ -206,17 +194,17 @@ export async function POST(req: Request) {
 
     if (Array.isArray(body?.posts) || Array.isArray(body?.movies)) {
       if (bulkList.length === 0) {
-        const existing = await loadPosts(true);
+        const existing = await loadPosts();
         return NextResponse.json({
           ok: true,
-          persistent: Boolean(getKv()),
+          persistent: Boolean(getR2Bucket()),
           posts: existing,
           total: existing.length,
           ignoredEmptyOverwrite: true,
         });
       }
 
-      const existing = await loadPosts(false);
+      const existing = await loadPosts();
       const mergedBulk = mergePosts(bulkList, existing);
       const saved = await savePosts(mergedBulk);
       return NextResponse.json({
@@ -228,7 +216,7 @@ export async function POST(req: Request) {
     }
 
     if (body && typeof body === "object" && (body.title || body.id)) {
-      const current = await loadPosts(true);
+      const current = await loadPosts();
       const targetId =
         body.id !== undefined && body.id !== null ? String(body.id) : "";
       const record: Record<string, unknown> = {
@@ -277,7 +265,7 @@ export async function DELETE(req: Request) {
       );
     }
 
-    const current = await loadPosts(true);
+    const current = await loadPosts();
     const filtered = current.filter((item) => String(item.id) !== id);
     const saved = await savePosts(filtered);
 
