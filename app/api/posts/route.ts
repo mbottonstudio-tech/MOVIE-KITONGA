@@ -11,18 +11,30 @@ type KvLike = {
 
 function getKv(): KvLike | null {
   const g = globalThis as Record<string, unknown>;
-  const env = (g.env && typeof g.env === "object" ? g.env : g) as Record<
-    string,
-    unknown
-  >;
+  const envFromGlobal =
+    g.env && typeof g.env === "object"
+      ? (g.env as Record<string, unknown>)
+      : g;
+  const ctxEnv =
+    g.__CLOUDFLARE_CONTEXT__ &&
+    typeof g.__CLOUDFLARE_CONTEXT__ === "object" &&
+    (g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env &&
+    typeof (g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env === "object"
+      ? ((g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env as Record<
+          string,
+          unknown
+        >)
+      : {};
   const procEnv =
     typeof process !== "undefined" && process.env
       ? (process.env as Record<string, unknown>)
       : {};
 
-  const kv = (env.MOVIE_KITONGA_KV || procEnv.MOVIE_KITONGA_KV) as
-    | KvLike
-    | undefined;
+  const kv = (ctxEnv.MOVIE_KITONGA_KV ||
+    envFromGlobal.MOVIE_KITONGA_KV ||
+    g.MOVIE_KITONGA_KV ||
+    procEnv.MOVIE_KITONGA_KV) as KvLike | undefined;
+
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
     return kv;
   }
@@ -168,14 +180,20 @@ async function savePosts(list: Record<string, unknown>[]) {
 
 export async function GET() {
   try {
+    const kv = getKv();
     const posts = await loadPosts(true);
     return NextResponse.json(
-      { ok: true, posts, movies: posts },
+      {
+        ok: true,
+        persistent: Boolean(kv),
+        posts,
+        movies: posts,
+      },
       { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
     );
   } catch {
     return NextResponse.json(
-      { ok: false, error: "Failed to load posts", posts: [] },
+      { ok: false, persistent: false, error: "Failed to load posts", posts: [] },
       { status: 500 }
     );
   }
