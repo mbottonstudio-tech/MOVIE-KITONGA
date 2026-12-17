@@ -1,16 +1,26 @@
 {
   "name": "movie-kitonga",
-  "main": ".open-next/worker.js",
-  "compatibility_date": "2026-12-10",
-  "compatibility_flags": ["nodejs_compat"],
-  "assets": {
-    "binding": "ASSETS",
-    "directory": ".open-next/assets"
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "opennextjs-cloudflare build",
+    "start": "next start",
+    "lint": "eslint",
+    "preview": "opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare deploy"
   },
-  "kv_namespaces": [
-    {
-      "binding": "MOVIE_KITONGA_KV",
-      "id": "fca850c4fe6742458ef475aacd3cf080"
-    }
-  ]
+  "dependencies": {
+    "@opennextjs/cloudflare": "latest",
+    "next": "16.4.6",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5",
+    "wrangler": "latest"
+  }
 }
