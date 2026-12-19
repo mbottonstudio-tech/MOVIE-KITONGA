@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 type EngagementProps = {
   movieId: string | number;
@@ -58,6 +58,11 @@ export default function MovieEngagementBox({
   const [extraLikes, setExtraLikes] = useState(0);
   const [liked, setLiked] = useState(false);
 
+  const onViewsChangeRef = useRef(onViewsChange);
+  onViewsChangeRef.current = onViewsChange;
+
+  const countedKeyRef = useRef<string>("");
+
   const persist = useCallback(
     (nextViews: number, nextLikes: number, nextLiked: boolean) => {
       if (typeof window === "undefined") return;
@@ -77,6 +82,7 @@ export default function MovieEngagementBox({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+
     let initialExtraViews = 0;
     let initialExtraLikes = 0;
     let initialLiked = false;
@@ -97,15 +103,21 @@ export default function MovieEngagementBox({
       }
     } catch {}
 
-    // Ongeza view 1 kwa kila ufunguzi wa filamu hii
-    const nextExtraViews = initialExtraViews + 1;
-    setExtraViews(initialExtraViews);
+    const shouldIncrement = countedKeyRef.current !== storageKey;
+    const nextExtraViews = shouldIncrement
+      ? initialExtraViews + 1
+      : initialExtraViews;
+
+    if (shouldIncrement) {
+      countedKeyRef.current = storageKey;
+      persist(nextExtraViews, initialExtraLikes, initialLiked);
+    }
+
+    setExtraViews(nextExtraViews);
     setExtraLikes(initialExtraLikes);
     setLiked(initialLiked);
-    persist(nextExtraViews, initialExtraLikes, initialLiked);
-    setExtraViews(nextExtraViews);
-    onViewsChange?.(baseViews + nextExtraViews);
-  }, [storageKey, baseViews, onViewsChange, persist]);
+    onViewsChangeRef.current?.(baseViews + nextExtraViews);
+  }, [storageKey, baseViews, persist]);
 
   const handleToggleLike = () => {
     const nextLiked = !liked;
