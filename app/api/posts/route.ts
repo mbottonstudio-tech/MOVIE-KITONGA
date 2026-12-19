@@ -1,7 +1,20 @@
 import { NextResponse } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 
-const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
+const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const memoryPosts: Record<string, unknown>[] = [];
+
+type KVNamespaceLike = {
+  get: <T = unknown>(
+    key: string,
+    type?: "text" | "json" | "arrayBuffer" | "stream"
+  ) => Promise<T | null>;
+  put: (
+    key: string,
+    value: string,
+    options?: { expirationTtl?: number }
+  ) => Promise<void>;
+};
 
 type R2ObjectBodyLike = {
   json: <T = unknown>() => Promise<T>;
@@ -16,31 +29,38 @@ type R2BucketLike = {
   ) => Promise<unknown>;
 };
 
-function getR2Bucket(): R2BucketLike | null {
-  const g = globalThis as Record<string, unknown>;
-  const envFromGlobal =
-    g.env && typeof g.env === "object"
-      ? (g.env as Record<string, unknown>)
-      : g;
-  const ctxEnv =
-    g.__CLOUDFLARE_CONTEXT__ &&
-    typeof g.__CLOUDFLARE_CONTEXT__ === "object" &&
-    (g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env &&
-    typeof (g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env === "object"
-      ? ((g.__CLOUDFLARE_CONTEXT__ as Record<string, unknown>).env as Record<
-          string,
-          unknown
-        >)
-      : {};
-  const procEnv =
-    typeof process !== "undefined" && process.env
-      ? (process.env as Record<string, unknown>)
-      : {};
+function getEnvRecord(): Record<string, unknown> {
+  try {
+    const ctx = getCloudflareContext();
+    if (ctx?.env && typeof ctx.env === "object") {
+      return ctx.env as Record<string, unknown>;
+    }
+  } catch {
+    // Wakati wa build au nje ya request context
+  }
 
-  const bucket = (ctxEnv.NEXT_INC_CACHE_R2_BUCKET ||
-    envFromGlobal.NEXT_INC_CACHE_R2_BUCKET ||
-    g.NEXT_INC_CACHE_R2_BUCKET ||
-    procEnv.NEXT_INC_CACHE_R2_BUCKET) as R2BucketLike | undefined;
+  const g = globalThis as Record<string, unknown>;
+  if (g.env && typeof g.env === "object") {
+    return g.env as Record<string, unknown>;
+  }
+  return {};
+}
+
+function getKVBinding(): KVNamespaceLike | null {
+  const env = getEnvRecord();
+  const kv = (env.MOVIE_KITONGA_KV || env.POSTS_KV) as
+    | KVNamespaceLike
+    | undefined;
+
+  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+    return kv;
+  }
+  return null;
+}
+
+function getR2Fallback(): R2BucketLike | null {
+  const env = getEnvRecord();
+  const bucket = env.NEXT_INC_CACHE_R2_BUCKET as R2BucketLike | undefined;
 
   if (
     bucket &&
@@ -61,23 +81,13 @@ function extractPosts(raw: unknown): Record<string, unknown>[] {
   }
   if (raw && typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
-    if (Array.isArray(obj.posts)) {
-      return obj.posts.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object")
-      );
-    }
-    if (Array.isArray(obj.movies)) {
-      return obj.movies.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object")
-      );
-    }
-    if (Array.isArray(obj.data)) {
-      return obj.data.filter(
-        (item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object")
-      );
+    for (const key of ["posts", "movies", "data"] as const) {
+      if (Array.isArray(obj[key])) {
+        return (obj[key] as unknown[]).filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === "object")
+        );
+      }
     }
   }
   return [];
@@ -137,7 +147,21 @@ function mergePosts(
 }
 
 async function loadPosts(): Promise<Record<string, unknown>[]> {
-  const bucket = getR2Bucket();
+  const kv = getKVBinding();
+  if (kv) {
+    try {
+      const saved = await kv.get<unknown>(POSTS_KV_KEY, "json");
+      if (saved !== null && saved !== undefined) {
+        const parsed = extractPosts(saved);
+        memoryPosts.splice(0, memoryPosts.length, ...parsed);
+        return parsed;
+      }
+    } catch {
+      // Endelea kwenye fallback
+    }
+  }
+
+  const bucket = getR2Fallback();
   if (bucket) {
     try {
       const obj = await bucket.get(POSTS_R2_KEY);
@@ -148,32 +172,43 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
         return parsed;
       }
     } catch {
-      // Rudi kwenye memory kama usomaji wa R2 umekataa
+      // Endelea kwenye memory
     }
   }
+
   return [...memoryPosts];
 }
 
+const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
+
 async function savePosts(list: Record<string, unknown>[]): Promise<boolean> {
   memoryPosts.splice(0, memoryPosts.length, ...list);
-  const bucket = getR2Bucket();
+
+  const kv = getKVBinding();
+  if (kv) {
+    await kv.put(POSTS_KV_KEY, JSON.stringify(list));
+    return true;
+  }
+
+  const bucket = getR2Fallback();
   if (bucket) {
     await bucket.put(POSTS_R2_KEY, JSON.stringify(list), {
       httpMetadata: { contentType: "application/json" },
     });
     return true;
   }
+
   return false;
 }
 
 export async function GET() {
   try {
-    const bucket = getR2Bucket();
+    const persistent = Boolean(getKVBinding() || getR2Fallback());
     const posts = await loadPosts();
     return NextResponse.json(
       {
         ok: true,
-        persistent: Boolean(bucket),
+        persistent,
         posts,
         movies: posts,
       },
@@ -197,7 +232,7 @@ export async function POST(req: Request) {
         const existing = await loadPosts();
         return NextResponse.json({
           ok: true,
-          persistent: Boolean(getR2Bucket()),
+          persistent: Boolean(getKVBinding() || getR2Fallback()),
           posts: existing,
           total: existing.length,
           ignoredEmptyOverwrite: true,
