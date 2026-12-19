@@ -7,5 +7,18 @@
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "MOVIE_KITONGA_KV",
+      "id": "fca850c4fe6742458ef475aacd3cf080"
+    }
+  ],
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    }
   }
 }
