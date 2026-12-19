@@ -1,17 +1,11 @@
 {
+  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "movie-kitonga",
+  "main": ".open-next/worker.js",
   "compatibility_date": "2026-12-10",
-  "compatibility_flags": ["global_fetch_strictly_public"],
-  "kv_namespaces": [
-    {
-      "binding": "MOVIE_KITONGA_KV",
-      "id": "fca850c4fe6742458ef475aacd3cf080"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "NEXT_INC_CACHE_R2_BUCKET",
-      "bucket_name": "movie-kitonga-opennext-cache"
-    }
-  ]
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  }
 }
