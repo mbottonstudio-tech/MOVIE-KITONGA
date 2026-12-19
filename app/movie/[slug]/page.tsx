@@ -64,6 +64,14 @@ const FALLBACK_QUALITIES: QualityOption[] = [
   { level: -1, label: "Auto" },
 ];
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function toSlug(val: unknown): string {
   return String(val ?? "")
     .toLowerCase()
@@ -132,7 +140,7 @@ function saveQuality(label: string) {
 
 function MovieViewContent() {
   const params = useParams<{ slug?: string }>();
-  const rawSlug = params?.slug ? decodeURIComponent(String(params.slug)) : "";
+  const rawSlug = params?.slug ? safeDecode(String(params.slug)) : "";
 
   const [movie, setMovie] = useState<MovieItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -165,7 +173,7 @@ function MovieViewContent() {
           items = getList(json);
         }
       } catch {
-        // Jaribu akiba ya ndani ikishindikana
+        // Tumia akiba ya ndani ikishindikana
       }
 
       if (items.length === 0 && typeof window !== "undefined") {
@@ -254,6 +262,7 @@ function MovieViewContent() {
 
     const initHls = (HlsLib: MovieHlsConstructor) => {
       if (cancelled || !videoEl) return;
+      videoEl.removeAttribute("src");
       const hls = new HlsLib({
         autoStartLoad: true,
         capLevelToPlayerSize: false,
@@ -488,7 +497,6 @@ function MovieViewContent() {
                   )}
                 </div>
 
-                {/* Vitufe / Namba za kuchagua ubora moja kwa moja */}
                 <div
                   style={{
                     display: "flex",
