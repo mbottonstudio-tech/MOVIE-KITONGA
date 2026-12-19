@@ -1,11 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import MovieEngagementBox, {
-  EngagementStatsSnapshot,
-  formatShortCount,
-  getBaseMovieViews,
-} from "./components/MovieEngagementBox";
 
 type EpisodeItem = {
   id: string;
@@ -91,6 +86,12 @@ type QualityOption = {
   level: number;
   label: string;
   height?: number;
+};
+
+type EngagementRecord = {
+  views: number;
+  likes: number;
+  liked: boolean;
 };
 
 interface HlsLevel {
@@ -202,6 +203,84 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
   },
 ];
 
+function formatShortCount(num: number): string {
+  const n = Math.max(0, Math.floor(num));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(n);
+}
+
+function getBaseMovieViews(
+  idStr: string,
+  title: string,
+  category?: string
+): number {
+  const seedText = `${idStr}:${title}:${category || ""}`;
+  let hash = 0;
+  for (let i = 0; i < seedText.length; i++) {
+    hash = (hash * 31 + seedText.charCodeAt(i)) % 1_000_000_007;
+  }
+  return 1200 + (hash % 18500);
+}
+
+function getBaseMovieLikes(movie: MovieItem): number {
+  const views = getBaseMovieViews(String(movie.id), movie.title, movie.category);
+  return Math.max(45, Math.round(views * 0.14));
+}
+
+function readEngagementStorage(movie: MovieItem): EngagementRecord {
+  const idStr = String(movie.id);
+  const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
+  const baseLikes = getBaseMovieLikes(movie);
+
+  if (typeof window === "undefined") {
+    return { views: baseViews, likes: baseLikes, liked: false };
+  }
+
+  try {
+    const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
+    if (!raw) return { views: baseViews, likes: baseLikes, liked: false };
+    const parsed = JSON.parse(raw);
+    const rawExtraViews =
+      typeof parsed?.views === "number" && Number.isFinite(parsed.views)
+        ? Math.max(0, Math.floor(parsed.views))
+        : 0;
+    const safeExtraViews = rawExtraViews > 5000 ? rawExtraViews % 500 : rawExtraViews;
+
+    const rawExtraLikes =
+      typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
+        ? Math.max(0, Math.floor(parsed.likes))
+        : 0;
+
+    return {
+      views: baseViews + safeExtraViews,
+      likes: baseLikes + rawExtraLikes,
+      liked: Boolean(parsed?.liked),
+    };
+  } catch {
+    return { views: baseViews, likes: baseLikes, liked: false };
+  }
+}
+
+function writeEngagementStorage(
+  movieId: string | number,
+  extraViews: number,
+  extraLikes: number,
+  liked: boolean
+) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      `movie_kitonga_engagement_${String(movieId)}`,
+      JSON.stringify({
+        views: Math.max(0, Math.floor(extraViews)),
+        likes: Math.max(0, Math.floor(extraLikes)),
+        liked,
+      })
+    );
+  } catch {}
+}
+
 async function translateDescriptionFromServer(
   rawText: string,
   targetLang: "en" | "sw"
@@ -260,23 +339,7 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
 }
 
 function getSyncedMovieViews(movie: MovieItem): number {
-  const idStr = String(movie.id);
-  const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-  if (typeof window === "undefined") return baseViews;
-
-  try {
-    const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
-    if (!raw) return baseViews;
-    const parsed = JSON.parse(raw);
-    const rawExtra =
-      typeof parsed?.views === "number" && Number.isFinite(parsed.views)
-        ? Math.max(0, Math.floor(parsed.views))
-        : 0;
-    const safeExtra = rawExtra > 5000 ? rawExtra % 500 : rawExtra;
-    return baseViews + safeExtra;
-  } catch {
-    return baseViews;
-  }
+  return readEngagementStorage(movie).views;
 }
 
 const DEFAULT_SETTINGS: SiteSettings = {
@@ -496,9 +559,7 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
       if (parsed.length > 0) {
         collected = mergeMovieLists(collected, parsed);
       }
-    } catch {
-      // Jaribu endpoint inayofuata
-    }
+    } catch {}
   }
 
   const adminLocal = loadAdminLocalMovies();
@@ -772,6 +833,8 @@ export default function HomePage() {
   const [contactFeedback, setContactFeedback] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
   const [viewsMap, setViewsMap] = useState<Record<string, number>>({});
+  const [likesMap, setLikesMap] = useState<Record<string, number>>({});
+  const [likedIds, setLikedIds] = useState<string[]>([]);
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
   const [paymentOrders, setPaymentOrders] = useState<
     Record<string, PendingPaymentOrder>
@@ -789,6 +852,7 @@ export default function HomePage() {
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
   const loadedSourceRef = useRef<string>("");
   const isFetchingMoviesRef = useRef<boolean>(false);
+  const countedViewIdsRef = useRef<Set<string>>(new Set());
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
@@ -939,6 +1003,11 @@ export default function HomePage() {
       }
 
       const remoteMovies = await fetchMoviesFromPermanentHost();
+      const finalList =
+        remoteMovies && remoteMovies.length > 0
+          ? remoteMovies
+          : localFallbackMovies;
+
       if (remoteMovies && remoteMovies.length > 0) {
         setMovies(remoteMovies);
 
@@ -962,17 +1031,24 @@ export default function HomePage() {
                 : prev.episodes,
           };
         });
+      }
 
-        setViewsMap((prev) => {
-          const next: Record<string, number> = { ...prev };
-          for (const m of remoteMovies) {
-            const key = String(m.id);
-            if (typeof next[key] !== "number") {
-              next[key] = getSyncedMovieViews(m);
-            }
-          }
-          return next;
-        });
+      if (finalList.length > 0) {
+        const nextViews: Record<string, number> = {};
+        const nextLikes: Record<string, number> = {};
+        const nextLiked: string[] = [];
+
+        for (const m of finalList) {
+          const key = String(m.id);
+          const rec = readEngagementStorage(m);
+          nextViews[key] = rec.views;
+          nextLikes[key] = rec.likes;
+          if (rec.liked) nextLiked.push(key);
+        }
+
+        setViewsMap((prev) => ({ ...nextViews, ...prev }));
+        setLikesMap((prev) => ({ ...nextLikes, ...prev }));
+        setLikedIds(nextLiked);
       }
 
       if (savedMember?.memberKey) {
@@ -1043,16 +1119,69 @@ export default function HomePage() {
     };
   }, [activeRawDescription, settings.language]);
 
-  const handleEngagementStatsChange = useCallback(
-    (movieId: string | number, stats: EngagementStatsSnapshot) => {
-      setViewsMap((prev) => {
-        const key = String(movieId);
-        if (prev[key] === stats.views) return prev;
-        return { ...prev, [key]: stats.views };
+  const handleToggleLike = useCallback((movie: MovieItem) => {
+    const idStr = String(movie.id);
+    const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
+    const baseLikes = getBaseMovieLikes(movie);
+
+    setLikedIds((prevLiked) => {
+      const currentlyLiked = prevLiked.includes(idStr);
+      const nextLiked = currentlyLiked
+        ? prevLiked.filter((x) => x !== idStr)
+        : [...prevLiked, idStr];
+
+      setLikesMap((prevLikes) => {
+        const currentTotal = prevLikes[idStr] ?? baseLikes;
+        const nextTotal = currentlyLiked
+          ? Math.max(baseLikes, currentTotal - 1)
+          : currentTotal + 1;
+
+        setViewsMap((prevViews) => {
+          const currentViews = prevViews[idStr] ?? baseViews;
+          writeEngagementStorage(
+            idStr,
+            currentViews - baseViews,
+            nextTotal - baseLikes,
+            !currentlyLiked
+          );
+          return prevViews;
+        });
+
+        return { ...prevLikes, [idStr]: nextTotal };
       });
-    },
-    []
-  );
+
+      return nextLiked;
+    });
+  }, []);
+
+  const recordMovieView = useCallback((movie: MovieItem) => {
+    const idStr = String(movie.id);
+    const sessionKey = `${idStr}::${playTick}`;
+    if (countedViewIdsRef.current.has(sessionKey)) return;
+    countedViewIdsRef.current.add(sessionKey);
+
+    const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
+    const baseLikes = getBaseMovieLikes(movie);
+
+    setViewsMap((prevViews) => {
+      const currentViews = prevViews[idStr] ?? baseViews;
+      const nextViews = currentViews + 1;
+
+      setLikesMap((prevLikes) => {
+        const currentLikes = prevLikes[idStr] ?? baseLikes;
+        const isLiked = likedIds.includes(idStr);
+        writeEngagementStorage(
+          idStr,
+          nextViews - baseViews,
+          currentLikes - baseLikes,
+          isLiked
+        );
+        return prevLikes;
+      });
+
+      return { ...prevViews, [idStr]: nextViews };
+    });
+  }, [likedIds, playTick]);
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
@@ -1453,9 +1582,7 @@ export default function HomePage() {
   const formattedMessageBody = () => {
     const cleanSender = senderEmail.trim();
     const cleanBody = messageBody.trim();
-    return cleanSender
-      ? `${cleanBody}\n\nFrom: ${cleanSender}`
-      : cleanBody;
+    return cleanSender ? `${cleanBody}\n\nFrom: ${cleanSender}` : cleanBody;
   };
 
   const handleSendMessageForm = (e: React.FormEvent) => {
@@ -1916,6 +2043,16 @@ export default function HomePage() {
     return <div key={ad.id}>{content}</div>;
   };
 
+  const activeMovieViews = activeMovie
+    ? viewsMap[activeMovieIdStr] ?? getSyncedMovieViews(activeMovie)
+    : 0;
+  const activeMovieLikes = activeMovie
+    ? likesMap[activeMovieIdStr] ?? getBaseMovieLikes(activeMovie)
+    : 0;
+  const isActiveMovieLiked = activeMovie
+    ? likedIds.includes(activeMovieIdStr)
+    : false;
+
   return (
     <div
       className={`min-h-screen overflow-x-hidden transition-colors ${
@@ -2119,30 +2256,12 @@ export default function HomePage() {
           <div className="flex flex-wrap gap-1.5">
             {[
               { label: isEn ? "All" : "Zote", value: "Zote" },
-              {
-                label: isEn ? "Series / Season" : "Season",
-                value: "Season",
-              },
-              {
-                label: "Single Movie",
-                value: "Single movie",
-              },
-              {
-                label: isEn ? "Bongo Movie" : "Bongo Movie",
-                value: "Bongo Movie",
-              },
-              {
-                label: isEn ? "Audio Stories" : "Simulizi",
-                value: "Simulizi",
-              },
-              {
-                label: isEn ? "Cartoons" : "Cartoon",
-                value: "Cartoon",
-              },
-              {
-                label: isEn ? "Adults 18+" : "Wakubwa 18+",
-                value: "Wakubwa 18+",
-              },
+              { label: isEn ? "Series / Season" : "Season", value: "Season" },
+              { label: "Single Movie", value: "Single movie" },
+              { label: isEn ? "Bongo Movie" : "Bongo Movie", value: "Bongo Movie" },
+              { label: isEn ? "Audio Stories" : "Simulizi", value: "Simulizi" },
+              { label: isEn ? "Cartoons" : "Cartoon", value: "Cartoon" },
+              { label: isEn ? "Adults 18+" : "Wakubwa 18+", value: "Wakubwa 18+" },
             ].map((cat) => {
               const isActive = category === cat.value;
               const isAdult = cat.value === "Wakubwa 18+";
@@ -2171,10 +2290,7 @@ export default function HomePage() {
 
           <div className="flex flex-wrap gap-1.5">
             {[
-              {
-                label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)",
-                value: "Zote",
-              },
+              { label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)", value: "Zote" },
               { label: isEn ? "Free" : "Bure", value: "Free" },
               { label: "VIP", value: "VIP" },
             ].map((item) => (
@@ -2242,10 +2358,7 @@ export default function HomePage() {
                 {isEn ? "Under 18 locked." : "Chini ya miaka 18 imefungwa."}
               </p>
             ) : (
-              <form
-                onSubmit={handleVerifyAdultAccess}
-                className="space-y-3 pt-1"
-              >
+              <form onSubmit={handleVerifyAdultAccess} className="space-y-3 pt-1">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="number"
@@ -2543,6 +2656,7 @@ export default function HomePage() {
                     }
                     playsInline
                     preload="metadata"
+                    onPlay={() => recordMovieView(activeMovie)}
                     onClick={() => {
                       if (
                         videoElementRef.current &&
@@ -2685,8 +2799,7 @@ export default function HomePage() {
                               : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
                           }`}
                         >
-                          {ep.title ||
-                            `${isEn ? "Ep" : "Kip"} ${index + 1}`}
+                          {ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`}
                         </button>
                       );
                     })}
@@ -2718,34 +2831,42 @@ export default function HomePage() {
                 </div>
               )}
 
-              <div ref={engagementSectionRef} className="pt-2">
-                <MovieEngagementBox
-                  videoId={String(activeMovie.id)}
-                  movieTitle={activeMovie.title}
-                  category={activeMovie.category}
-                  description={translatedDescription || activeMovie.description}
-                  language={settings.language}
-                  externalPlayTick={playTick}
-                  isVip={isCurrentMoviePaid}
-                  isPaid={isCurrentMovieUnlocked}
-                  priceAmount={currentMoviePriceTzs}
-                  previewUrl={resolveR2VideoUrl(activeMovie.teaserUrl)}
-                  orderId={activeOrder?.orderId}
-                  customerRef={activeOrder?.customerRef}
-                  onVideoUnlocked={(unlockedUrl) => {
-                    addPaidVideoAuto(activeMovie.id);
-                    setAutoUnlockedUrls((prev) => ({
-                      ...prev,
-                      [activeMovieIdStr]: unlockedUrl,
-                    }));
-                    setPlayerMode("MAIN");
-                    setAutoPlayRequested(true);
-                    setPlayTick((prev) => prev + 1);
-                  }}
-                  onStatsChange={(stats) =>
-                    handleEngagementStatsChange(activeMovie.id, stats)
-                  }
-                />
+              {/* Like & Views pekee — hakuna comments wala sehemu ya kuandika */}
+              <div
+                ref={engagementSectionRef}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                  darkMode
+                    ? "border-zinc-800 bg-zinc-950/80"
+                    : "border-[#d8d3c8] bg-[#efede6]"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleLike(activeMovie)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                      isActiveMovieLiked
+                        ? "border-amber-400 bg-amber-500 text-black"
+                        : darkMode
+                        ? "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-400/60"
+                        : "border-[#d4cfc4] bg-white text-zinc-900 hover:border-amber-600/60"
+                    }`}
+                  >
+                    <span>{isActiveMovieLiked ? "♥" : "♡"}</span>
+                    <span>{isEn ? "Like" : "Like"}</span>
+                    <span>{formatShortCount(activeMovieLikes)}</span>
+                  </button>
+                </div>
+
+                <div
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                    darkMode ? "text-zinc-300" : "text-zinc-700"
+                  }`}
+                >
+                  <span>👁</span>
+                  <span>{formatShortCount(activeMovieViews)}</span>
+                  <span>{isEn ? "Views" : "Watazamaji"}</span>
+                </div>
               </div>
             </section>
           )}
@@ -3036,9 +3157,7 @@ export default function HomePage() {
                   type="text"
                   value={messageSubject}
                   onChange={(e) => setMessageSubject(e.target.value)}
-                  placeholder={
-                    isEn ? "How can we help?" : "Tukusaidie vipi?"
-                  }
+                  placeholder={isEn ? "How can we help?" : "Tukusaidie vipi?"}
                   className={`w-full rounded-lg border px-3 py-2 text-xs focus:border-amber-500 focus:outline-none ${
                     darkMode
                       ? "border-zinc-800 bg-zinc-900 text-white placeholder:text-zinc-500"
