@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
+export const dynamic = "force-dynamic";
+
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
+const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
 const memoryPosts: Record<string, unknown>[] = [];
 
 type KVNamespaceLike = {
@@ -29,14 +32,21 @@ type R2BucketLike = {
   ) => Promise<unknown>;
 };
 
-function getEnvRecord(): Record<string, unknown> {
+async function getEnvRecord(): Promise<Record<string, unknown>> {
   try {
-    const ctx = getCloudflareContext();
+    const ctx = await getCloudflareContext({ async: true });
     if (ctx?.env && typeof ctx.env === "object") {
       return ctx.env as Record<string, unknown>;
     }
   } catch {
-    // Wakati wa build au nje ya request context
+    try {
+      const ctx = getCloudflareContext();
+      if (ctx?.env && typeof ctx.env === "object") {
+        return ctx.env as Record<string, unknown>;
+      }
+    } catch {
+      // Wakati wa build au nje ya request context
+    }
   }
 
   const g = globalThis as Record<string, unknown>;
@@ -46,8 +56,8 @@ function getEnvRecord(): Record<string, unknown> {
   return {};
 }
 
-function getKVBinding(): KVNamespaceLike | null {
-  const env = getEnvRecord();
+async function getKVBinding(): Promise<KVNamespaceLike | null> {
+  const env = await getEnvRecord();
   const kv = (env.MOVIE_KITONGA_KV || env.POSTS_KV) as
     | KVNamespaceLike
     | undefined;
@@ -58,8 +68,8 @@ function getKVBinding(): KVNamespaceLike | null {
   return null;
 }
 
-function getR2Fallback(): R2BucketLike | null {
-  const env = getEnvRecord();
+async function getR2Fallback(): Promise<R2BucketLike | null> {
+  const env = await getEnvRecord();
   const bucket = env.NEXT_INC_CACHE_R2_BUCKET as R2BucketLike | undefined;
 
   if (
@@ -111,7 +121,8 @@ function mergePosts(
   const orderedKeys: string[] = [];
 
   const addItem = (item: Record<string, unknown>) => {
-    const key = postKey(item) || `idx_${orderedKeys.length}_${Math.random()}`;
+    const key =
+      postKey(item) || `idx_${orderedKeys.length}_${crypto.randomUUID()}`;
     const existing = map.get(key);
     if (!existing) {
       map.set(key, item);
@@ -147,7 +158,7 @@ function mergePosts(
 }
 
 async function loadPosts(): Promise<Record<string, unknown>[]> {
-  const kv = getKVBinding();
+  const kv = await getKVBinding();
   if (kv) {
     try {
       const saved = await kv.get<unknown>(POSTS_KV_KEY, "json");
@@ -161,7 +172,7 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
     }
   }
 
-  const bucket = getR2Fallback();
+  const bucket = await getR2Fallback();
   if (bucket) {
     try {
       const obj = await bucket.get(POSTS_R2_KEY);
@@ -179,18 +190,16 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
   return [...memoryPosts];
 }
 
-const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
-
 async function savePosts(list: Record<string, unknown>[]): Promise<boolean> {
   memoryPosts.splice(0, memoryPosts.length, ...list);
 
-  const kv = getKVBinding();
+  const kv = await getKVBinding();
   if (kv) {
     await kv.put(POSTS_KV_KEY, JSON.stringify(list));
     return true;
   }
 
-  const bucket = getR2Fallback();
+  const bucket = await getR2Fallback();
   if (bucket) {
     await bucket.put(POSTS_R2_KEY, JSON.stringify(list), {
       httpMetadata: { contentType: "application/json" },
@@ -203,7 +212,7 @@ async function savePosts(list: Record<string, unknown>[]): Promise<boolean> {
 
 export async function GET() {
   try {
-    const persistent = Boolean(getKVBinding() || getR2Fallback());
+    const persistent = Boolean((await getKVBinding()) || (await getR2Fallback()));
     const posts = await loadPosts();
     return NextResponse.json(
       {
@@ -232,7 +241,9 @@ export async function POST(req: Request) {
         const existing = await loadPosts();
         return NextResponse.json({
           ok: true,
-          persistent: Boolean(getKVBinding() || getR2Fallback()),
+          persistent: Boolean(
+            (await getKVBinding()) || (await getR2Fallback())
+          ),
           posts: existing,
           total: existing.length,
           ignoredEmptyOverwrite: true,
