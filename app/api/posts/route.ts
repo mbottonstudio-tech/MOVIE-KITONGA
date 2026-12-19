@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
-export const dynamic = "force-dynamic";
-
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
 const memoryPosts: Record<string, unknown>[] = [];
