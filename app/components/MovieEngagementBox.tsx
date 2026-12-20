@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 
 type EngagementProps = {
   movieId: string | number;
+  title?: string;
+  category?: string;
   initialViews?: number;
   initialLikes?: number;
   darkMode?: boolean;
@@ -49,7 +51,6 @@ export default function MovieEngagementBox({
 
   const onViewsChangeRef = useRef(onViewsChange);
   onViewsChangeRef.current = onViewsChange;
-
   const countedKeyRef = useRef<string>("");
 
   const persist = useCallback(
@@ -123,7 +124,6 @@ export default function MovieEngagementBox({
           : "border-[#d8d3c8] bg-[#efede6] text-zinc-900"
       }`}
     >
-      {/* Kushoto: Views / Watazamaji */}
       <div
         className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold ${
           darkMode
@@ -136,7 +136,6 @@ export default function MovieEngagementBox({
         <span>{isEn ? "Views" : "Watazamaji"}</span>
       </div>
 
-      {/* Kulia: Like + VIP */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
