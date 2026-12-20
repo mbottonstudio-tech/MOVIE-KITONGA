@@ -140,19 +140,33 @@ export default function MovieEngagementBox({
           : "border-[#d8d3c8] bg-[#efede6] text-zinc-900"
       }`}
     >
+      {/* Kushoto: Views / Watazamaji */}
+      <div
+        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold ${
+          darkMode
+            ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+            : "border-amber-600/40 bg-amber-500/15 text-amber-900"
+        }`}
+      >
+        <span aria-hidden="true">👁</span>
+        <span>{formatCount(totalViews)}</span>
+        <span>{isEn ? "Views" : "Watazamaji"}</span>
+      </div>
+
+      {/* Kulia: Like + VIP */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={handleToggleLike}
           className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
             liked
-              ? "border-amber-400 bg-amber-500 text-black"
+              ? "border-rose-400 bg-rose-500 text-white"
               : darkMode
-              ? "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-400/60"
-              : "border-[#d4cfc4] bg-white text-zinc-900 hover:border-amber-600/60"
+              ? "border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+              : "border-rose-600/40 bg-rose-500/15 text-rose-800 hover:bg-rose-500/25"
           }`}
         >
-          <span>{liked ? "♥" : "♡"}</span>
+          <span aria-hidden="true">{liked ? "♥" : "♡"}</span>
           <span>Like</span>
           <span>{formatCount(totalLikes)}</span>
         </button>
@@ -163,7 +177,7 @@ export default function MovieEngagementBox({
             onClick={onPayClick}
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
           >
-            <span>🔒</span>
+            <span aria-hidden="true">🔒</span>
             <span>
               {isEn
                 ? `Unlock VIP · ${priceTzs.toLocaleString()} TZS`
@@ -171,16 +185,6 @@ export default function MovieEngagementBox({
             </span>
           </button>
         )}
-      </div>
-
-      <div
-        className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-          darkMode ? "text-zinc-300" : "text-zinc-700"
-        }`}
-      >
-        <span>👁</span>
-        <span>{formatCount(totalViews)}</span>
-        <span>{isEn ? "Views" : "Watazamaji"}</span>
       </div>
     </div>
   );
