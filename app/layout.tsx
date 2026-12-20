@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
-const LOGO_URL = "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png";
+const LOGO_URL = "/logo.png";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://moviekitonga.com"),
@@ -9,7 +9,10 @@ export const metadata: Metadata = {
   description:
     "Furahia Single Movie, Season za kusisimua, Simulizi zenye mguso, Cartoon na VIP kwa ubora wa 4K. Tazama au pakua kwa haraka mahali popote, wakati wowote.",
   icons: {
-    icon: LOGO_URL,
+    icon: [
+      { url: LOGO_URL, sizes: "192x192", type: "image/png" },
+      { url: LOGO_URL, sizes: "48x48", type: "image/png" },
+    ],
     shortcut: LOGO_URL,
     apple: LOGO_URL,
   },
