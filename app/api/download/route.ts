@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
 function sanitizeFileName(rawFilename: string): string {
   const safeName =
-    rawFilename.replace(/[\\/:*?"<>|]+/g, "").trim() || "video.mp4";
-  return /\.[a-z0-9]{2,5}$/i.test(safeName) ? safeName : `${safeName}.mp4`;
+    rawFilename
+      .replace(/[\\/:*?"<>|]+/g, "")
+      .replace(/[\r\n]+/g, "")
+      .trim() || "video.mp4";
+  return /\.(mp4|mkv|webm|mov)$/i.test(safeName) ? safeName : `${safeName}.mp4`;
 }
 
 export async function GET(req: NextRequest) {
@@ -27,10 +33,25 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Invalid protocol" }, { status: 400 });
   }
 
+  if (/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)) {
+    return NextResponse.json(
+      { error: "HLS (.m3u8) streams cannot be downloaded as a single MP4" },
+      { status: 400 }
+    );
+  }
+
   try {
+    const forwardHeaders = new Headers();
+    const range = req.headers.get("range");
+    if (range) {
+      forwardHeaders.set("Range", range);
+    }
+
     const upstream = await fetch(parsed.toString(), {
       method: "GET",
+      headers: forwardHeaders,
       cache: "no-store",
+      redirect: "follow",
     });
 
     if (!upstream.ok || !upstream.body) {
@@ -40,11 +61,27 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const upstreamType = (
+      upstream.headers.get("content-type") || ""
+    ).toLowerCase();
+
+    // Zuia kuhifadhi ukurasa wa HTML/JSON kama .mp4
+    if (
+      upstreamType.includes("text/html") ||
+      upstreamType.includes("application/json") ||
+      upstreamType.includes("mpegurl")
+    ) {
+      return NextResponse.json(
+        { error: "Upstream did not return a direct video file" },
+        { status: 415 }
+      );
+    }
+
     const finalName = sanitizeFileName(rawFilename);
     const headers = new Headers();
     headers.set(
       "Content-Type",
-      upstream.headers.get("content-type") || "video/mp4"
+      upstreamType.startsWith("video/") ? upstreamType : "video/mp4"
     );
     headers.set(
       "Content-Disposition",
@@ -52,15 +89,16 @@ export async function GET(req: NextRequest) {
         finalName
       )}`
     );
+    headers.set("Accept-Ranges", upstream.headers.get("accept-ranges") || "bytes");
     headers.set("Cache-Control", "no-store");
 
-    const contentLength = upstream.headers.get("content-length");
-    if (contentLength) {
-      headers.set("Content-Length", contentLength);
+    for (const key of ["content-length", "content-range"]) {
+      const val = upstream.headers.get(key);
+      if (val) headers.set(key, val);
     }
 
     return new NextResponse(upstream.body, {
-      status: 200,
+      status: upstream.status === 206 ? 206 : 200,
       headers,
     });
   } catch {
