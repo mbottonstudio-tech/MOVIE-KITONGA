@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
-const LOGO_URL = "/logo.png";
+const LOGO_URL = "/logo.png?v=2";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://moviekitonga.com"),
