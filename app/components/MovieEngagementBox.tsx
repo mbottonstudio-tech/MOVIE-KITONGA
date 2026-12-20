@@ -4,8 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 
 type EngagementProps = {
   movieId: string | number;
-  title?: string;
-  category?: string;
+  initialViews?: number;
+  initialLikes?: number;
   darkMode?: boolean;
   isEn?: boolean;
   isPaid?: boolean;
@@ -21,15 +21,6 @@ type StoredEngagement = {
   liked: boolean;
 };
 
-function getBaseViews(idStr: string, title?: string, category?: string): number {
-  const seed = `${idStr}:${title || ""}:${category || ""}`;
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) % 1_000_000_007;
-  }
-  return 1200 + (hash % 18500);
-}
-
 function formatCount(num: number): string {
   const n = Math.max(0, Math.floor(num));
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
@@ -39,8 +30,8 @@ function formatCount(num: number): string {
 
 export default function MovieEngagementBox({
   movieId,
-  title = "",
-  category = "",
+  initialViews = 0,
+  initialLikes = 0,
   darkMode = true,
   isEn = false,
   isPaid = false,
@@ -50,12 +41,10 @@ export default function MovieEngagementBox({
   onViewsChange,
 }: EngagementProps) {
   const idStr = String(movieId);
-  const storageKey = `movie_kitonga_engagement_${idStr}`;
-  const baseViews = getBaseViews(idStr, title, category);
-  const baseLikes = Math.max(45, Math.round(baseViews * 0.14));
+  const storageKey = `movie_kitonga_engagement_v2_${idStr}`;
 
-  const [extraViews, setExtraViews] = useState(0);
-  const [extraLikes, setExtraLikes] = useState(0);
+  const [views, setViews] = useState(Math.max(0, Math.floor(initialViews)));
+  const [likes, setLikes] = useState(Math.max(0, Math.floor(initialLikes)));
   const [liked, setLiked] = useState(false);
 
   const onViewsChangeRef = useRef(onViewsChange);
@@ -83,54 +72,48 @@ export default function MovieEngagementBox({
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    let initialExtraViews = 0;
-    let initialExtraLikes = 0;
-    let initialLiked = false;
+    const baseV = Math.max(0, Math.floor(initialViews));
+    const baseL = Math.max(0, Math.floor(initialLikes));
+
+    let savedViews = baseV;
+    let savedLikes = baseL;
+    let savedLiked = false;
 
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<StoredEngagement>;
-        initialExtraViews =
-          typeof parsed.views === "number" && Number.isFinite(parsed.views)
-            ? Math.max(0, Math.floor(parsed.views))
-            : 0;
-        initialExtraLikes =
-          typeof parsed.likes === "number" && Number.isFinite(parsed.likes)
-            ? Math.max(0, Math.floor(parsed.likes))
-            : 0;
-        initialLiked = Boolean(parsed.liked);
+        if (typeof parsed.views === "number" && Number.isFinite(parsed.views)) {
+          savedViews = Math.max(baseV, Math.floor(parsed.views));
+        }
+        if (typeof parsed.likes === "number" && Number.isFinite(parsed.likes)) {
+          savedLikes = Math.max(baseL, Math.floor(parsed.likes));
+        }
+        savedLiked = Boolean(parsed.liked);
       }
     } catch {}
 
     const shouldIncrement = countedKeyRef.current !== storageKey;
-    const nextExtraViews = shouldIncrement
-      ? initialExtraViews + 1
-      : initialExtraViews;
+    const nextViews = shouldIncrement ? savedViews + 1 : savedViews;
 
     if (shouldIncrement) {
       countedKeyRef.current = storageKey;
-      persist(nextExtraViews, initialExtraLikes, initialLiked);
+      persist(nextViews, savedLikes, savedLiked);
     }
 
-    setExtraViews(nextExtraViews);
-    setExtraLikes(initialExtraLikes);
-    setLiked(initialLiked);
-    onViewsChangeRef.current?.(baseViews + nextExtraViews);
-  }, [storageKey, baseViews, persist]);
+    setViews(nextViews);
+    setLikes(savedLikes);
+    setLiked(savedLiked);
+    onViewsChangeRef.current?.(nextViews);
+  }, [storageKey, initialViews, initialLikes, persist]);
 
   const handleToggleLike = () => {
     const nextLiked = !liked;
-    const nextExtraLikes = nextLiked
-      ? extraLikes + 1
-      : Math.max(0, extraLikes - 1);
+    const nextLikes = nextLiked ? likes + 1 : Math.max(0, likes - 1);
     setLiked(nextLiked);
-    setExtraLikes(nextExtraLikes);
-    persist(extraViews, nextExtraLikes, nextLiked);
+    setLikes(nextLikes);
+    persist(views, nextLikes, nextLiked);
   };
-
-  const totalViews = baseViews + extraViews;
-  const totalLikes = baseLikes + extraLikes;
 
   return (
     <div
@@ -144,12 +127,12 @@ export default function MovieEngagementBox({
       <div
         className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold ${
           darkMode
-            ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-            : "border-amber-600/40 bg-amber-500/15 text-amber-900"
+            ? "border-amber-400/50 bg-amber-500/20 text-amber-300"
+            : "border-amber-600/50 bg-amber-500/20 text-amber-950"
         }`}
       >
         <span aria-hidden="true">👁</span>
-        <span>{formatCount(totalViews)}</span>
+        <span>{formatCount(views)}</span>
         <span>{isEn ? "Views" : "Watazamaji"}</span>
       </div>
 
@@ -160,15 +143,15 @@ export default function MovieEngagementBox({
           onClick={handleToggleLike}
           className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
             liked
-              ? "border-rose-400 bg-rose-500 text-white"
+              ? "border-rose-400 bg-rose-500 text-white shadow-sm shadow-rose-500/30"
               : darkMode
-              ? "border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
-              : "border-rose-600/40 bg-rose-500/15 text-rose-800 hover:bg-rose-500/25"
+              ? "border-rose-500/50 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+              : "border-rose-600/50 bg-rose-500/15 text-rose-900 hover:bg-rose-500/25"
           }`}
         >
           <span aria-hidden="true">{liked ? "♥" : "♡"}</span>
           <span>Like</span>
-          <span>{formatCount(totalLikes)}</span>
+          <span>{formatCount(likes)}</span>
         </button>
 
         {isPaid && !isUnlocked && onPayClick && (
