@@ -19,7 +19,12 @@ interface KVNamespaceLike {
     value: string,
     opts?: { expirationTtl?: number }
   ) => Promise<void>;
+  list?: (opts?: { prefix?: string; limit?: number }) => Promise<{
+    keys: Array<{ name: string }>;
+  }>;
 }
+
+const INDEX_KEY = "eng:index";
 
 function getKV(req: NextRequest): KVNamespaceLike | undefined {
   try {
@@ -45,7 +50,8 @@ function getKV(req: NextRequest): KVNamespaceLike | undefined {
 }
 
 function normalizeRecord(raw: unknown): EngagementRecord {
-  const obj = (raw && typeof raw === "object" ? raw : {}) as Partial<EngagementRecord>;
+  const obj =
+    raw && typeof raw === "object" ? (raw as Partial<EngagementRecord>) : {};
   return {
     realViews: Math.max(0, Number(obj.realViews ?? 0) || 0),
     realLikes: Math.max(0, Number(obj.realLikes ?? 0) || 0),
@@ -58,37 +64,108 @@ function normalizeRecord(raw: unknown): EngagementRecord {
   };
 }
 
+function parseRecord(raw: EngagementRecord | string | null): EngagementRecord {
+  if (!raw) return normalizeRecord(null);
+  if (typeof raw === "string") {
+    try {
+      return normalizeRecord(JSON.parse(raw || "{}"));
+    } catch {
+      return normalizeRecord(null);
+    }
+  }
+  return normalizeRecord(raw);
+}
+
+async function readIndexIds(kv: KVNamespaceLike): Promise<string[]> {
+  const raw = await kv.get(INDEX_KEY, "text");
+  if (!raw || typeof raw !== "string") return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((x) => String(x || "").trim().toLowerCase())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function addIndexId(kv: KVNamespaceLike, movieId: string): Promise<void> {
+  const current = await readIndexIds(kv);
+  if (current.includes(movieId)) return;
+  const next = [movieId, ...current].slice(0, 500);
+  await kv.put(INDEX_KEY, JSON.stringify(next));
+}
+
 export async function GET(req: NextRequest) {
   const movieId = (req.nextUrl.searchParams.get("movieId") || "")
     .trim()
     .toLowerCase();
 
-  if (!movieId) {
+  const kv = getKV(req);
+
+  if (movieId) {
+    const key = `eng:${movieId}`;
+    const raw = kv ? await kv.get(key, "json") : null;
+    const stored = parseRecord(raw);
+
     return NextResponse.json({
-      views: 0,
-      likes: 0,
-      realViews: 0,
-      realLikes: 0,
-      autoViews: 0,
-      autoLikes: 0,
+      ok: true,
+      storage: kv ? "kv" : "memory",
+      views: stored.realViews + stored.autoViews,
+      likes: stored.realLikes + stored.autoLikes,
+      realViews: stored.realViews,
+      realLikes: stored.realLikes,
+      autoViews: stored.autoViews,
+      autoLikes: stored.autoLikes,
     });
   }
 
-  const kv = getKV(req);
-  const key = `eng:${movieId}`;
-  const raw = kv ? await kv.get(key, "json") : null;
-  const stored =
-    typeof raw === "string"
-      ? normalizeRecord(JSON.parse(raw || "{}"))
-      : normalizeRecord(raw);
+  if (!kv) {
+    return NextResponse.json({
+      ok: true,
+      storage: "none",
+      stats: {},
+    });
+  }
+
+  const ids = new Set<string>(await readIndexIds(kv));
+  if (typeof kv.list === "function") {
+    try {
+      const listed = await kv.list({ prefix: "eng:", limit: 500 });
+      for (const item of listed.keys || []) {
+        if (item.name === INDEX_KEY) continue;
+        const id = item.name.replace(/^eng:/, "").trim().toLowerCase();
+        if (id) ids.add(id);
+      }
+    } catch {}
+  }
+
+  const stats: Record<
+    string,
+    {
+      realViews: number;
+      realLikes: number;
+      displayViews: number;
+      displayLikes: number;
+    }
+  > = {};
+
+  for (const id of ids) {
+    const raw = await kv.get(`eng:${id}`, "json");
+    const rec = parseRecord(raw);
+    stats[id] = {
+      realViews: rec.realViews,
+      realLikes: rec.realLikes,
+      displayViews: rec.realViews + rec.autoViews,
+      displayLikes: rec.realLikes + rec.autoLikes,
+    };
+  }
 
   return NextResponse.json({
-    views: stored.realViews + stored.autoViews,
-    likes: stored.realLikes + stored.autoLikes,
-    realViews: stored.realViews,
-    realLikes: stored.realLikes,
-    autoViews: stored.autoViews,
-    autoLikes: stored.autoLikes,
+    ok: true,
+    storage: "kv",
+    stats,
   });
 }
 
@@ -109,10 +186,7 @@ export async function POST(req: NextRequest) {
   const kv = getKV(req);
   const key = `eng:${movieId}`;
   const raw = kv ? await kv.get(key, "json") : null;
-  const current =
-    typeof raw === "string"
-      ? normalizeRecord(JSON.parse(raw || "{}"))
-      : normalizeRecord(raw);
+  const current = parseRecord(raw);
 
   const next: EngagementRecord = {
     ...current,
@@ -146,9 +220,12 @@ export async function POST(req: NextRequest) {
 
   if (kv) {
     await kv.put(key, JSON.stringify(next));
+    await addIndexId(kv, movieId);
   }
 
   return NextResponse.json({
+    ok: true,
+    storage: kv ? "kv" : "none",
     views: next.realViews + next.autoViews,
     likes: next.realLikes + next.autoLikes,
     realViews: next.realViews,
