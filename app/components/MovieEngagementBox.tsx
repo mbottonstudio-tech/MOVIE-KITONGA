@@ -17,8 +17,7 @@ type EngagementProps = {
   onViewsChange?: (views: number) => void;
 };
 
-type StoredEngagement = {
-  views: number;
+type StoredLikes = {
   likes: number;
   liked: boolean;
 };
@@ -32,7 +31,6 @@ function formatCount(num: number): string {
 
 export default function MovieEngagementBox({
   movieId,
-  initialViews = 0,
   initialLikes = 0,
   darkMode = true,
   isEn = false,
@@ -43,50 +41,43 @@ export default function MovieEngagementBox({
   onViewsChange,
 }: EngagementProps) {
   const idStr = String(movieId);
-  const storageKey = `movie_kitonga_engagement_v2_${idStr}`;
+  const likeStorageKey = `movie_kitonga_like_v1_${idStr}`;
 
-  const [views, setViews] = useState(Math.max(0, Math.floor(initialViews)));
-  const [likes, setLikes] = useState(Math.max(0, Math.floor(initialLikes)));
-  const [liked, setLiked] = useState(false);
+  const [views, setViews] = useState<number>(1);
+  const [likes, setLikes] = useState<number>(Math.max(0, Math.floor(initialLikes)));
+  const [liked, setLiked] = useState<boolean>(false);
 
   const onViewsChangeRef = useRef(onViewsChange);
   onViewsChangeRef.current = onViewsChange;
-  const countedKeyRef = useRef<string>("");
+  const countedIdRef = useRef<string>("");
 
-  const persist = useCallback(
-    (nextViews: number, nextLikes: number, nextLiked: boolean) => {
+  const persistLikes = useCallback(
+    (nextLikes: number, nextLiked: boolean) => {
       if (typeof window === "undefined") return;
       try {
         localStorage.setItem(
-          storageKey,
+          likeStorageKey,
           JSON.stringify({
-            views: Math.max(0, Math.floor(nextViews)),
             likes: Math.max(0, Math.floor(nextLikes)),
             liked: nextLiked,
           })
         );
       } catch {}
     },
-    [storageKey]
+    [likeStorageKey]
   );
 
+  // Pakia likes za mtumiaji huyu tu (views zinatoka server kwa dunia nzima)
   useEffect(() => {
     if (typeof window === "undefined") return;
-
-    const baseV = Math.max(0, Math.floor(initialViews));
     const baseL = Math.max(0, Math.floor(initialLikes));
-
-    let savedViews = baseV;
     let savedLikes = baseL;
     let savedLiked = false;
 
     try {
-      const raw = localStorage.getItem(storageKey);
+      const raw = localStorage.getItem(likeStorageKey);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<StoredEngagement>;
-        if (typeof parsed.views === "number" && Number.isFinite(parsed.views)) {
-          savedViews = Math.max(baseV, Math.floor(parsed.views));
-        }
+        const parsed = JSON.parse(raw) as Partial<StoredLikes>;
         if (typeof parsed.likes === "number" && Number.isFinite(parsed.likes)) {
           savedLikes = Math.max(baseL, Math.floor(parsed.likes));
         }
@@ -94,26 +85,71 @@ export default function MovieEngagementBox({
       }
     } catch {}
 
-    const shouldIncrement = countedKeyRef.current !== storageKey;
-    const nextViews = shouldIncrement ? savedViews + 1 : savedViews;
-
-    if (shouldIncrement) {
-      countedKeyRef.current = storageKey;
-      persist(nextViews, savedLikes, savedLiked);
-    }
-
-    setViews(nextViews);
     setLikes(savedLikes);
     setLiked(savedLiked);
-    onViewsChangeRef.current?.(nextViews);
-  }, [storageKey, initialViews, initialLikes, persist]);
+  }, [likeStorageKey, initialLikes]);
+
+  // Anza 1 na upandishe +1 kwa dunia nzima mara moja kwa kila ufunguzi
+  useEffect(() => {
+    if (!idStr) return;
+    if (countedIdRef.current === idStr) return;
+    countedIdRef.current = idStr;
+
+    let active = true;
+
+    (async () => {
+      try {
+        const res = await fetch("/api/views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ movieId: idStr, delta: 1 }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { views?: number };
+        if (!active || typeof data.views !== "number") return;
+        const nextViews = Math.max(1, Math.floor(data.views));
+        setViews(nextViews);
+        onViewsChangeRef.current?.(nextViews);
+      } catch {}
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [idStr]);
+
+  // Auto-increment mdogo mdogo (kila dakika 1 akiwa anatazama, kwa dunia nzima)
+  useEffect(() => {
+    if (!idStr) return;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ movieId: idStr, delta: 1 }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { views?: number };
+        if (typeof data.views === "number") {
+          const nextViews = Math.max(1, Math.floor(data.views));
+          setViews(nextViews);
+          onViewsChangeRef.current?.(nextViews);
+        }
+      } catch {}
+    }, 60_000);
+
+    return () => window.clearInterval(timer);
+  }, [idStr]);
 
   const handleToggleLike = () => {
     const nextLiked = !liked;
     const nextLikes = nextLiked ? likes + 1 : Math.max(0, likes - 1);
     setLiked(nextLiked);
     setLikes(nextLikes);
-    persist(views, nextLikes, nextLiked);
+    persistLikes(nextLikes, nextLiked);
   };
 
   return (
