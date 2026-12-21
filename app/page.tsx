@@ -94,6 +94,13 @@ type EngagementRecord = {
   liked: boolean;
 };
 
+type RemoteStatEntry = {
+  realViews?: number;
+  realLikes?: number;
+  displayViews?: number;
+  displayLikes?: number;
+};
+
 interface HlsLevel {
   height?: number;
   bitrate?: number;
@@ -140,6 +147,7 @@ const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
 const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
+const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 
 const DEFAULT_LOGO_PATH = "/logo.png";
 const SUPPORT_EMAIL = "info@moviekitonga.com";
@@ -202,6 +210,52 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
     wrongEn: "Allowing any age to enter without protection.",
   },
 ];
+
+function getVisitorKey(): string {
+  if (typeof window === "undefined") return "srv";
+  try {
+    let existing = localStorage.getItem(VISITOR_KEY_STORAGE);
+    if (!existing) {
+      existing = `v_${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(VISITOR_KEY_STORAGE, existing);
+    }
+    return existing;
+  } catch {
+    return "anon";
+  }
+}
+
+async function postEngagementToApi(
+  movieId: string | number,
+  action: "real_view" | "real_like" | "real_unlike",
+  visitorKey?: string
+): Promise<void> {
+  try {
+    await fetch("/api/views", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        movieId: String(movieId),
+        action,
+        visitorKey,
+      }),
+      cache: "no-store",
+    });
+  } catch {}
+}
+
+async function fetchRemoteStatsMap(): Promise<Record<string, RemoteStatEntry>> {
+  try {
+    const res = await fetch("/api/views", { cache: "no-store" });
+    if (!res.ok) return {};
+    const data = (await res.json()) as {
+      stats?: Record<string, RemoteStatEntry>;
+    };
+    return data?.stats && typeof data.stats === "object" ? data.stats : {};
+  } catch {
+    return {};
+  }
+}
 
 function formatShortCount(num: number): string {
   const n = Math.max(0, Math.floor(num));
@@ -1002,7 +1056,11 @@ export default function HomePage() {
         setMovies((prev) => mergeMovieLists(prev, localFallbackMovies));
       }
 
-      const remoteMovies = await fetchMoviesFromPermanentHost();
+      const [remoteMovies, remoteStats] = await Promise.all([
+        fetchMoviesFromPermanentHost(),
+        fetchRemoteStatsMap(),
+      ]);
+
       const finalList =
         remoteMovies && remoteMovies.length > 0
           ? remoteMovies
@@ -1040,14 +1098,29 @@ export default function HomePage() {
 
         for (const m of finalList) {
           const key = String(m.id);
+          const lowerKey = key.toLowerCase();
           const rec = readEngagementStorage(m);
-          nextViews[key] = rec.views;
-          nextLikes[key] = rec.likes;
+          const remote = remoteStats[lowerKey] || remoteStats[key];
+          const remoteViews =
+            typeof remote?.displayViews === "number"
+              ? remote.displayViews
+              : typeof remote?.realViews === "number"
+              ? remote.realViews
+              : 0;
+          const remoteLikes =
+            typeof remote?.displayLikes === "number"
+              ? remote.displayLikes
+              : typeof remote?.realLikes === "number"
+              ? remote.realLikes
+              : 0;
+
+          nextViews[key] = Math.max(rec.views, remoteViews);
+          nextLikes[key] = Math.max(rec.likes, remoteLikes);
           if (rec.liked) nextLiked.push(key);
         }
 
-        setViewsMap((prev) => ({ ...nextViews, ...prev }));
-        setLikesMap((prev) => ({ ...nextLikes, ...prev }));
+        setViewsMap((prev) => ({ ...prev, ...nextViews }));
+        setLikesMap((prev) => ({ ...prev, ...nextLikes }));
         setLikedIds(nextLiked);
       }
 
@@ -1070,7 +1143,7 @@ export default function HomePage() {
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60000);
-    const syncTimer = window.setInterval(syncFromPermanentHost, 30000);
+    const syncTimer = window.setInterval(syncFromPermanentHost, 20000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
@@ -1119,69 +1192,82 @@ export default function HomePage() {
     };
   }, [activeRawDescription, settings.language]);
 
-  const handleToggleLike = useCallback((movie: MovieItem) => {
-    const idStr = String(movie.id);
-    const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-    const baseLikes = getBaseMovieLikes(movie);
+  const handleToggleLike = useCallback(
+    (movie: MovieItem) => {
+      const idStr = String(movie.id);
+      const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
+      const baseLikes = getBaseMovieLikes(movie);
+      const currentlyLiked = likedIds.includes(idStr);
 
-    setLikedIds((prevLiked) => {
-      const currentlyLiked = prevLiked.includes(idStr);
-      const nextLiked = currentlyLiked
-        ? prevLiked.filter((x) => x !== idStr)
-        : [...prevLiked, idStr];
+      void postEngagementToApi(
+        movie.id,
+        currentlyLiked ? "real_unlike" : "real_like"
+      );
 
-      setLikesMap((prevLikes) => {
-        const currentTotal = prevLikes[idStr] ?? baseLikes;
-        const nextTotal = currentlyLiked
-          ? Math.max(baseLikes, currentTotal - 1)
-          : currentTotal + 1;
+      setLikedIds((prevLiked) => {
+        const nextLiked = currentlyLiked
+          ? prevLiked.filter((x) => x !== idStr)
+          : [...prevLiked, idStr];
 
-        setViewsMap((prevViews) => {
-          const currentViews = prevViews[idStr] ?? baseViews;
-          writeEngagementStorage(
-            idStr,
-            currentViews - baseViews,
-            nextTotal - baseLikes,
-            !currentlyLiked
-          );
-          return prevViews;
+        setLikesMap((prevLikes) => {
+          const currentTotal = prevLikes[idStr] ?? baseLikes;
+          const nextTotal = currentlyLiked
+            ? Math.max(baseLikes, currentTotal - 1)
+            : currentTotal + 1;
+
+          setViewsMap((prevViews) => {
+            const currentViews = prevViews[idStr] ?? baseViews;
+            writeEngagementStorage(
+              idStr,
+              currentViews - baseViews,
+              nextTotal - baseLikes,
+              !currentlyLiked
+            );
+            return prevViews;
+          });
+
+          return { ...prevLikes, [idStr]: nextTotal };
         });
 
-        return { ...prevLikes, [idStr]: nextTotal };
+        return nextLiked;
       });
+    },
+    [likedIds]
+  );
 
-      return nextLiked;
-    });
-  }, []);
+  const recordMovieView = useCallback(
+    (movie: MovieItem) => {
+      const idStr = String(movie.id);
+      const sessionKey = `${idStr}::${playTick}`;
+      if (countedViewIdsRef.current.has(sessionKey)) return;
+      countedViewIdsRef.current.add(sessionKey);
 
-  const recordMovieView = useCallback((movie: MovieItem) => {
-    const idStr = String(movie.id);
-    const sessionKey = `${idStr}::${playTick}`;
-    if (countedViewIdsRef.current.has(sessionKey)) return;
-    countedViewIdsRef.current.add(sessionKey);
+      void postEngagementToApi(movie.id, "real_view", getVisitorKey());
 
-    const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-    const baseLikes = getBaseMovieLikes(movie);
+      const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
+      const baseLikes = getBaseMovieLikes(movie);
 
-    setViewsMap((prevViews) => {
-      const currentViews = prevViews[idStr] ?? baseViews;
-      const nextViews = currentViews + 1;
+      setViewsMap((prevViews) => {
+        const currentViews = prevViews[idStr] ?? baseViews;
+        const nextViews = currentViews + 1;
 
-      setLikesMap((prevLikes) => {
-        const currentLikes = prevLikes[idStr] ?? baseLikes;
-        const isLiked = likedIds.includes(idStr);
-        writeEngagementStorage(
-          idStr,
-          nextViews - baseViews,
-          currentLikes - baseLikes,
-          isLiked
-        );
-        return prevLikes;
+        setLikesMap((prevLikes) => {
+          const currentLikes = prevLikes[idStr] ?? baseLikes;
+          const isLiked = likedIds.includes(idStr);
+          writeEngagementStorage(
+            idStr,
+            nextViews - baseViews,
+            currentLikes - baseLikes,
+            isLiked
+          );
+          return prevLikes;
+        });
+
+        return { ...prevViews, [idStr]: nextViews };
       });
-
-      return { ...prevViews, [idStr]: nextViews };
-    });
-  }, [likedIds, playTick]);
+    },
+    [likedIds, playTick]
+  );
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
@@ -2831,7 +2917,6 @@ export default function HomePage() {
                 </div>
               )}
 
-              {/* Like & Views pekee — hakuna comments wala sehemu ya kuandika */}
               <div
                 ref={engagementSectionRef}
                 className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
