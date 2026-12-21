@@ -8,6 +8,7 @@ type MovieStats = {
   displayLikes: number;
   realViews: number;
   realLikes: number;
+  updatedAt?: number;
 };
 
 type StatsMap = Record<string, MovieStats>;
@@ -53,7 +54,13 @@ async function getBindings() {
 }
 
 function emptyStats(): MovieStats {
-  return { displayViews: 1, displayLikes: 0, realViews: 0, realLikes: 0 };
+  return {
+    displayViews: 1,
+    displayLikes: 0,
+    realViews: 0,
+    realLikes: 0,
+    updatedAt: Date.now(),
+  };
 }
 
 function normalizeMap(raw: unknown): StatsMap {
@@ -68,6 +75,7 @@ function normalizeMap(raw: unknown): StatsMap {
       displayLikes: Math.max(0, Math.floor(Number(o.displayLikes ?? o.likes ?? 0) || 0)),
       realViews: Math.max(0, Math.floor(Number(o.realViews ?? 0) || 0)),
       realLikes: Math.max(0, Math.floor(Number(o.realLikes ?? 0) || 0)),
+      updatedAt: Number(o.updatedAt) || Date.now(),
     };
   }
   return out;
@@ -131,8 +139,8 @@ export async function GET(req: Request) {
     ok: true,
     storage,
     movieId: id,
-    views: cur.displayViews,
-    likes: cur.displayLikes,
+    views: Math.max(1, cur.displayViews),
+    likes: Math.max(0, cur.displayLikes),
     realViews: cur.realViews,
     realLikes: cur.realLikes,
   });
@@ -151,27 +159,28 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Missing movieId or action" }, { status: 400 });
   }
 
-  const delta = Math.max(1, Math.min(3, Math.floor(body.delta ?? 1)));
+  const step = Math.max(1, Math.min(5, Math.floor(Number(body.delta ?? 1) || 1)));
   const { map } = await readStats();
   const cur: MovieStats = { ...(map[id] ?? emptyStats()) };
 
   if (action === "real_view") {
     cur.realViews += 1;
-    cur.displayViews += 1;
+    cur.displayViews = Math.max(1, cur.displayViews + 1);
   } else if (action === "real_like") {
     cur.realLikes += 1;
     cur.displayLikes += 1;
   } else if (action === "real_unlike") {
+    // Likes za mtumiaji zisishushe displayLikes chini ya realLikes au kupunguza mwendelezo
     cur.realLikes = Math.max(0, cur.realLikes - 1);
-    cur.displayLikes = Math.max(0, cur.displayLikes - 1);
   } else if (action === "auto_view") {
-    cur.displayViews += delta;
+    cur.displayViews = Math.max(1, cur.displayViews + step);
   } else if (action === "auto_like") {
-    cur.displayLikes += delta;
+    cur.displayLikes += step;
   } else {
     return NextResponse.json({ ok: false, error: "Invalid action" }, { status: 400 });
   }
 
+  cur.updatedAt = Date.now();
   map[id] = cur;
   const storage = await writeStats(map);
 
