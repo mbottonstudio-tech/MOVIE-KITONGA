@@ -10,6 +10,16 @@ type StoredStats = {
   updatedAt: number;
 };
 
+type KvLike = {
+  get: (key: string, type?: "json") => Promise<unknown>;
+  put: (
+    key: string,
+    value: string,
+    options?: { expirationTtl?: number }
+  ) => Promise<void>;
+  list: (options?: { prefix?: string }) => Promise<{ keys: { name: string }[] }>;
+};
+
 function hashMovieId(input: string): number {
   let hash = 0;
   for (let i = 0; i < input.length; i++) {
@@ -20,7 +30,7 @@ function hashMovieId(input: string): number {
 
 function getAutoProfile(movieId: string) {
   const h = hashMovieId(movieId.toLowerCase());
-  const viewIntervalSec = 22 + (h % 74); // 22s .. 95s (kasi tofauti kwa kila video)
+  const viewIntervalSec = 22 + (h % 74); // 22s .. 95s
   const likeEveryViews = 5 + ((h >> 4) % 9); // 5 .. 13
   return { viewIntervalMs: viewIntervalSec * 1000, likeEveryViews };
 }
@@ -33,11 +43,11 @@ function computeGlobalAuto(movieId: string, epochMs: number, nowMs: number) {
   return { autoViews, autoLikes };
 }
 
-async function getKv(): Promise<KVNamespace | null> {
+async function getKv(): Promise<KvLike | null> {
   try {
     const ctx = await getCloudflareContext({ async: true });
     const env = ctx.env as Record<string, unknown>;
-    return (env.VIEWS_KV || env.KV || null) as KVNamespace | null;
+    return (env.VIEWS_KV || env.KV || null) as KvLike | null;
   } catch {
     return null;
   }
@@ -52,7 +62,9 @@ export async function GET(req: NextRequest) {
 
   const buildPayload = async (id: string) => {
     const key = `stats:${id}`;
-    const raw = kv ? ((await kv.get(key, "json")) as Partial<StoredStats> | null) : null;
+    const raw = kv
+      ? ((await kv.get(key, "json")) as Partial<StoredStats> | null)
+      : null;
     const realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
     const realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
     const autoEpochMs =
@@ -70,7 +82,10 @@ export async function GET(req: NextRequest) {
       updatedAt: nowMs,
     };
 
-    if (kv && (!raw || raw.autoViews !== autoViews || raw.autoLikes !== autoLikes)) {
+    if (
+      kv &&
+      (!raw || raw.autoViews !== autoViews || raw.autoLikes !== autoLikes)
+    ) {
       await kv.put(key, JSON.stringify(record)).catch(() => {});
     }
 
@@ -102,9 +117,10 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ stats: statsMap }, {
-    headers: { "Cache-Control": "no-store" },
-  });
+  return NextResponse.json(
+    { stats: statsMap },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -122,7 +138,9 @@ export async function POST(req: NextRequest) {
   const kv = await getKv();
   const nowMs = Date.now();
   const key = `stats:${id}`;
-  const raw = kv ? ((await kv.get(key, "json")) as Partial<StoredStats> | null) : null;
+  const raw = kv
+    ? ((await kv.get(key, "json")) as Partial<StoredStats> | null)
+    : null;
 
   let realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
   let realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
