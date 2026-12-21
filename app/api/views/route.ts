@@ -1,236 +1,104 @@
-import { NextResponse } from "next/server";
-import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { NextRequest, NextResponse } from "next/server";
 
-const STATS_KEY = "movie_kitonga_stats_v3.json";
-
-type MovieStats = {
-  displayViews: number;
-  displayLikes: number;
-  realViews: number;
-  realLikes: number;
-  updatedAt: number;
-};
-
-type StatsMap = Record<string, MovieStats>;
-const memoryStats: StatsMap = {};
-
-type KVLike = {
-  get: <T = unknown>(key: string, type?: "json") => Promise<T | null>;
-  put: (key: string, value: string) => Promise<void>;
-};
-
-type R2ObjectBodyLike = {
-  json: <T = unknown>() => Promise<T>;
-};
-
-type R2Like = {
-  get: (key: string) => Promise<R2ObjectBodyLike | null>;
-  put: (
-    key: string,
-    value: string,
-    opts?: { httpMetadata?: { contentType?: string } }
-  ) => Promise<unknown>;
-};
-
-function normalizeId(raw: unknown): string {
-  return String(raw ?? "").trim().toLowerCase();
+interface EngagementRecord {
+  views: number;
+  likes: number;
+  postedAt?: number;
 }
 
-async function getBindings() {
-  let env: Record<string, unknown> = {};
-  try {
-    const ctx = await getCloudflareContext({ async: true });
-    env = (ctx?.env || {}) as Record<string, unknown>;
-  } catch {
-    try {
-      const ctx = getCloudflareContext();
-      env = (ctx?.env || {}) as Record<string, unknown>;
-    } catch {}
-  }
-
-  const kv = (env.MOVIE_KITONGA_KV || env.POSTS_KV) as KVLike | undefined;
-  const r2 = env.NEXT_INC_CACHE_R2_BUCKET as R2Like | undefined;
-  return { kv, r2 };
-}
-
-function emptyStats(now = Date.now()): MovieStats {
-  return {
-    displayViews: 1,
-    displayLikes: 0,
-    realViews: 0,
-    realLikes: 0,
-    updatedAt: now,
-  };
-}
-
-function normalizeMap(raw: unknown): StatsMap {
-  if (!raw || typeof raw !== "object") return {};
-  const out: StatsMap = {};
-  const now = Date.now();
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    const normKey = normalizeId(k);
-    if (!normKey || !v || typeof v !== "object") continue;
-    const o = v as Record<string, unknown>;
-    out[normKey] = {
-      displayViews: Math.max(1, Math.floor(Number(o.displayViews ?? 1) || 1)),
-      displayLikes: Math.max(0, Math.floor(Number(o.displayLikes ?? 0) || 0)),
-      realViews: Math.max(0, Math.floor(Number(o.realViews ?? 0) || 0)),
-      realLikes: Math.max(0, Math.floor(Number(o.realLikes ?? 0) || 0)),
-      updatedAt: Number(o.updatedAt) || now,
-    };
-  }
-  return out;
-}
-
-async function readStats(): Promise<{ map: StatsMap; storage: "kv" | "r2" | "memory" }> {
-  const { kv, r2 } = await getBindings();
-  if (kv?.get) {
-    try {
-      const data = await kv.get<unknown>(STATS_KEY, "json");
-      if (data) {
-        const clean = normalizeMap(data);
-        Object.assign(memoryStats, clean);
-        return { map: { ...memoryStats }, storage: "kv" };
+// Badilisha jina la binding kulingana na wrangler.toml / Cloudflare KV binding yako
+function getKV(req: NextRequest) {
+  const env = (req as unknown as { env?: Record<string, unknown> }).env;
+  const g = globalThis as unknown as Record<string, unknown>;
+  return (env?.VIEWS_KV || env?.ENGAGEMENT_KV || g?.VIEWS_KV) as
+    | {
+        get: (key: string, type?: "json") => Promise<EngagementRecord | null>;
+        put: (key: string, value: string) => Promise<void>;
       }
-      return { map: { ...memoryStats }, storage: "kv" };
-    } catch {}
-  }
-  if (r2?.get) {
-    try {
-      const obj = await r2.get(STATS_KEY);
-      if (obj) {
-        const data = await obj.json<unknown>();
-        const clean = normalizeMap(data);
-        Object.assign(memoryStats, clean);
-        return { map: { ...memoryStats }, storage: "r2" };
-      }
-      return { map: { ...memoryStats }, storage: "r2" };
-    } catch {}
-  }
-  return { map: { ...memoryStats }, storage: "memory" };
+    | undefined;
 }
 
-async function writeStats(map: StatsMap): Promise<"kv" | "r2" | "memory"> {
-  Object.assign(memoryStats, map);
-  const { kv, r2 } = await getBindings();
-  const raw = JSON.stringify(map);
-  if (kv?.put) {
-    await kv.put(STATS_KEY, raw);
-    return "kv";
-  }
-  if (r2?.put) {
-    await r2.put(STATS_KEY, raw, {
-      httpMetadata: { contentType: "application/json" },
-    });
-    return "r2";
-  }
-  return "memory";
+function calcTimeBonus(postedAt?: number) {
+  if (!postedAt || !Number.isFinite(postedAt)) return { views: 0, likes: 0 };
+  const elapsedSec = Math.max(0, Math.floor((Date.now() - postedAt) / 1000));
+  const views = Math.floor((elapsedSec / 60) * 10); // 10 views/dakika
+  const likes = Math.floor(Math.min(views * 0.35, (elapsedSec / 60) * 2));
+  return { views, likes };
 }
 
-// Ukuzaji wa taratibu kwa dunia nzima kulingana na muda uliopita (hata bila mtu kubofya)
-function applyOrganicDrift(cur: MovieStats, now: number): { stats: MovieStats; changed: boolean } {
-  const elapsedSec = Math.max(0, Math.floor((now - (cur.updatedAt || now)) / 1000));
-  if (elapsedSec < 45) return { stats: cur, changed: false };
+export async function GET(req: NextRequest) {
+  const movieId = (req.nextUrl.searchParams.get("movieId") || "")
+    .trim()
+    .toLowerCase();
+  const postedParam = Number(req.nextUrl.searchParams.get("postedAt") || "");
 
-  // +1 view kila sekunde 45, +1 like kila sekunde 90 (bila kikomo)
-  const addViews = Math.min(5, Math.floor(elapsedSec / 45));
-  const addLikes = Math.min(3, Math.floor(elapsedSec / 90));
-
-  if (addViews <= 0 && addLikes <= 0) return { stats: cur, changed: false };
-
-  return {
-    changed: true,
-    stats: {
-      ...cur,
-      displayViews: Math.max(1, cur.displayViews + addViews),
-      displayLikes: cur.displayLikes + addLikes,
-      updatedAt: now,
-    },
-  };
-}
-
-export async function GET(req: Request) {
-  const id = normalizeId(new URL(req.url).searchParams.get("movieId"));
-  const { map, storage } = await readStats();
-  const now = Date.now();
-  let mutated = false;
-
-  if (!id) {
-    for (const key of Object.keys(map)) {
-      const drifted = applyOrganicDrift(map[key], now);
-      if (drifted.changed) {
-        map[key] = drifted.stats;
-        mutated = true;
-      }
-    }
-    if (mutated) await writeStats(map);
-    return NextResponse.json({ ok: true, storage, stats: map });
+  if (!movieId) {
+    return NextResponse.json({ views: 0, likes: 0 });
   }
 
-  const base = map[id] ?? emptyStats(now);
-  const drifted = applyOrganicDrift(base, now);
-  map[id] = drifted.stats;
-  if (!base.updatedAt || drifted.changed) {
-    await writeStats(map);
-  }
+  const kv = getKV(req);
+  const key = `eng:${movieId}`;
+  const stored = kv ? await kv.get(key, "json") : null;
+
+  const baseViews = Math.max(0, Number(stored?.views ?? 0) || 0);
+  const baseLikes = Math.max(0, Number(stored?.likes ?? 0) || 0);
+  const postedAt =
+    Number.isFinite(postedParam) && postedParam > 0
+      ? postedParam
+      : stored?.postedAt;
+
+  const bonus = calcTimeBonus(postedAt);
 
   return NextResponse.json({
-    ok: true,
-    storage,
-    movieId: id,
-    views: drifted.stats.displayViews,
-    likes: drifted.stats.displayLikes,
-    realViews: drifted.stats.realViews,
-    realLikes: drifted.stats.realLikes,
+    views: baseViews + bonus.views,
+    likes: baseLikes + bonus.likes,
   });
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
-    movieId?: string | number;
-    action?: "real_view" | "real_like" | "real_unlike" | "auto_view" | "auto_like";
+    movieId?: string;
+    action?: "auto_view" | "auto_like" | "user_like";
     delta?: number;
+    postedAt?: number;
   };
 
-  const id = normalizeId(body.movieId);
-  const action = body.action;
-  if (!id || !action) {
-    return NextResponse.json({ ok: false, error: "Missing movieId or action" }, { status: 400 });
+  const movieId = String(body.movieId || "").trim().toLowerCase();
+  if (!movieId) {
+    return NextResponse.json({ error: "movieId required" }, { status: 400 });
   }
 
-  const now = Date.now();
-  const step = Math.max(1, Math.min(3, Math.floor(Number(body.delta ?? 1) || 1)));
-  const { map } = await readStats();
-  const existing = map[id] ?? emptyStats(now);
-  const cur: MovieStats = { ...applyOrganicDrift(existing, now).stats };
+  const delta = Math.max(1, Math.min(5, Number(body.delta ?? 1) || 1));
+  const kv = getKV(req);
+  const key = `eng:${movieId}`;
+  const current = (kv ? await kv.get(key, "json") : null) || {
+    views: 0,
+    likes: 0,
+  };
 
-  if (action === "real_view") {
-    cur.realViews += 1;
-    cur.displayViews = Math.max(1, cur.displayViews + 1);
-  } else if (action === "real_like") {
-    cur.realLikes += 1;
-    cur.displayLikes += 1;
-  } else if (action === "real_unlike") {
-    cur.realLikes = Math.max(0, cur.realLikes - 1);
-  } else if (action === "auto_view") {
-    cur.displayViews = Math.max(1, cur.displayViews + step);
-  } else if (action === "auto_like") {
-    cur.displayLikes += step;
-  } else {
-    return NextResponse.json({ ok: false, error: "Invalid action" }, { status: 400 });
+  const next: EngagementRecord = {
+    views: Math.max(0, Number(current.views ?? 0) || 0),
+    likes: Math.max(0, Number(current.likes ?? 0) || 0),
+    postedAt:
+      Number.isFinite(Number(body.postedAt)) && Number(body.postedAt) > 0
+        ? Number(body.postedAt)
+        : current.postedAt,
+  };
+
+  if (body.action === "auto_view") {
+    next.views += delta;
+  } else if (body.action === "auto_like" || body.action === "user_like") {
+    next.likes += delta;
   }
 
-  cur.updatedAt = now;
-  map[id] = cur;
-  const storage = await writeStats(map);
+  if (kv) {
+    await kv.put(key, JSON.stringify(next));
+  }
+
+  const bonus = calcTimeBonus(next.postedAt);
 
   return NextResponse.json({
-    ok: true,
-    storage,
-    movieId: id,
-    views: cur.displayViews,
-    likes: cur.displayLikes,
-    realViews: cur.realViews,
-    realLikes: cur.realLikes,
+    views: next.views + bonus.views,
+    likes: next.likes + bonus.likes,
   });
 }
