@@ -1,237 +1,178 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
-interface EngagementRecord {
+type StoredStats = {
   realViews: number;
   realLikes: number;
   autoViews: number;
   autoLikes: number;
-  postedAt?: number;
-}
+  autoEpochMs: number;
+  updatedAt: number;
+};
 
-interface KVNamespaceLike {
-  get: (
-    key: string,
-    type?: "json" | "text"
-  ) => Promise<EngagementRecord | string | null>;
-  put: (
-    key: string,
-    value: string,
-    opts?: { expirationTtl?: number }
-  ) => Promise<void>;
-  list?: (opts?: { prefix?: string; limit?: number }) => Promise<{
-    keys: Array<{ name: string }>;
-  }>;
-}
-
-const INDEX_KEY = "eng:index";
-
-function getKV(req: NextRequest): KVNamespaceLike | undefined {
-  try {
-    const ctx = getCloudflareContext({ async: false }) as unknown as {
-      env?: Record<string, unknown>;
-    };
-    const kv =
-      ctx?.env?.MOVIE_KITONGA_KV ||
-      ctx?.env?.VIEWS_KV ||
-      ctx?.env?.ENGAGEMENT_KV;
-    if (kv) return kv as KVNamespaceLike;
-  } catch {}
-
-  const env = (req as unknown as { env?: Record<string, unknown> }).env;
-  const g = globalThis as unknown as Record<string, unknown>;
-  return (
-    env?.MOVIE_KITONGA_KV ||
-    env?.VIEWS_KV ||
-    env?.ENGAGEMENT_KV ||
-    g?.MOVIE_KITONGA_KV ||
-    g?.VIEWS_KV
-  ) as KVNamespaceLike | undefined;
-}
-
-function normalizeRecord(raw: unknown): EngagementRecord {
-  const obj =
-    raw && typeof raw === "object" ? (raw as Partial<EngagementRecord>) : {};
-  return {
-    realViews: Math.max(0, Number(obj.realViews ?? 0) || 0),
-    realLikes: Math.max(0, Number(obj.realLikes ?? 0) || 0),
-    autoViews: Math.max(0, Number(obj.autoViews ?? 0) || 0),
-    autoLikes: Math.max(0, Number(obj.autoLikes ?? 0) || 0),
-    postedAt:
-      typeof obj.postedAt === "number" && Number.isFinite(obj.postedAt)
-        ? obj.postedAt
-        : undefined,
-  };
-}
-
-function parseRecord(raw: EngagementRecord | string | null): EngagementRecord {
-  if (!raw) return normalizeRecord(null);
-  if (typeof raw === "string") {
-    try {
-      return normalizeRecord(JSON.parse(raw || "{}"));
-    } catch {
-      return normalizeRecord(null);
-    }
+function hashMovieId(input: string): number {
+  let hash = 0;
+  for (let i = 0; i < input.length; i++) {
+    hash = (hash * 31 + input.charCodeAt(i)) % 1_000_000_007;
   }
-  return normalizeRecord(raw);
+  return Math.abs(hash);
 }
 
-async function readIndexIds(kv: KVNamespaceLike): Promise<string[]> {
-  const raw = await kv.get(INDEX_KEY, "text");
-  if (!raw || typeof raw !== "string") return [];
+function getAutoProfile(movieId: string) {
+  const h = hashMovieId(movieId.toLowerCase());
+  const viewIntervalSec = 22 + (h % 74); // 22s .. 95s (kasi tofauti kwa kila video)
+  const likeEveryViews = 5 + ((h >> 4) % 9); // 5 .. 13
+  return { viewIntervalMs: viewIntervalSec * 1000, likeEveryViews };
+}
+
+function computeGlobalAuto(movieId: string, epochMs: number, nowMs: number) {
+  const { viewIntervalMs, likeEveryViews } = getAutoProfile(movieId);
+  const elapsed = Math.max(0, nowMs - epochMs);
+  const autoViews = 1 + Math.floor(elapsed / viewIntervalMs);
+  const autoLikes = Math.floor(Math.max(0, autoViews - 1) / likeEveryViews);
+  return { autoViews, autoLikes };
+}
+
+async function getKv(): Promise<KVNamespace | null> {
   try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((x) => String(x || "").trim().toLowerCase())
-      .filter(Boolean);
+    const ctx = await getCloudflareContext({ async: true });
+    const env = ctx.env as Record<string, unknown>;
+    return (env.VIEWS_KV || env.KV || null) as KVNamespace | null;
   } catch {
-    return [];
+    return null;
   }
-}
-
-async function addIndexId(kv: KVNamespaceLike, movieId: string): Promise<void> {
-  const current = await readIndexIds(kv);
-  if (current.includes(movieId)) return;
-  const next = [movieId, ...current].slice(0, 500);
-  await kv.put(INDEX_KEY, JSON.stringify(next));
 }
 
 export async function GET(req: NextRequest) {
   const movieId = (req.nextUrl.searchParams.get("movieId") || "")
     .trim()
     .toLowerCase();
+  const kv = await getKv();
+  const nowMs = Date.now();
 
-  const kv = getKV(req);
+  const buildPayload = async (id: string) => {
+    const key = `stats:${id}`;
+    const raw = kv ? ((await kv.get(key, "json")) as Partial<StoredStats> | null) : null;
+    const realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
+    const realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
+    const autoEpochMs =
+      typeof raw?.autoEpochMs === "number" && raw.autoEpochMs > 0
+        ? raw.autoEpochMs
+        : nowMs;
+
+    const { autoViews, autoLikes } = computeGlobalAuto(id, autoEpochMs, nowMs);
+    const record: StoredStats = {
+      realViews,
+      realLikes,
+      autoViews,
+      autoLikes,
+      autoEpochMs,
+      updatedAt: nowMs,
+    };
+
+    if (kv && (!raw || raw.autoViews !== autoViews || raw.autoLikes !== autoLikes)) {
+      await kv.put(key, JSON.stringify(record)).catch(() => {});
+    }
+
+    return {
+      movieId: id,
+      realViews,
+      realLikes,
+      autoViews,
+      autoLikes,
+      views: realViews + autoViews,
+      likes: realLikes + autoLikes,
+      displayViews: realViews + autoViews,
+      displayLikes: realLikes + autoLikes,
+    };
+  };
 
   if (movieId) {
-    const key = `eng:${movieId}`;
-    const raw = kv ? await kv.get(key, "json") : null;
-    const stored = parseRecord(raw);
-
-    return NextResponse.json({
-      ok: true,
-      storage: kv ? "kv" : "memory",
-      views: stored.realViews + stored.autoViews,
-      likes: stored.realLikes + stored.autoLikes,
-      realViews: stored.realViews,
-      realLikes: stored.realLikes,
-      autoViews: stored.autoViews,
-      autoLikes: stored.autoLikes,
+    return NextResponse.json(await buildPayload(movieId), {
+      headers: { "Cache-Control": "no-store" },
     });
   }
 
-  if (!kv) {
-    return NextResponse.json({
-      ok: true,
-      storage: "none",
-      stats: {},
-    });
-  }
-
-  const ids = new Set<string>(await readIndexIds(kv));
-  if (typeof kv.list === "function") {
-    try {
-      const listed = await kv.list({ prefix: "eng:", limit: 500 });
-      for (const item of listed.keys || []) {
-        if (item.name === INDEX_KEY) continue;
-        const id = item.name.replace(/^eng:/, "").trim().toLowerCase();
-        if (id) ids.add(id);
-      }
-    } catch {}
-  }
-
-  const stats: Record<
-    string,
-    {
-      realViews: number;
-      realLikes: number;
-      displayViews: number;
-      displayLikes: number;
+  const statsMap: Record<string, unknown> = {};
+  if (kv) {
+    const list = await kv.list({ prefix: "stats:" });
+    for (const item of list.keys) {
+      const id = item.name.replace(/^stats:/, "");
+      statsMap[id] = await buildPayload(id);
     }
-  > = {};
-
-  for (const id of ids) {
-    const raw = await kv.get(`eng:${id}`, "json");
-    const rec = parseRecord(raw);
-    stats[id] = {
-      realViews: rec.realViews,
-      realLikes: rec.realLikes,
-      displayViews: rec.realViews + rec.autoViews,
-      displayLikes: rec.realLikes + rec.autoLikes,
-    };
   }
 
-  return NextResponse.json({
-    ok: true,
-    storage: "kv",
-    stats,
+  return NextResponse.json({ stats: statsMap }, {
+    headers: { "Cache-Control": "no-store" },
   });
 }
 
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     movieId?: string;
+    action?: "real_view" | "real_like" | "real_unlike";
     visitorKey?: string;
-    action?: "real_view" | "real_like" | "real_unlike" | "auto_view" | "auto_like";
-    delta?: number;
-    postedAt?: number;
   };
 
-  const movieId = String(body.movieId || "").trim().toLowerCase();
-  if (!movieId) {
+  const id = String(body.movieId || "").trim().toLowerCase();
+  if (!id) {
     return NextResponse.json({ error: "movieId required" }, { status: 400 });
   }
 
-  const kv = getKV(req);
-  const key = `eng:${movieId}`;
-  const raw = kv ? await kv.get(key, "json") : null;
-  const current = parseRecord(raw);
+  const kv = await getKv();
+  const nowMs = Date.now();
+  const key = `stats:${id}`;
+  const raw = kv ? ((await kv.get(key, "json")) as Partial<StoredStats> | null) : null;
 
-  const next: EngagementRecord = {
-    ...current,
-    postedAt:
-      current.postedAt ??
-      (Number.isFinite(Number(body.postedAt)) && Number(body.postedAt) > 0
-        ? Number(body.postedAt)
-        : undefined),
-  };
-
-  const delta = Math.max(1, Math.min(5, Number(body.delta ?? 1) || 1));
+  let realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
+  let realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
+  const autoEpochMs =
+    typeof raw?.autoEpochMs === "number" && raw.autoEpochMs > 0
+      ? raw.autoEpochMs
+      : nowMs;
 
   if (body.action === "real_view") {
-    const vKey = body.visitorKey ? `seen:${movieId}:${body.visitorKey}` : "";
-    const alreadySeen = kv && vKey ? await kv.get(vKey, "text") : null;
+    const vKey = String(body.visitorKey || "anon");
+    const lockKey = `seen:${id}:${vKey}`;
+    const alreadySeen = kv ? await kv.get(lockKey) : null;
     if (!alreadySeen) {
-      next.realViews += 1;
-      if (kv && vKey) {
-        await kv.put(vKey, "1", { expirationTtl: 1800 });
+      realViews += 1;
+      if (kv) {
+        await kv.put(lockKey, "1", { expirationTtl: 1800 }).catch(() => {});
       }
     }
   } else if (body.action === "real_like") {
-    next.realLikes += 1;
+    realLikes += 1;
   } else if (body.action === "real_unlike") {
-    next.realLikes = Math.max(0, next.realLikes - 1);
-  } else if (body.action === "auto_view") {
-    next.autoViews += delta;
-  } else if (body.action === "auto_like") {
-    next.autoLikes += delta;
+    realLikes = Math.max(0, realLikes - 1);
   }
+
+  const { autoViews, autoLikes } = computeGlobalAuto(id, autoEpochMs, nowMs);
+  const record: StoredStats = {
+    realViews,
+    realLikes,
+    autoViews,
+    autoLikes,
+    autoEpochMs,
+    updatedAt: nowMs,
+  };
 
   if (kv) {
-    await kv.put(key, JSON.stringify(next));
-    await addIndexId(kv, movieId);
+    await kv.put(key, JSON.stringify(record)).catch(() => {});
   }
 
-  return NextResponse.json({
-    ok: true,
-    storage: kv ? "kv" : "none",
-    views: next.realViews + next.autoViews,
-    likes: next.realLikes + next.autoLikes,
-    realViews: next.realViews,
-    realLikes: next.realLikes,
-    autoViews: next.autoViews,
-    autoLikes: next.autoLikes,
-    kvConnected: Boolean(kv),
-  });
+  return NextResponse.json(
+    {
+      movieId: id,
+      realViews,
+      realLikes,
+      autoViews,
+      autoLikes,
+      views: realViews + autoViews,
+      likes: realLikes + autoLikes,
+      displayViews: realViews + autoViews,
+      displayLikes: realLikes + autoLikes,
+    },
+    { headers: { "Cache-Control": "no-store" } }
+  );
 }
