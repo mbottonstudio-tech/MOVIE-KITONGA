@@ -8,6 +8,7 @@ export interface EngagementStats {
 }
 
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
+const VIEWED_SESSION_PREFIX = "mk_viewed_";
 const SEEN_COOLDOWN_MS = 30 * 60 * 1000;
 
 function getVisitorKey(): string {
@@ -23,7 +24,9 @@ function getVisitorKey(): string {
   return key;
 }
 
-function normalizeStats(data: Partial<EngagementStats> | null | undefined): EngagementStats {
+function normalizeStats(
+  data: Partial<EngagementStats> | null | undefined
+): EngagementStats {
   const realViews = Math.max(0, Number(data?.realViews ?? 0) || 0);
   const realLikes = Math.max(0, Number(data?.realLikes ?? 0) || 0);
   const autoViews = Math.max(0, Number(data?.autoViews ?? 0) || 0);
@@ -38,7 +41,9 @@ function normalizeStats(data: Partial<EngagementStats> | null | undefined): Enga
   };
 }
 
-export async function fetchEngagementStats(movieId: string): Promise<EngagementStats | null> {
+export async function fetchEngagementStats(
+  movieId: string
+): Promise<EngagementStats | null> {
   const id = String(movieId || "").trim().toLowerCase();
   if (!id || typeof window === "undefined") return null;
 
@@ -53,7 +58,9 @@ export async function fetchEngagementStats(movieId: string): Promise<EngagementS
   }
 }
 
-export async function recordRealView(movieId: string): Promise<EngagementStats | null> {
+export async function recordRealView(
+  movieId: string
+): Promise<EngagementStats | null> {
   const id = String(movieId || "").trim().toLowerCase();
   if (!id || typeof window === "undefined") return null;
 
@@ -82,7 +89,9 @@ export async function recordRealView(movieId: string): Promise<EngagementStats |
   }
 }
 
-export async function recordRealLike(movieId: string): Promise<EngagementStats | null> {
+export async function recordRealLike(
+  movieId: string
+): Promise<EngagementStats | null> {
   const id = String(movieId || "").trim().toLowerCase();
   if (!id || typeof window === "undefined") return null;
 
