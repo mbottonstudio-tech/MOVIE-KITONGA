@@ -560,31 +560,53 @@ export default function AdminPage() {
     setIsRefreshingStats(true);
     try {
       const res = await fetch("/api/views", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data?.ok && data.stats && typeof data.stats === "object") {
-        const rawStats = data.stats as Record<string, RealStatsItem>;
-        const normalized: Record<string, RealStatsItem> = {};
-        for (const [k, v] of Object.entries(rawStats)) {
-          const nk = normalizeStatKey(k);
-          if (!nk) continue;
-          normalized[k] = v;
-          normalized[nk] = v;
-        }
-        setRealStatsMap(normalized);
-        if (typeof data.storage === "string") {
-          setStatsStorage(data.storage);
-        }
+      if (!res.ok) {
         if (showNotice) {
           setNotice(
             isEn
-              ? `Stats refreshed (${data.storage || "api"}).`
-              : `Takwimu zimesasishwa (${data.storage || "api"}).`
+              ? `Could not load stats (HTTP ${res.status}).`
+              : `Imeshindwa kuvuta takwimu (HTTP ${res.status}).`
           );
         }
+        return;
       }
-    } catch {}
-    finally {
+
+      const data = await res.json();
+      const rawStats =
+        data?.stats && typeof data.stats === "object"
+          ? (data.stats as Record<string, RealStatsItem>)
+          : {};
+
+      const normalized: Record<string, RealStatsItem> = {};
+      for (const [k, v] of Object.entries(rawStats)) {
+        const nk = normalizeStatKey(k);
+        if (!nk) continue;
+        normalized[k] = v;
+        normalized[nk] = v;
+      }
+
+      setRealStatsMap(normalized);
+      if (typeof data.storage === "string") {
+        setStatsStorage(data.storage);
+      }
+
+      if (showNotice) {
+        const count = Object.keys(rawStats).length;
+        setNotice(
+          isEn
+            ? `Stats refreshed (${data.storage || "api"}, ${count} items).`
+            : `Takwimu zimesasishwa (${data.storage || "api"}, vipengele ${count}).`
+        );
+      }
+    } catch {
+      if (showNotice) {
+        setNotice(
+          isEn
+            ? "Network error while refreshing stats."
+            : "Hitilafu ya mtandao wakati wa kusasisha takwimu."
+        );
+      }
+    } finally {
       setIsRefreshingStats(false);
     }
   }
@@ -1444,7 +1466,7 @@ export default function AdminPage() {
             className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
               activeSection === "SETTINGS"
                 ? "bg-amber-500 text-black"
-                : "bg-zinc-950 text-amber-300 border border-zinc-800 hover:bg-zinc-900"
+                : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-900"
             }`}
           >
             ⚙️{" "}
