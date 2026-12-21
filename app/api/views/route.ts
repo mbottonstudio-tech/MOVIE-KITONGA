@@ -16,7 +16,7 @@ interface KVNamespaceLike {
 
 function getKV(req: NextRequest): KVNamespaceLike | undefined {
   try {
-    const ctx = getCloudflareContext({ async: false }) as {
+    const ctx = getCloudflareContext({ async: false }) as unknown as {
       env?: Record<string, unknown>;
     };
     const kv = ctx?.env?.VIEWS_KV || ctx?.env?.ENGAGEMENT_KV;
