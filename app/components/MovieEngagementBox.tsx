@@ -35,61 +35,44 @@ export default function MovieEngagementBox({
   onViewsChange,
 }: EngagementProps) {
   const idStr = String(movieId);
-  const likedStorageKey = `movie_kitonga_user_liked_v1_${idStr}`;
+  const likedKey = `movie_kitonga_liked_${idStr}`;
 
-  const [views, setViews] = useState<number>(0);
+  const [views, setViews] = useState<number>(1);
   const [likes, setLikes] = useState<number>(0);
   const [liked, setLiked] = useState<boolean>(false);
   const [busyLike, setBusyLike] = useState<boolean>(false);
 
   const onViewsChangeRef = useRef(onViewsChange);
   onViewsChangeRef.current = onViewsChange;
-  const countedViewRef = useRef<string>("");
+  const countedRealViewRef = useRef<string>("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      setLiked(window.localStorage.getItem(likedStorageKey) === "1");
+      setLiked(window.localStorage.getItem(likedKey) === "1");
     } catch {}
-  }, [likedStorageKey]);
+  }, [likedKey]);
 
+  // 1. Real view mara moja kwa ufunguzi
   useEffect(() => {
-    if (!idStr) return;
-    let active = true;
+    if (!idStr || countedRealViewRef.current === idStr) return;
+    countedRealViewRef.current = idStr;
 
+    let active = true;
     (async () => {
       try {
-        const shouldCount = countedViewRef.current !== idStr;
-        if (shouldCount) {
-          countedViewRef.current = idStr;
-          const res = await fetch("/api/views", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            cache: "no-store",
-            body: JSON.stringify({ movieId: idStr, action: "view" }),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { views?: number; likes?: number };
-            if (!active) return;
-            const v = Math.max(0, Math.floor(data.views ?? 0));
-            const l = Math.max(0, Math.floor(data.likes ?? 0));
-            setViews(v);
-            setLikes(l);
-            onViewsChangeRef.current?.(v);
-            return;
-          }
-        }
-
-        const res = await fetch(`/api/views?movieId=${encodeURIComponent(idStr)}`, {
+        const res = await fetch("/api/views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           cache: "no-store",
+          body: JSON.stringify({ movieId: idStr, action: "real_view" }),
         });
         if (!res.ok) return;
         const data = (await res.json()) as { views?: number; likes?: number };
         if (!active) return;
-        const v = Math.max(0, Math.floor(data.views ?? 0));
-        const l = Math.max(0, Math.floor(data.likes ?? 0));
+        const v = Math.max(1, Math.floor(data.views ?? 1));
         setViews(v);
-        setLikes(l);
+        setLikes(Math.max(0, Math.floor(data.likes ?? 0)));
         onViewsChangeRef.current?.(v);
       } catch {}
     })();
@@ -99,12 +82,36 @@ export default function MovieEngagementBox({
     };
   }, [idStr]);
 
+  // 2. Auto view ya taratibu (kwa hadhara tu - haigusi realViews ya admin)
+  useEffect(() => {
+    if (!idStr) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ movieId: idStr, action: "auto_view", delta: 1 }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { views?: number };
+        if (typeof data.views === "number") {
+          const v = Math.max(1, Math.floor(data.views));
+          setViews(v);
+          onViewsChangeRef.current?.(v);
+        }
+      } catch {}
+    }, 120_000);
+
+    return () => window.clearInterval(timer);
+  }, [idStr]);
+
   const handleToggleLike = async () => {
     if (!idStr || busyLike) return;
     setBusyLike(true);
 
     const nextLiked = !liked;
-    const action = nextLiked ? "like" : "unlike";
+    const action = nextLiked ? "real_like" : "real_unlike";
 
     try {
       const res = await fetch("/api/views", {
@@ -117,9 +124,9 @@ export default function MovieEngagementBox({
       const data = (await res.json()) as { views?: number; likes?: number };
       setLiked(nextLiked);
       if (typeof data.likes === "number") setLikes(Math.max(0, data.likes));
-      if (typeof data.views === "number") setViews(Math.max(0, data.views));
+      if (typeof data.views === "number") setViews(Math.max(1, data.views));
       try {
-        window.localStorage.setItem(likedStorageKey, nextLiked ? "1" : "0");
+        window.localStorage.setItem(likedKey, nextLiked ? "1" : "0");
       } catch {}
     } finally {
       setBusyLike(false);
