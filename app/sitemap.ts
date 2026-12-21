@@ -41,14 +41,20 @@ async function getMoviesFromKv(): Promise<MovieRecord[]> {
       null) as KvLike | null;
     if (!kv) return [];
 
-    // 1. Jaribu funguo za kawaida za orodha
-    for (const key of ["posts:all", "movies:all", "posts", "movies"]) {
+    // 1. Key halisi ya machapisho kwenye MOVIE_KITONGA_KV
+    for (const key of [
+      "movie_kitonga_posts_v1.json",
+      "posts:all",
+      "movies:all",
+      "posts",
+      "movies",
+    ]) {
       const raw = await kv.get(key, "json").catch(() => null);
       const parsed = extractMovies(raw);
       if (parsed.length > 0) return parsed;
     }
 
-    // 2. Soma rekodi za prefix mbalimbali
+    // 2. Fallback ya prefix
     const results: MovieRecord[] = [];
     const seenIds = new Set<string>();
 
