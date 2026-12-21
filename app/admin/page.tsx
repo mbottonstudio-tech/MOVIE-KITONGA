@@ -107,6 +107,10 @@ const DEFAULT_SETTINGS: SiteSettings = {
   customAds: [],
 };
 
+function normalizeStatKey(raw: unknown): string {
+  return String(raw ?? "").trim().toLowerCase();
+}
+
 function setPageMeta(siteName: string, description: string) {
   if (typeof document === "undefined") return;
   const cleanName = (siteName || "MOVIE KITONGA").trim();
@@ -186,8 +190,18 @@ function getPostEngagement(
   },
   realStatsMap?: Record<string, RealStatsItem>
 ): EngagementSummary {
-  const id = String(post.id ?? "").trim();
-  const serverItem = id && realStatsMap ? realStatsMap[id] : undefined;
+  const rawId = String(post.id ?? "").trim();
+  const normId = normalizeStatKey(rawId);
+
+  let serverItem: RealStatsItem | undefined;
+  if (realStatsMap) {
+    serverItem =
+      realStatsMap[rawId] ??
+      realStatsMap[normId] ??
+      Object.entries(realStatsMap).find(
+        ([k]) => normalizeStatKey(k) === normId
+      )?.[1];
+  }
 
   const views =
     serverItem && typeof serverItem.realViews === "number"
@@ -411,6 +425,8 @@ export default function AdminPage() {
 
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [realStatsMap, setRealStatsMap] = useState<Record<string, RealStatsItem>>({});
+  const [statsStorage, setStatsStorage] = useState<string>("");
+  const [isRefreshingStats, setIsRefreshingStats] = useState(false);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
     "POSTS"
@@ -458,6 +474,39 @@ export default function AdminPage() {
 
   const isEn = settings.language === "en";
 
+  async function fetchRealStats(showNotice = false) {
+    setIsRefreshingStats(true);
+    try {
+      const res = await fetch("/api/views", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && data.stats && typeof data.stats === "object") {
+        const rawStats = data.stats as Record<string, RealStatsItem>;
+        const normalized: Record<string, RealStatsItem> = {};
+        for (const [k, v] of Object.entries(rawStats)) {
+          const nk = normalizeStatKey(k);
+          if (!nk) continue;
+          normalized[k] = v;
+          normalized[nk] = v;
+        }
+        setRealStatsMap(normalized);
+        if (typeof data.storage === "string") {
+          setStatsStorage(data.storage);
+        }
+        if (showNotice) {
+          setNotice(
+            isEn
+              ? `Stats refreshed (${data.storage || "api"}).`
+              : `Takwimu zimesasishwa (${data.storage || "api"}).`
+          );
+        }
+      }
+    } catch {}
+    finally {
+      setIsRefreshingStats(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
 
@@ -481,18 +530,6 @@ export default function AdminPage() {
       loadedSettings.siteName,
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
-
-    async function fetchRealStats() {
-      try {
-        const res = await fetch("/api/views", { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!active) return;
-        if (data?.ok && data.stats && typeof data.stats === "object") {
-          setRealStatsMap(data.stats as Record<string, RealStatsItem>);
-        }
-      } catch {}
-    }
 
     async function fetchServerPosts() {
       try {
@@ -541,10 +578,12 @@ export default function AdminPage() {
       } catch {}
     }
 
-    fetchRealStats();
+    fetchRealStats(false);
     fetchServerPosts();
 
-    const statsInterval = window.setInterval(fetchRealStats, 20_000);
+    const statsInterval = window.setInterval(() => {
+      if (active) fetchRealStats(false);
+    }, 20_000);
 
     return () => {
       active = false;
@@ -1208,6 +1247,19 @@ export default function AdminPage() {
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <button
               type="button"
+              onClick={() => fetchRealStats(true)}
+              disabled={isRefreshingStats}
+              className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 font-bold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer disabled:opacity-50"
+            >
+              {isRefreshingStats
+                ? "⏳"
+                : isEn
+                ? "🔄 Refresh Stats"
+                : "🔄 Sasisha Stats"}
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleLanguage}
               className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-bold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
             >
@@ -1254,6 +1306,11 @@ export default function AdminPage() {
           <p className="text-sm font-black text-amber-400 truncate">
             {settings.siteName || "MOVIE KITONGA"}
           </p>
+          {statsStorage && (
+            <p className="text-[10px] text-zinc-400">
+              Stats storage: <span className="text-emerald-400 font-bold">{statsStorage}</span>
+            </p>
+          )}
 
           <button
             type="button"
