@@ -41,6 +41,13 @@ type AdminPost = {
   comments?: PostCommentItem[];
 };
 
+type RealStatsItem = {
+  displayViews?: number;
+  displayLikes?: number;
+  realViews?: number;
+  realLikes?: number;
+};
+
 type CustomAdItem = {
   id: string;
   title: string;
@@ -161,7 +168,8 @@ function sanitizeComments(raw: unknown): PostCommentItem[] {
       if (!text) return null;
       return {
         id: String(item.id ?? `cmt_${idx}`),
-        author: String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
+        author:
+          String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
         text,
         createdAt: String(item.createdAt ?? ""),
       };
@@ -169,16 +177,32 @@ function sanitizeComments(raw: unknown): PostCommentItem[] {
     .filter((c): c is PostCommentItem => Boolean(c));
 }
 
-function getPostEngagement(post: {
-  views?: number;
-  likes?: number;
-  comments?: PostCommentItem[] | number;
-}): EngagementSummary {
-  const views = Math.max(0, Number(post.views) || 0);
-  const likes = Math.max(0, Number(post.likes) || 0);
+function getPostEngagement(
+  post: {
+    id?: string;
+    views?: number;
+    likes?: number;
+    comments?: PostCommentItem[] | number;
+  },
+  realStatsMap?: Record<string, RealStatsItem>
+): EngagementSummary {
+  const id = String(post.id ?? "").trim();
+  const serverItem = id && realStatsMap ? realStatsMap[id] : undefined;
+
+  const views =
+    serverItem && typeof serverItem.realViews === "number"
+      ? Math.max(0, Math.floor(serverItem.realViews))
+      : Math.max(0, Number(post.views) || 0);
+
+  const likes =
+    serverItem && typeof serverItem.realLikes === "number"
+      ? Math.max(0, Math.floor(serverItem.realLikes))
+      : Math.max(0, Number(post.likes) || 0);
+
   const comments = Array.isArray(post.comments)
     ? post.comments.length
     : Math.max(0, Number(post.comments) || 0);
+
   return { views, likes, comments };
 }
 
@@ -386,6 +410,7 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState("");
 
   const [posts, setPosts] = useState<AdminPost[]>([]);
+  const [realStatsMap, setRealStatsMap] = useState<Record<string, RealStatsItem>>({});
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
     "POSTS"
@@ -457,6 +482,18 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
 
+    async function fetchRealStats() {
+      try {
+        const res = await fetch("/api/views", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active) return;
+        if (data?.ok && data.stats && typeof data.stats === "object") {
+          setRealStatsMap(data.stats as Record<string, RealStatsItem>);
+        }
+      } catch {}
+    }
+
     async function fetchServerPosts() {
       try {
         const res = await fetch("/api/posts", { cache: "no-store" });
@@ -504,9 +541,14 @@ export default function AdminPage() {
       } catch {}
     }
 
+    fetchRealStats();
     fetchServerPosts();
+
+    const statsInterval = window.setInterval(fetchRealStats, 20_000);
+
     return () => {
       active = false;
+      window.clearInterval(statsInterval);
     };
   }, []);
 
@@ -1013,11 +1055,7 @@ export default function AdminPage() {
     if (teaserPost?.id === id) {
       setTeaserPost(null);
     }
-    await syncPostsToServer(
-      updated,
-      "Chapisho limefutwa!",
-      "Post deleted!"
-    );
+    await syncPostsToServer(updated, "Chapisho limefutwa!", "Post deleted!");
   };
 
   if (!authChecked) {
@@ -1099,7 +1137,7 @@ export default function AdminPage() {
 
   const totalStats = posts.reduce(
     (acc, p) => {
-      const s = getPostEngagement(p);
+      const s = getPostEngagement(p, realStatsMap);
       return {
         views: acc.views + s.views,
         likes: acc.likes + s.likes,
@@ -1744,19 +1782,19 @@ export default function AdminPage() {
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Total Views" : "Jumla ya Views"}
+                    {isEn ? "Total Real Views" : "Jumla ya Views Halisi"}
                   </p>
                   <p className="mt-1 text-lg font-black text-amber-400">
                     {formatCompactCount(totalStats.views)}
                   </p>
                   <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Real play counts" : "Halisi (akicheza tu)"}
+                    {isEn ? "Original play counts" : "Halisi tu (si auto)"}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Total Likes" : "Jumla ya Likes"}
+                    {isEn ? "Total Real Likes" : "Jumla ya Likes Halisi"}
                   </p>
                   <p className="mt-1 text-lg font-black text-rose-400">
                     {formatCompactCount(totalStats.likes)}
@@ -1841,7 +1879,7 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   filteredPosts.map((post) => {
-                    const stats = getPostEngagement(post);
+                    const stats = getPostEngagement(post, realStatsMap);
                     const hasPlayableVideo = Boolean(
                       post.teaserUrl ||
                         post.videoUrl ||
@@ -1929,10 +1967,10 @@ export default function AdminPage() {
 
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-400">
                                 <span>
-                                  👀 {formatCompactCount(stats.views)} views
+                                  👀 {formatCompactCount(stats.views)} real views
                                 </span>
                                 <span>
-                                  ❤️ {formatCompactCount(stats.likes)} likes
+                                  ❤️ {formatCompactCount(stats.likes)} real likes
                                 </span>
                                 <span>
                                   💬 {formatCompactCount(stats.comments)}{" "}
@@ -2236,10 +2274,8 @@ export default function AdminPage() {
 
               {posterFileName && (
                 <p className="text-[11px] text-emerald-400">
-                  {isEn
-                    ? "Selected image"
-                    : "Faili la picha lililochaguliwa"}
-                  : {posterFileName}
+                  {isEn ? "Selected image" : "Faili la picha lililochaguliwa"}:{" "}
+                  {posterFileName}
                 </p>
               )}
 
@@ -2405,9 +2441,7 @@ export default function AdminPage() {
                           onChange={(e) =>
                             handleEpisodeChange(ep.id, "title", e.target.value)
                           }
-                          placeholder={
-                            isEn ? `Episode ${idx + 1}` : `Episode ${idx + 1}`
-                          }
+                          placeholder={`Episode ${idx + 1}`}
                           className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                         <input
@@ -2518,9 +2552,7 @@ export default function AdminPage() {
                               onClick={() => handleApplyPackToMatchingEpisodes(ep)}
                               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer shrink-0"
                             >
-                              {isEn
-                                ? "Sync to Group"
-                                : "Sawazisha Kundi"}
+                              {isEn ? "Sync to Group" : "Sawazisha Kundi"}
                             </button>
                           </div>
                         </div>
