@@ -70,6 +70,7 @@ type SiteSettings = {
   adsenseSlotId: string;
   customAdsEnabled: boolean;
   customAds: CustomAdItem[];
+  updatedAt?: number;
 };
 
 type EngagementSummary = {
@@ -105,6 +106,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   adsenseSlotId: "",
   customAdsEnabled: true,
   customAds: [],
+  updatedAt: 0,
 };
 
 function normalizeStatKey(raw: unknown): string {
@@ -393,18 +395,49 @@ function saveAllPosts(posts: AdminPost[]) {
   }
 }
 
+function sanitizeSettings(raw: unknown): SiteSettings {
+  const parsed = (raw && typeof raw === "object" ? raw : {}) as Partial<SiteSettings>;
+  const ads = Array.isArray(parsed.customAds)
+    ? parsed.customAds
+        .map((a, i) => {
+          const item = (a && typeof a === "object" ? a : {}) as Partial<CustomAdItem>;
+          const placement: CustomAdItem["placement"] =
+            item.placement === "HEADER" || item.placement === "FOOTER"
+              ? item.placement
+              : "BELOW_PLAYER";
+          const img = String(item.imageUrl || "");
+          return {
+            id: String(item.id || `ad_${i}`),
+            title: String(item.title || "").trim(),
+            imageUrl: isBlobUrl(img) ? "" : img,
+            clickUrl: String(item.clickUrl || "").trim(),
+            placement,
+            active: item.active !== false,
+          };
+        })
+        .filter((a) => a.title)
+    : [];
+
+  const logo = String(parsed.siteLogo || "");
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...parsed,
+    siteName: String(parsed.siteName || DEFAULT_SETTINGS.siteName),
+    tagline: String(parsed.tagline || DEFAULT_SETTINGS.tagline),
+    siteLogo: isBlobUrl(logo) ? "" : logo,
+    language: parsed.language === "en" ? "en" : "sw",
+    customAds: ads,
+    updatedAt: Number(parsed.updatedAt) || 0,
+  };
+}
+
 function loadSettings(): SiteSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      language: parsed.language === "en" ? "en" : "sw",
-      customAds: Array.isArray(parsed.customAds) ? parsed.customAds : [],
-    };
+    return sanitizeSettings(JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -474,6 +507,55 @@ export default function AdminPage() {
 
   const isEn = settings.language === "en";
 
+  async function syncSettingsToWorld(
+    nextSettings: SiteSettings,
+    msgSw?: string,
+    msgEn?: string
+  ) {
+    const stamped: SiteSettings = {
+      ...sanitizeSettings(nextSettings),
+      updatedAt: Date.now(),
+    };
+    setSettings(stamped);
+    saveSettings(stamped);
+    setPageMeta(
+      stamped.siteName,
+      "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
+    );
+
+    setIsSaving(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: stamped }),
+      });
+      if (!res.ok) {
+        setNotice(
+          isEn
+            ? `Settings saved locally; /api/settings returned HTTP ${res.status}.`
+            : `Mipangilio imehifadhiwa kwenye kifaa; /api/settings imerudisha HTTP ${res.status}.`
+        );
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      const where = data?.storage ? ` (${data.storage})` : "";
+      if (msgSw || msgEn) {
+        setNotice((isEn ? msgEn : msgSw) + where);
+      }
+    } catch {
+      if (msgSw || msgEn) {
+        setNotice(
+          isEn
+            ? "Saved locally; could not reach /api/settings for world sync."
+            : "Imehifadhiwa kwenye kifaa; imeshindwa kufika /api/settings kwa dunia nzima."
+        );
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
   async function fetchRealStats(showNotice = false) {
     setIsRefreshingStats(true);
     try {
@@ -531,6 +613,28 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
 
+    async function fetchWorldSettings() {
+      try {
+        const res = await fetch("/api/settings", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const serverSettings = data?.settings ?? data;
+        if (!active || !serverSettings || typeof serverSettings !== "object") return;
+
+        const cleanServer = sanitizeSettings(serverSettings);
+        const merged: SiteSettings = {
+          ...loadedSettings,
+          ...cleanServer,
+          customAds:
+            cleanServer.customAds.length > 0
+              ? cleanServer.customAds
+              : loadedSettings.customAds,
+        };
+        setSettings(merged);
+        saveSettings(merged);
+      } catch {}
+    }
+
     async function fetchServerPosts() {
       try {
         const res = await fetch("/api/posts", { cache: "no-store" });
@@ -555,29 +659,30 @@ export default function AdminPage() {
           )
         );
 
-        const mergedPosts = mergeAdminPosts(cleanServerPosts, localLoaded);
+        const hasSynced = localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
 
-        if (mergedPosts.length > 0) {
-          setPosts(mergedPosts);
-          saveAllPosts(mergedPosts);
+        if (cleanServerPosts.length > 0 || hasSynced) {
+          setPosts(cleanServerPosts);
+          saveAllPosts(cleanServerPosts);
           try {
             localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
           } catch {}
-
-          if (mergedPosts.length > cleanServerPosts.length) {
-            await fetch("/api/posts", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ posts: mergedPosts }),
-            });
-          }
-        } else if (data?.persistent === true) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+        } else if (localLoaded.length > 0) {
+          setPosts(localLoaded);
+          saveAllPosts(localLoaded);
+          await fetch("/api/posts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ posts: localLoaded }),
+          });
+          try {
+            localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
+          } catch {}
         }
       } catch {}
     }
 
+    fetchWorldSettings();
     fetchRealStats(false);
     fetchServerPosts();
 
@@ -678,15 +783,13 @@ export default function AdminPage() {
     setAuthError("");
   };
 
-  const handleToggleLanguage = () => {
+  const handleToggleLanguage = async () => {
     const nextLang: "sw" | "en" = settings.language === "sw" ? "en" : "sw";
     const next = { ...settings, language: nextLang };
-    setSettings(next);
-    saveSettings(next);
-    setNotice(
-      nextLang === "en"
-        ? "Language switched to English."
-        : "Lugha imebadilishwa kuwa Kiswahili."
+    await syncSettingsToWorld(
+      next,
+      "Lugha imebadilishwa kuwa Kiswahili (dunia nzima).",
+      "Language switched to English (worldwide)."
     );
   };
 
@@ -721,7 +824,7 @@ export default function AdminPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleAddCustomAd = () => {
+  const handleAddCustomAd = async () => {
     if (!newAdTitle.trim()) {
       setNotice(
         isEn ? "Please enter ad title." : "Tafadhali weka jina la tangazo."
@@ -731,7 +834,7 @@ export default function AdminPage() {
     const item: CustomAdItem = {
       id: `ad_${Date.now()}`,
       title: newAdTitle.trim(),
-      imageUrl: newAdImageUrl.trim(),
+      imageUrl: isBlobUrl(newAdImageUrl) ? "" : newAdImageUrl.trim(),
       clickUrl: newAdClickUrl.trim(),
       placement: newAdPlacement,
       active: true,
@@ -740,49 +843,48 @@ export default function AdminPage() {
       ...settings,
       customAds: [item, ...settings.customAds],
     };
-    setSettings(next);
-    saveSettings(next);
     setNewAdTitle("");
     setNewAdImageUrl("");
     setNewAdClickUrl("");
-    setNotice(
-      isEn
-        ? "Custom ad added. Click Save Settings to keep all settings."
-        : "Tangazo binafsi limeongezwa."
+    await syncSettingsToWorld(
+      next,
+      "Tangazo binafsi limeongezwa na kusawazishwa dunia nzima.",
+      "Custom ad added and synced worldwide."
     );
   };
 
-  const handleToggleAdActive = (id: string) => {
+  const handleToggleAdActive = async (id: string) => {
     const next = {
       ...settings,
       customAds: settings.customAds.map((a) =>
         a.id === id ? { ...a, active: !a.active } : a
       ),
     };
-    setSettings(next);
-    saveSettings(next);
+    await syncSettingsToWorld(
+      next,
+      "Hali ya tangazo imesasishwa.",
+      "Ad status updated."
+    );
   };
 
-  const handleDeleteCustomAd = (id: string) => {
+  const handleDeleteCustomAd = async (id: string) => {
     const next = {
       ...settings,
       customAds: settings.customAds.filter((a) => a.id !== id),
     };
-    setSettings(next);
-    saveSettings(next);
+    await syncSettingsToWorld(
+      next,
+      "Tangazo limefutwa.",
+      "Ad deleted."
+    );
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveSettings(settings);
-    setPageMeta(
-      settings.siteName,
-      "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
-    );
-    setNotice(
-      isEn
-        ? "All website, domain, hosting, AdSense, custom ads, and language settings saved!"
-        : "Mipangilio yote ya website, domain, hosting, AdSense, matangazo binafsi na lugha imehifadhiwa!"
+    await syncSettingsToWorld(
+      settings,
+      "Mipangilio yote imehifadhiwa na kusawazishwa dunia nzima!",
+      "All website, domain, hosting, AdSense, custom ads, and language settings saved worldwide!"
     );
   };
 
@@ -1308,7 +1410,8 @@ export default function AdminPage() {
           </p>
           {statsStorage && (
             <p className="text-[10px] text-zinc-400">
-              Stats storage: <span className="text-emerald-400 font-bold">{statsStorage}</span>
+              Stats storage:{" "}
+              <span className="text-emerald-400 font-bold">{statsStorage}</span>
             </p>
           )}
 
