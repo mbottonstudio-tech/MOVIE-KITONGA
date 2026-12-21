@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 interface EngagementRecord {
   realViews: number;
@@ -8,15 +9,39 @@ interface EngagementRecord {
   postedAt?: number;
 }
 
-function getKV(req: NextRequest) {
+interface KVNamespaceLike {
+  get: (key: string, type?: "json" | "text") => Promise<EngagementRecord | string | null>;
+  put: (key: string, value: string, opts?: { expirationTtl?: number }) => Promise<void>;
+}
+
+function getKV(req: NextRequest): KVNamespaceLike | undefined {
+  try {
+    const ctx = getCloudflareContext({ async: false }) as {
+      env?: Record<string, unknown>;
+    };
+    const kv = ctx?.env?.VIEWS_KV || ctx?.env?.ENGAGEMENT_KV;
+    if (kv) return kv as KVNamespaceLike;
+  } catch {}
+
   const env = (req as unknown as { env?: Record<string, unknown> }).env;
   const g = globalThis as unknown as Record<string, unknown>;
   return (env?.VIEWS_KV || env?.ENGAGEMENT_KV || g?.VIEWS_KV) as
-    | {
-        get: (key: string, type?: "json") => Promise<EngagementRecord | null>;
-        put: (key: string, value: string, opts?: { expirationTtl?: number }) => Promise<void>;
-      }
+    | KVNamespaceLike
     | undefined;
+}
+
+function normalizeRecord(raw: unknown): EngagementRecord {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Partial<EngagementRecord>;
+  return {
+    realViews: Math.max(0, Number(obj.realViews ?? 0) || 0),
+    realLikes: Math.max(0, Number(obj.realLikes ?? 0) || 0),
+    autoViews: Math.max(0, Number(obj.autoViews ?? 0) || 0),
+    autoLikes: Math.max(0, Number(obj.autoLikes ?? 0) || 0),
+    postedAt:
+      typeof obj.postedAt === "number" && Number.isFinite(obj.postedAt)
+        ? obj.postedAt
+        : undefined,
+  };
 }
 
 export async function GET(req: NextRequest) {
@@ -37,20 +62,19 @@ export async function GET(req: NextRequest) {
 
   const kv = getKV(req);
   const key = `eng:${movieId}`;
-  const stored = kv ? await kv.get(key, "json") : null;
-
-  const realViews = Math.max(0, Number(stored?.realViews ?? 0) || 0);
-  const realLikes = Math.max(0, Number(stored?.realLikes ?? 0) || 0);
-  const autoViews = Math.max(0, Number(stored?.autoViews ?? 0) || 0);
-  const autoLikes = Math.max(0, Number(stored?.autoLikes ?? 0) || 0);
+  const raw = kv ? await kv.get(key, "json") : null;
+  const stored =
+    typeof raw === "string"
+      ? normalizeRecord(JSON.parse(raw || "{}"))
+      : normalizeRecord(raw);
 
   return NextResponse.json({
-    views: realViews + autoViews,
-    likes: realLikes + autoLikes,
-    realViews,
-    realLikes,
-    autoViews,
-    autoLikes,
+    views: stored.realViews + stored.autoViews,
+    likes: stored.realLikes + stored.autoLikes,
+    realViews: stored.realViews,
+    realLikes: stored.realLikes,
+    autoViews: stored.autoViews,
+    autoLikes: stored.autoLikes,
   });
 }
 
@@ -58,8 +82,9 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     movieId?: string;
     visitorKey?: string;
-    action?: "real_view" | "real_like" | "auto_view" | "auto_like";
+    action?: "real_view" | "real_like" | "real_unlike" | "auto_view" | "auto_like";
     delta?: number;
+    postedAt?: number;
   };
 
   const movieId = String(body.movieId || "").trim().toLowerCase();
@@ -69,36 +94,36 @@ export async function POST(req: NextRequest) {
 
   const kv = getKV(req);
   const key = `eng:${movieId}`;
-  const current = (kv ? await kv.get(key, "json") : null) || {
-    realViews: 0,
-    realLikes: 0,
-    autoViews: 0,
-    autoLikes: 0,
-  };
+  const raw = kv ? await kv.get(key, "json") : null;
+  const current =
+    typeof raw === "string"
+      ? normalizeRecord(JSON.parse(raw || "{}"))
+      : normalizeRecord(raw);
 
   const next: EngagementRecord = {
-    realViews: Math.max(0, Number(current.realViews ?? 0) || 0),
-    realLikes: Math.max(0, Number(current.realLikes ?? 0) || 0),
-    autoViews: Math.max(0, Number(current.autoViews ?? 0) || 0),
-    autoLikes: Math.max(0, Number(current.autoLikes ?? 0) || 0),
-    postedAt: current.postedAt,
+    ...current,
+    postedAt:
+      current.postedAt ??
+      (Number.isFinite(Number(body.postedAt)) && Number(body.postedAt) > 0
+        ? Number(body.postedAt)
+        : undefined),
   };
 
   const delta = Math.max(1, Math.min(5, Number(body.delta ?? 1) || 1));
 
   if (body.action === "real_view") {
-    const vKey = body.visitorKey
-      ? `seen:${movieId}:${body.visitorKey}`
-      : "";
-    const alreadySeen = kv && vKey ? await kv.get(vKey) : null;
+    const vKey = body.visitorKey ? `seen:${movieId}:${body.visitorKey}` : "";
+    const alreadySeen = kv && vKey ? await kv.get(vKey, "text") : null;
     if (!alreadySeen) {
       next.realViews += 1;
       if (kv && vKey) {
-        await kv.put(vKey, "1", { expirationTtl: 1800 }); // dakika 30
+        await kv.put(vKey, "1", { expirationTtl: 1800 });
       }
     }
   } else if (body.action === "real_like") {
     next.realLikes += 1;
+  } else if (body.action === "real_unlike") {
+    next.realLikes = Math.max(0, next.realLikes - 1);
   } else if (body.action === "auto_view") {
     next.autoViews += delta;
   } else if (body.action === "auto_like") {
@@ -116,5 +141,6 @@ export async function POST(req: NextRequest) {
     realLikes: next.realLikes,
     autoViews: next.autoViews,
     autoLikes: next.autoLikes,
+    kvConnected: Boolean(kv),
   });
 }
