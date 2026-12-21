@@ -34,7 +34,11 @@ async function getMoviesFromKv(): Promise<MovieRecord[]> {
   try {
     const ctx = await getCloudflareContext({ async: true });
     const env = ctx.env as Record<string, unknown>;
-    const kv = (env.POSTS_KV || env.VIEWS_KV || env.KV || null) as KvLike | null;
+    const kv = (env.MOVIE_KITONGA_KV ||
+      env.POSTS_KV ||
+      env.VIEWS_KV ||
+      env.KV ||
+      null) as KvLike | null;
     if (!kv) return [];
 
     // 1. Jaribu funguo za kawaida za orodha
@@ -44,13 +48,23 @@ async function getMoviesFromKv(): Promise<MovieRecord[]> {
       if (parsed.length > 0) return parsed;
     }
 
-    // 2. Vinginevyo soma rekodi za post:/movie:
-    const listed = await kv.list({ prefix: "post:" }).catch(() => ({ keys: [] }));
+    // 2. Soma rekodi za prefix mbalimbali
     const results: MovieRecord[] = [];
-    for (const k of listed.keys) {
-      const item = (await kv.get(k.name, "json").catch(() => null)) as MovieRecord | null;
-      if (item && item.title) results.push(item);
+    const seenIds = new Set<string>();
+
+    for (const prefix of ["post:", "posts:", "movie:", "movies:"]) {
+      const listed = await kv.list({ prefix }).catch(() => ({ keys: [] }));
+      for (const k of listed.keys) {
+        const item = (await kv.get(k.name, "json").catch(() => null)) as MovieRecord | null;
+        if (!item || !item.title) continue;
+        const dedupeKey = String(item.id ?? k.name);
+        if (seenIds.has(dedupeKey)) continue;
+        seenIds.add(dedupeKey);
+        results.push(item);
+      }
+      if (results.length > 0) return results;
     }
+
     return results;
   } catch {
     return [];
