@@ -264,22 +264,18 @@ function formatShortCount(num: number): string {
   return String(n);
 }
 
+// Auto/base views zinaanza 1 (halisi)
 function getBaseMovieViews(
-  idStr: string,
-  title: string,
-  category?: string
+  _idStr: string,
+  _title: string,
+  _category?: string
 ): number {
-  const seedText = `${idStr}:${title}:${category || ""}`;
-  let hash = 0;
-  for (let i = 0; i < seedText.length; i++) {
-    hash = (hash * 31 + seedText.charCodeAt(i)) % 1_000_000_007;
-  }
-  return 1200 + (hash % 18500);
+  return 1;
 }
 
-function getBaseMovieLikes(movie: MovieItem): number {
-  const views = getBaseMovieViews(String(movie.id), movie.title, movie.category);
-  return Math.max(45, Math.round(views * 0.14));
+// Likes za mwanzo zinaanza 0
+function getBaseMovieLikes(_movie: MovieItem): number {
+  return 0;
 }
 
 function readEngagementStorage(movie: MovieItem): EngagementRecord {
@@ -295,20 +291,18 @@ function readEngagementStorage(movie: MovieItem): EngagementRecord {
     const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
     if (!raw) return { views: baseViews, likes: baseLikes, liked: false };
     const parsed = JSON.parse(raw);
-    const rawExtraViews =
+    const extraViews =
       typeof parsed?.views === "number" && Number.isFinite(parsed.views)
         ? Math.max(0, Math.floor(parsed.views))
         : 0;
-    const safeExtraViews = rawExtraViews > 5000 ? rawExtraViews % 500 : rawExtraViews;
-
-    const rawExtraLikes =
+    const extraLikes =
       typeof parsed?.likes === "number" && Number.isFinite(parsed.likes)
         ? Math.max(0, Math.floor(parsed.likes))
         : 0;
 
     return {
-      views: baseViews + safeExtraViews,
-      likes: baseLikes + rawExtraLikes,
+      views: Math.max(baseViews, extraViews),
+      likes: Math.max(baseLikes, extraLikes),
       liked: Boolean(parsed?.liked),
     };
   } catch {
@@ -318,8 +312,8 @@ function readEngagementStorage(movie: MovieItem): EngagementRecord {
 
 function writeEngagementStorage(
   movieId: string | number,
-  extraViews: number,
-  extraLikes: number,
+  views: number,
+  likes: number,
   liked: boolean
 ) {
   if (typeof window === "undefined") return;
@@ -327,8 +321,8 @@ function writeEngagementStorage(
     localStorage.setItem(
       `movie_kitonga_engagement_${String(movieId)}`,
       JSON.stringify({
-        views: Math.max(0, Math.floor(extraViews)),
-        likes: Math.max(0, Math.floor(extraLikes)),
+        views: Math.max(1, Math.floor(views)),
+        likes: Math.max(0, Math.floor(likes)),
         liked,
       })
     );
@@ -393,7 +387,7 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
 }
 
 function getSyncedMovieViews(movie: MovieItem): number {
-  return readEngagementStorage(movie).views;
+  return Math.max(1, readEngagementStorage(movie).views);
 }
 
 const DEFAULT_SETTINGS: SiteSettings = {
@@ -1114,8 +1108,8 @@ export default function HomePage() {
               ? remote.realLikes
               : 0;
 
-          nextViews[key] = Math.max(rec.views, remoteViews);
-          nextLikes[key] = Math.max(rec.likes, remoteLikes);
+          nextViews[key] = remoteViews > 0 ? remoteViews : Math.max(1, rec.views);
+          nextLikes[key] = remoteLikes > 0 ? remoteLikes : rec.likes;
           if (rec.liked) nextLiked.push(key);
         }
 
@@ -1219,8 +1213,8 @@ export default function HomePage() {
             const currentViews = prevViews[idStr] ?? baseViews;
             writeEngagementStorage(
               idStr,
-              currentViews - baseViews,
-              nextTotal - baseLikes,
+              currentViews,
+              nextTotal,
               !currentlyLiked
             );
             return prevViews;
@@ -1254,12 +1248,7 @@ export default function HomePage() {
         setLikesMap((prevLikes) => {
           const currentLikes = prevLikes[idStr] ?? baseLikes;
           const isLiked = likedIds.includes(idStr);
-          writeEngagementStorage(
-            idStr,
-            nextViews - baseViews,
-            currentLikes - baseLikes,
-            isLiked
-          );
+          writeEngagementStorage(idStr, nextViews, currentLikes, isLiked);
           return prevLikes;
         });
 
