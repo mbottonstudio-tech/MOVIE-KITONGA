@@ -9,7 +9,64 @@ export interface EngagementStats {
 
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const VIEWED_SESSION_PREFIX = "mk_viewed_";
+const AUTO_EPOCH_PREFIX = "mk_auto_epoch_v1_";
 const SEEN_COOLDOWN_MS = 30 * 60 * 1000;
+
+function hashString(input: string): number {
+  let hash = 0;
+  for (let i = 0; i < input.length; i++) {
+    hash = (hash * 31 + input.charCodeAt(i)) % 1_000_000_007;
+  }
+  return Math.abs(hash);
+}
+
+/**
+ * Kasi ya kipekee kwa kila video:
+ * - viewIntervalMs: kila baada ya sekunde ngapi autoView 1 inaongezeka (mf. 22s - 95s)
+ * - likeEveryViews: kila baada ya views ngapi autoLike 1 inaongezeka (mf. 5 - 13)
+ */
+export function getMovieAutoProfile(movieId: string): {
+  viewIntervalMs: number;
+  likeEveryViews: number;
+} {
+  const cleanId = String(movieId || "").trim().toLowerCase() || "default";
+  const h = hashString(cleanId);
+  const viewIntervalSeconds = 22 + (h % 74); // 22s .. 95s
+  const likeEveryViews = 5 + ((h >> 4) % 9); // 5 .. 13
+  return {
+    viewIntervalMs: viewIntervalSeconds * 1000,
+    likeEveryViews,
+  };
+}
+
+function getAutoEpochMs(movieId: string): number {
+  if (typeof window === "undefined") return Date.now();
+  const key = `${AUTO_EPOCH_PREFIX}${movieId}`;
+  const existing = Number(window.localStorage.getItem(key) || "0");
+  if (Number.isFinite(existing) && existing > 0) {
+    return existing;
+  }
+  const now = Date.now();
+  window.localStorage.setItem(key, String(now));
+  return now;
+}
+
+export function computeAutoGrowth(
+  movieId: string,
+  nowMs = Date.now()
+): { autoViews: number; autoLikes: number; nextTickMs: number } {
+  const id = String(movieId || "").trim().toLowerCase();
+  const { viewIntervalMs, likeEveryViews } = getMovieAutoProfile(id);
+  const epochMs = getAutoEpochMs(id);
+  const elapsedMs = Math.max(0, nowMs - epochMs);
+
+  // Huwa inaanzia 1 view (si elfu nyingi) na kupanda taratibu kulingana na speed ya video
+  const autoViews = 1 + Math.floor(elapsedMs / viewIntervalMs);
+  const autoLikes = Math.floor(Math.max(0, autoViews - 1) / likeEveryViews);
+  const nextTickMs = viewIntervalMs - (elapsedMs % viewIntervalMs);
+
+  return { autoViews, autoLikes, nextTickMs };
+}
 
 function getVisitorKey(): string {
   if (typeof window === "undefined") return "";
@@ -25,15 +82,31 @@ function getVisitorKey(): string {
 }
 
 function normalizeStats(
+  movieId: string,
   data: Partial<EngagementStats> | null | undefined
 ): EngagementStats {
   const realViews = Math.max(0, Number(data?.realViews ?? 0) || 0);
   const realLikes = Math.max(0, Number(data?.realLikes ?? 0) || 0);
-  const autoViews = Math.max(0, Number(data?.autoViews ?? 0) || 0);
-  const autoLikes = Math.max(0, Number(data?.autoLikes ?? 0) || 0);
+  const localAuto = computeAutoGrowth(movieId);
+
+  const serverAutoViews = Math.max(0, Number(data?.autoViews ?? 0) || 0);
+  const serverAutoLikes = Math.max(0, Number(data?.autoLikes ?? 0) || 0);
+
+  const autoViews = Math.max(localAuto.autoViews, serverAutoViews);
+  const autoLikes = Math.max(localAuto.autoLikes, serverAutoLikes);
+
+  const totalViews = Math.max(
+    realViews + autoViews,
+    Number(data?.views ?? 0) || 0
+  );
+  const totalLikes = Math.max(
+    realLikes + autoLikes,
+    Number(data?.likes ?? 0) || 0
+  );
+
   return {
-    views: Math.max(realViews + autoViews, Number(data?.views ?? 0) || 0),
-    likes: Math.max(realLikes + autoLikes, Number(data?.likes ?? 0) || 0),
+    views: totalViews,
+    likes: totalLikes,
     realViews,
     realLikes,
     autoViews,
@@ -51,10 +124,10 @@ export async function fetchEngagementStats(
     const res = await fetch(`/api/views?movieId=${encodeURIComponent(id)}`, {
       cache: "no-store",
     });
-    if (!res.ok) return null;
-    return normalizeStats((await res.json()) as Partial<EngagementStats>);
+    if (!res.ok) return normalizeStats(id, null);
+    return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
   } catch {
-    return null;
+    return normalizeStats(id, null);
   }
 }
 
@@ -81,11 +154,11 @@ export async function recordRealView(
       }),
       cache: "no-store",
     });
-    if (!res.ok) return null;
+    if (!res.ok) return normalizeStats(id, null);
     window.sessionStorage.setItem(seenKey, String(Date.now()));
-    return normalizeStats((await res.json()) as Partial<EngagementStats>);
+    return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
   } catch {
-    return null;
+    return normalizeStats(id, null);
   }
 }
 
@@ -96,9 +169,8 @@ export async function recordRealLike(
   if (!id || typeof window === "undefined") return null;
 
   const likedKey = `mk_liked_${id}`;
-  if (window.localStorage.getItem(likedKey) === "1") {
-    return fetchEngagementStats(id);
-  }
+  const alreadyLiked = window.localStorage.getItem(likedKey) === "1";
+  const action = alreadyLiked ? "real_unlike" : "real_like";
 
   try {
     const res = await fetch("/api/views", {
@@ -107,14 +179,18 @@ export async function recordRealLike(
       body: JSON.stringify({
         movieId: id,
         visitorKey: getVisitorKey(),
-        action: "real_like",
+        action,
       }),
       cache: "no-store",
     });
-    if (!res.ok) return null;
-    window.localStorage.setItem(likedKey, "1");
-    return normalizeStats((await res.json()) as Partial<EngagementStats>);
+    if (!res.ok) return normalizeStats(id, null);
+    if (alreadyLiked) {
+      window.localStorage.removeItem(likedKey);
+    } else {
+      window.localStorage.setItem(likedKey, "1");
+    }
+    return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
   } catch {
-    return null;
+    return normalizeStats(id, null);
   }
 }
