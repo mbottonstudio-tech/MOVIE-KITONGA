@@ -9,7 +9,6 @@ export interface EngagementStats {
 
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const VIEWED_SESSION_PREFIX = "mk_viewed_";
-const AUTO_EPOCH_PREFIX = "mk_auto_epoch_v1_";
 const SEEN_COOLDOWN_MS = 30 * 60 * 1000;
 
 function hashString(input: string): number {
@@ -34,30 +33,17 @@ export function getMovieAutoProfile(movieId: string): {
   };
 }
 
-function getAutoEpochMs(movieId: string): number {
-  if (typeof window === "undefined") return Date.now();
-  const key = `${AUTO_EPOCH_PREFIX}${movieId}`;
-  const existing = Number(window.localStorage.getItem(key) || "0");
-  if (Number.isFinite(existing) && existing > 0) {
-    return existing;
-  }
-  const now = Date.now();
-  window.localStorage.setItem(key, String(now));
-  return now;
-}
-
 export function computeAutoGrowth(
   movieId: string,
-  nowMs = Date.now()
+  elapsedMs = 0
 ): { autoViews: number; autoLikes: number; nextTickMs: number } {
   const id = String(movieId || "").trim().toLowerCase();
   const { viewIntervalMs, likeEveryViews } = getMovieAutoProfile(id);
-  const epochMs = getAutoEpochMs(id);
-  const elapsedMs = Math.max(0, nowMs - epochMs);
+  const safeElapsed = Math.max(0, elapsedMs);
 
-  const autoViews = 1 + Math.floor(elapsedMs / viewIntervalMs);
+  const autoViews = 1 + Math.floor(safeElapsed / viewIntervalMs);
   const autoLikes = Math.floor(Math.max(0, autoViews - 1) / likeEveryViews);
-  const nextTickMs = viewIntervalMs - (elapsedMs % viewIntervalMs);
+  const nextTickMs = viewIntervalMs - (safeElapsed % viewIntervalMs);
 
   return { autoViews, autoLikes, nextTickMs };
 }
@@ -81,13 +67,17 @@ function normalizeStats(
 ): EngagementStats {
   const realViews = Math.max(0, Number(data?.realViews ?? 0) || 0);
   const realLikes = Math.max(0, Number(data?.realLikes ?? 0) || 0);
-  const localAuto = computeAutoGrowth(movieId);
 
-  const serverAutoViews = Math.max(0, Number(data?.autoViews ?? 0) || 0);
-  const serverAutoLikes = Math.max(0, Number(data?.autoLikes ?? 0) || 0);
+  const hasServerAuto =
+    typeof data?.autoViews === "number" || typeof data?.autoLikes === "number";
+  const fallbackAuto = computeAutoGrowth(movieId, 0);
 
-  const autoViews = Math.max(localAuto.autoViews, serverAutoViews);
-  const autoLikes = Math.max(localAuto.autoLikes, serverAutoLikes);
+  const autoViews = hasServerAuto
+    ? Math.max(1, Number(data?.autoViews ?? 1) || 1)
+    : fallbackAuto.autoViews;
+  const autoLikes = hasServerAuto
+    ? Math.max(0, Number(data?.autoLikes ?? 0) || 0)
+    : fallbackAuto.autoLikes;
 
   const totalViews = Math.max(
     realViews + autoViews,
