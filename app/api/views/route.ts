@@ -31,6 +31,10 @@ type R2Like = {
   ) => Promise<unknown>;
 };
 
+function normalizeId(raw: unknown): string {
+  return String(raw ?? "").trim().toLowerCase();
+}
+
 async function getBindings() {
   let env: Record<string, unknown> = {};
   try {
@@ -56,20 +60,20 @@ function normalizeMap(raw: unknown): StatsMap {
   if (!raw || typeof raw !== "object") return {};
   const out: StatsMap = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (v && typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      out[k] = {
-        displayViews: Math.max(1, Math.floor(Number(o.displayViews ?? o.views ?? 1) || 1)),
-        displayLikes: Math.max(0, Math.floor(Number(o.displayLikes ?? o.likes ?? 0) || 0)),
-        realViews: Math.max(0, Math.floor(Number(o.realViews ?? 0) || 0)),
-        realLikes: Math.max(0, Math.floor(Number(o.realLikes ?? 0) || 0)),
-      };
-    }
+    const normKey = normalizeId(k);
+    if (!normKey || !v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    out[normKey] = {
+      displayViews: Math.max(1, Math.floor(Number(o.displayViews ?? o.views ?? 1) || 1)),
+      displayLikes: Math.max(0, Math.floor(Number(o.displayLikes ?? o.likes ?? 0) || 0)),
+      realViews: Math.max(0, Math.floor(Number(o.realViews ?? 0) || 0)),
+      realLikes: Math.max(0, Math.floor(Number(o.realLikes ?? 0) || 0)),
+    };
   }
   return out;
 }
 
-async function readStats(): Promise<StatsMap> {
+async function readStats(): Promise<{ map: StatsMap; storage: "kv" | "r2" | "memory" }> {
   const { kv, r2 } = await getBindings();
   if (kv?.get) {
     try {
@@ -77,8 +81,9 @@ async function readStats(): Promise<StatsMap> {
       if (data) {
         const clean = normalizeMap(data);
         Object.assign(memoryStats, clean);
-        return { ...memoryStats };
+        return { map: { ...memoryStats }, storage: "kv" };
       }
+      return { map: { ...memoryStats }, storage: "kv" };
     } catch {}
   }
   if (r2?.get) {
@@ -88,39 +93,43 @@ async function readStats(): Promise<StatsMap> {
         const data = await obj.json<unknown>();
         const clean = normalizeMap(data);
         Object.assign(memoryStats, clean);
-        return { ...memoryStats };
+        return { map: { ...memoryStats }, storage: "r2" };
       }
+      return { map: { ...memoryStats }, storage: "r2" };
     } catch {}
   }
-  return { ...memoryStats };
+  return { map: { ...memoryStats }, storage: "memory" };
 }
 
-async function writeStats(map: StatsMap) {
+async function writeStats(map: StatsMap): Promise<"kv" | "r2" | "memory"> {
   Object.assign(memoryStats, map);
   const { kv, r2 } = await getBindings();
   const raw = JSON.stringify(map);
   if (kv?.put) {
     await kv.put(STATS_KEY, raw);
-    return;
+    return "kv";
   }
   if (r2?.put) {
     await r2.put(STATS_KEY, raw, {
       httpMetadata: { contentType: "application/json" },
     });
+    return "r2";
   }
+  return "memory";
 }
 
 export async function GET(req: Request) {
-  const id = new URL(req.url).searchParams.get("movieId")?.trim();
-  const map = await readStats();
+  const id = normalizeId(new URL(req.url).searchParams.get("movieId"));
+  const { map, storage } = await readStats();
 
   if (!id) {
-    return NextResponse.json({ ok: true, stats: map });
+    return NextResponse.json({ ok: true, storage, stats: map });
   }
 
   const cur = map[id] ?? emptyStats();
   return NextResponse.json({
     ok: true,
+    storage,
     movieId: id,
     views: cur.displayViews,
     likes: cur.displayLikes,
@@ -136,14 +145,14 @@ export async function POST(req: Request) {
     delta?: number;
   };
 
-  const id = String(body.movieId ?? "").trim();
+  const id = normalizeId(body.movieId);
   const action = body.action;
   if (!id || !action) {
     return NextResponse.json({ ok: false, error: "Missing movieId or action" }, { status: 400 });
   }
 
   const delta = Math.max(1, Math.min(3, Math.floor(body.delta ?? 1)));
-  const map = await readStats();
+  const { map } = await readStats();
   const cur: MovieStats = { ...(map[id] ?? emptyStats()) };
 
   if (action === "real_view") {
@@ -156,18 +165,19 @@ export async function POST(req: Request) {
     cur.realLikes = Math.max(0, cur.realLikes - 1);
     cur.displayLikes = Math.max(0, cur.displayLikes - 1);
   } else if (action === "auto_view") {
-    cur.displayViews += delta; // Haigusi realViews
+    cur.displayViews += delta;
   } else if (action === "auto_like") {
-    cur.displayLikes += delta; // Haigusi realLikes
+    cur.displayLikes += delta;
   } else {
     return NextResponse.json({ ok: false, error: "Invalid action" }, { status: 400 });
   }
 
   map[id] = cur;
-  await writeStats(map);
+  const storage = await writeStats(map);
 
   return NextResponse.json({
     ok: true,
+    storage,
     movieId: id,
     views: cur.displayViews,
     likes: cur.displayLikes,
