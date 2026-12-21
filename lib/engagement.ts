@@ -141,129 +141,181 @@ function writeLikedMap(map: Record<string, boolean>): void {
   } catch {}
 }
 
-function normalizeServerEngagement(
-  raw: unknown,
-  videoId: string
-): VideoEngagement {
-  const likedMap = readLikedMap();
-  const likedByMe = Boolean(likedMap[String(videoId)]);
-  const obj =
-    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-
-  const comments: VideoComment[] = Array.isArray(obj.comments)
-    ? obj.comments.map((c: unknown) => {
-        const item =
-          c && typeof c === "object" ? (c as Record<string, unknown>) : {};
-        return {
-          id: String(
-            item.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-          ),
-          author: String(item.author ?? "Mtazamaji"),
-          text: String(item.text ?? ""),
-          createdAt: String(item.createdAt ?? new Date().toISOString()),
-          isOfficial: Boolean(item.isOfficial),
-          replies: Array.isArray(item.replies)
-            ? item.replies.map((r: unknown) => {
-                const rep =
-                  r && typeof r === "object"
-                    ? (r as Record<string, unknown>)
-                    : {};
-                return {
-                  id: String(
-                    rep.id ??
-                      `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-                  ),
-                  author: String(rep.author ?? "Mtazamaji"),
-                  text: String(rep.text ?? ""),
-                  createdAt: String(rep.createdAt ?? new Date().toISOString()),
-                  isOfficial: Boolean(rep.isOfficial),
-                };
-              })
-            : [],
-        };
-      })
-    : [];
-
-  return {
-    views: typeof obj.views === "number" ? obj.views : 0,
-    likes: typeof obj.likes === "number" ? obj.likes : 0,
-    likedByMe,
-    comments,
-  };
+function normalizeComments(rawComments: unknown): VideoComment[] {
+  if (!Array.isArray(rawComments)) return [];
+  return rawComments.map((c: unknown) => {
+    const item =
+      c && typeof c === "object" ? (c as Record<string, unknown>) : {};
+    return {
+      id: String(
+        item.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      ),
+      author: String(item.author ?? "Mtazamaji"),
+      text: String(item.text ?? ""),
+      createdAt: String(item.createdAt ?? new Date().toISOString()),
+      isOfficial: Boolean(item.isOfficial),
+      replies: Array.isArray(item.replies)
+        ? item.replies.map((r: unknown) => {
+            const rep =
+              r && typeof r === "object"
+                ? (r as Record<string, unknown>)
+                : {};
+            return {
+              id: String(
+                rep.id ??
+                  `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+              ),
+              author: String(rep.author ?? "Mtazamaji"),
+              text: String(rep.text ?? ""),
+              createdAt: String(rep.createdAt ?? new Date().toISOString()),
+              isOfficial: Boolean(rep.isOfficial),
+            };
+          })
+        : [],
+    };
+  });
 }
 
-export async function fetchVideoEngagement(
-  videoId: string
-): Promise<VideoEngagement> {
-  if (!videoId) return emptyEngagement(false);
+async function fetchCommentsOnly(videoId: string): Promise<VideoComment[]> {
   try {
     const res = await fetch(
       `/api/engagement?videoId=${encodeURIComponent(videoId)}`,
       { cache: "no-store" }
     );
-    if (!res.ok) return emptyEngagement(Boolean(readLikedMap()[videoId]));
-    const data = await res.json();
-    return normalizeServerEngagement(data, videoId);
+    if (!res.ok) return [];
+    const data = (await res.json()) as Record<string, unknown>;
+    return normalizeComments(data?.comments);
   } catch {
-    return emptyEngagement(Boolean(readLikedMap()[videoId]));
+    return [];
+  }
+}
+
+async function callViewsApi(
+  videoId: string,
+  action?: "real_view" | "real_like" | "real_unlike"
+): Promise<{ views: number; likes: number } | null> {
+  try {
+    const res = action
+      ? await fetch("/api/views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ movieId: videoId, action }),
+          cache: "no-store",
+        })
+      : await fetch(`/api/views?movieId=${encodeURIComponent(videoId)}`, {
+          cache: "no-store",
+        });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { views?: number; likes?: number };
+    if (typeof data.views !== "number" && typeof data.likes !== "number") {
+      return null;
+    }
+    return {
+      views: Math.max(0, Math.floor(Number(data.views ?? 0))),
+      likes: Math.max(0, Math.floor(Number(data.likes ?? 0))),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchVideoEngagement(
+  videoId: string
+): Promise<VideoEngagement> {
+  const likedByMe = Boolean(readLikedMap()[videoId]);
+  if (!videoId) return emptyEngagement(likedByMe);
+
+  const [stats, comments] = await Promise.all([
+    callViewsApi(videoId),
+    fetchCommentsOnly(videoId),
+  ]);
+
+  if (stats) {
+    return {
+      views: stats.views,
+      likes: stats.likes,
+      likedByMe,
+      comments,
+    };
+  }
+
+  try {
+    const res = await fetch(
+      `/api/engagement?videoId=${encodeURIComponent(videoId)}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return emptyEngagement(likedByMe);
+    const data = (await res.json()) as Record<string, unknown>;
+    return {
+      views: typeof data.views === "number" ? data.views : 0,
+      likes: typeof data.likes === "number" ? data.likes : 0,
+      likedByMe,
+      comments: normalizeComments(data.comments),
+    };
+  } catch {
+    return emptyEngagement(likedByMe);
   }
 }
 
 export async function recordVideoView(
   videoId: string
 ): Promise<VideoEngagement> {
+  const likedByMe = Boolean(readLikedMap()[videoId]);
   if (!videoId || typeof window === "undefined") {
-    return emptyEngagement(false);
+    return emptyEngagement(likedByMe);
   }
+
   const sessionKey = `${VIEWED_SESSION_PREFIX}${encodeURIComponent(videoId)}`;
   const shouldIncrement = !sessionStorage.getItem(sessionKey);
   if (shouldIncrement) {
     sessionStorage.setItem(sessionKey, "1");
   }
 
-  try {
-    const res = await fetch("/api/engagement", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        videoId,
-        action: shouldIncrement ? "view" : "sync",
-      }),
-      cache: "no-store",
-    });
-    if (!res.ok) return emptyEngagement(Boolean(readLikedMap()[videoId]));
-    const data = await res.json();
-    return normalizeServerEngagement(data, videoId);
-  } catch {
-    return emptyEngagement(Boolean(readLikedMap()[videoId]));
+  const [stats, comments] = await Promise.all([
+    callViewsApi(videoId, shouldIncrement ? "real_view" : undefined),
+    fetchCommentsOnly(videoId),
+  ]);
+
+  if (stats) {
+    return {
+      views: stats.views,
+      likes: stats.likes,
+      likedByMe,
+      comments,
+    };
   }
+
+  return fetchVideoEngagement(videoId);
 }
 
 export async function toggleVideoLikeRemote(
   videoId: string
 ): Promise<VideoEngagement> {
   const likedMap = readLikedMap();
-  const nextLiked = !Boolean(likedMap[videoId]);
-  likedMap[videoId] = nextLiked;
-  writeLikedMap(likedMap);
+  const prevLiked = Boolean(likedMap[videoId]);
+  const nextLiked = !prevLiked;
 
-  try {
-    const res = await fetch("/api/engagement", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        videoId,
-        action: "like",
-        delta: nextLiked ? 1 : -1,
-      }),
-      cache: "no-store",
-    });
-    if (!res.ok) return emptyEngagement(nextLiked);
-    const data = await res.json();
-    return normalizeServerEngagement(data, videoId);
-  } catch {
-    return emptyEngagement(nextLiked);
+  const [stats, comments] = await Promise.all([
+    callViewsApi(videoId, nextLiked ? "real_like" : "real_unlike"),
+    fetchCommentsOnly(videoId),
+  ]);
+
+  if (stats) {
+    likedMap[videoId] = nextLiked;
+    writeLikedMap(likedMap);
+    return {
+      views: stats.views,
+      likes: stats.likes,
+      likedByMe: nextLiked,
+      comments,
+    };
   }
+
+  const fallback = await fetchVideoEngagement(videoId);
+  return {
+    ...fallback,
+    likedByMe: prevLiked,
+  };
 }
 
 export async function postVideoCommentRemote(
@@ -289,7 +341,7 @@ export async function postVideoCommentRemote(
   };
 
   try {
-    const res = await fetch("/api/engagement", {
+    await fetch("/api/engagement", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -299,12 +351,9 @@ export async function postVideoCommentRemote(
       }),
       cache: "no-store",
     });
-    if (!res.ok) return fetchVideoEngagement(videoId);
-    const data = await res.json();
-    return normalizeServerEngagement(data, videoId);
-  } catch {
-    return fetchVideoEngagement(videoId);
-  }
+  } catch {}
+
+  return fetchVideoEngagement(videoId);
 }
 
 export async function postCommentReplyRemote(
@@ -330,7 +379,7 @@ export async function postCommentReplyRemote(
   };
 
   try {
-    const res = await fetch("/api/engagement", {
+    await fetch("/api/engagement", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -341,10 +390,7 @@ export async function postCommentReplyRemote(
       }),
       cache: "no-store",
     });
-    if (!res.ok) return fetchVideoEngagement(videoId);
-    const data = await res.json();
-    return normalizeServerEngagement(data, videoId);
-  } catch {
-    return fetchVideoEngagement(videoId);
-  }
+  } catch {}
+
+  return fetchVideoEngagement(videoId);
 }
