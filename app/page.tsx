@@ -1482,7 +1482,12 @@ export default function HomePage() {
         );
       }, PAYMENT_POLL_MAX_MS);
     },
-    [isEn, memberAccount?.identifier, stopPaymentVerification, unlockAndReturnToMovie]
+    [
+      isEn,
+      memberAccount?.identifier,
+      stopPaymentVerification,
+      unlockAndReturnToMovie,
+    ]
   );
 
   const handleOptionalMemberSignIn = (e: React.FormEvent) => {
@@ -1609,7 +1614,7 @@ export default function HomePage() {
     openMovieDirectly(movie);
   };
 
-  const handlePayVipClick = (movie: MovieItem, amountTzs: number) => {
+  const handlePayVipClick = async (movie: MovieItem, amountTzs: number) => {
     const exactPrice = parseExactPrice(movie.price) || amountTzs;
     if (exactPrice <= 0) {
       setPaymentNotice(
@@ -1624,9 +1629,41 @@ export default function HomePage() {
     const customerRef = memberAccount?.memberKey
       ? `${memberAccount.memberKey}_${idStr}`
       : `CUST_${idStr}`;
+    const generatedOrderId = `MK_${idStr}_${Date.now()}`;
+    const fallbackPaymentLink = (movie.paymentLink || "").trim();
+
+    let orderId = generatedOrderId;
+    let checkoutUrl = fallbackPaymentLink;
+
+    try {
+      const res = await fetch("/api/payments/create-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderId: generatedOrderId,
+          movieId: idStr,
+          postId: idStr,
+          title: movie.title,
+          customerRef,
+          amount: exactPrice,
+          fallbackPaymentLink,
+        }),
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          orderId?: string;
+          checkoutUrl?: string | null;
+        };
+        if (data?.orderId) orderId = String(data.orderId).trim();
+        if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl).trim();
+      }
+    } catch {
+      // Fallback to local orderId and fallbackPaymentLink
+    }
 
     const order: PendingPaymentOrder = {
-      orderId: `MK_${idStr}_${Date.now()}`,
+      orderId,
       customerRef,
       amount: exactPrice,
       updatedAt: Date.now(),
@@ -1638,7 +1675,6 @@ export default function HomePage() {
       return next;
     });
 
-    const checkoutUrl = (movie.paymentLink || "").trim();
     if (
       checkoutUrl &&
       (checkoutUrl.startsWith("http://") ||
@@ -2417,7 +2453,10 @@ export default function HomePage() {
               { label: "Bongo Movie", value: "Bongo Movie" },
               { label: isEn ? "Audio Stories" : "Simulizi", value: "Simulizi" },
               { label: isEn ? "Cartoons" : "Cartoon", value: "Cartoon" },
-              { label: isEn ? "Adults 18+" : "Wakubwa 18+", value: "Wakubwa 18+" },
+              {
+                label: isEn ? "Adults 18+" : "Wakubwa 18+",
+                value: "Wakubwa 18+",
+              },
             ].map((cat) => {
               const isActive = category === cat.value;
               const isAdult = cat.value === "Wakubwa 18+";
@@ -2446,7 +2485,10 @@ export default function HomePage() {
 
           <div className="flex flex-wrap gap-1.5">
             {[
-              { label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)", value: "Zote" },
+              {
+                label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)",
+                value: "Zote",
+              },
               { label: isEn ? "Free" : "Bure", value: "Free" },
               { label: "VIP", value: "VIP" },
             ].map((item) => (
@@ -2800,7 +2842,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() =>
-                      handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                      void handlePayVipClick(activeMovie, currentMoviePriceTzs)
                     }
                     className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
                   >
