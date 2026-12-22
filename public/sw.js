@@ -1,25 +1,26 @@
 self.addEventListener("push", (event) => {
-  let data = {
+  let payload = {
     title: "MOVIE KITONGA",
-    body: "Kuna post mpya imewekwa sasa!",
+    body: "Kuna post mpya imewekwa sasa hivi.",
     url: "/",
+    icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
-      data = { ...data, ...parsed };
+      payload = { ...payload, ...parsed };
     } catch {
-      data.body = event.data.text() || data.body;
+      payload.body = event.data.text() || payload.body;
     }
   }
 
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
-      badge: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
-      data: { url: data.url || "/" },
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: payload.icon,
+      badge: payload.icon,
+      data: { url: payload.url || "/" },
     })
   );
 });
@@ -39,6 +40,7 @@ self.addEventListener("notificationclick", (event) => {
       if (clients.openWindow) {
         return clients.openWindow(targetUrl);
       }
+      return undefined;
     })
   );
 });
