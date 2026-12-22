@@ -17,6 +17,13 @@ type CloudflareEnvWithKV = {
   INFINITYPAY_VERIFY_URL?: string;
 };
 
+type CachedOrderPayload = {
+  paid?: boolean;
+  unlocked?: boolean;
+  status?: string;
+  videoUrl?: string;
+};
+
 async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
   try {
     const mod = await import("@opennextjs/cloudflare");
@@ -46,6 +53,7 @@ function isPaidStatus(statusVal: unknown): boolean {
     s === "SUCCESS" ||
     s === "SUCCEEDED" ||
     s === "PAID" ||
+    s === "PAID_EXACT" ||
     s === "COMPLETED" ||
     s === "SETTLED"
   );
@@ -53,6 +61,23 @@ function isPaidStatus(statusVal: unknown): boolean {
 
 function normalizeRef(raw: string): string {
   return raw.trim().toLowerCase();
+}
+
+function parseCachedPayment(raw: string | null): CachedOrderPayload | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as CachedOrderPayload;
+    if (
+      parsed?.paid === true ||
+      parsed?.unlocked === true ||
+      isPaidStatus(parsed?.status)
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function GET() {
@@ -105,14 +130,18 @@ export async function POST(req: NextRequest) {
 
     if (kv) {
       for (const ref of rawCandidates) {
+        const lower = normalizeRef(ref);
         const keysToCheck = [
           `paid_order:${ref}`,
-          `paid_order:${normalizeRef(ref)}`,
-          movieId ? `paid_movie:${movieId}:${normalizeRef(ref)}` : "",
+          `paid_order:${lower}`,
+          `order:${ref}`,
+          `order:${lower}`,
+          movieId ? `paid_movie:${movieId}:${lower}` : "",
         ].filter(Boolean);
 
         for (const k of keysToCheck) {
-          const cached = await kv.get(k);
+          const cachedRaw = await kv.get(k);
+          const cached = parseCachedPayment(cachedRaw);
           if (cached) {
             return NextResponse.json(
               {
@@ -120,6 +149,7 @@ export async function POST(req: NextRequest) {
                 unlocked: true,
                 status: "PAID",
                 matchedRef: ref,
+                videoUrl: cached.videoUrl,
                 source: "kv",
               },
               { status: 200 }
@@ -174,9 +204,12 @@ export async function POST(req: NextRequest) {
 
         if (kv) {
           const payload = JSON.stringify({
+            paid: true,
+            unlocked: true,
             paidAt: Date.now(),
             status: lastStatus,
             movieId: movieId || undefined,
+            videoUrl,
           });
           const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
 
