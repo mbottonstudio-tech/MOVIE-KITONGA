@@ -2,8 +2,6 @@ import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-const MIN_PRICE_TZS = 100;
-
 type KvNamespaceLike = {
   get: (key: string, type?: "text" | "json") => Promise<unknown>;
   put: (key: string, value: string) => Promise<void>;
@@ -96,20 +94,21 @@ export async function POST(req: Request) {
 
     const isExactAmount =
       Number.isFinite(amountPaid) &&
-      amountPaid >= MIN_PRICE_TZS &&
+      amountPaid > 0 &&
       (!Number.isFinite(expectedAmount) ||
-        expectedAmount < MIN_PRICE_TZS ||
-        amountPaid === expectedAmount);
+        expectedAmount <= 0 ||
+        Math.round(amountPaid) === Math.round(expectedAmount));
 
     if (isCompleted && isExactAmount) {
       const record: OrderRecord = {
         orderId,
         postId: postId || existing?.postId,
         customerRef: customerRef || existing?.customerRef,
-        expectedAmountTzs: Number.isFinite(expectedAmount)
-          ? expectedAmount
-          : amountPaid,
-        amountPaidTzs: amountPaid,
+        expectedAmountTzs:
+          Number.isFinite(expectedAmount) && expectedAmount > 0
+            ? Math.round(expectedAmount)
+            : Math.round(amountPaid),
+        amountPaidTzs: Math.round(amountPaid),
         status: "paid_exact",
         unlocked: true,
         paid: true,
@@ -127,7 +126,7 @@ export async function POST(req: Request) {
         paid: true,
         orderId,
         postId: record.postId,
-        amountPaidTzs: amountPaid,
+        amountPaidTzs: record.amountPaidTzs,
       });
     }
 
@@ -136,7 +135,7 @@ export async function POST(req: Request) {
       postId: postId || existing?.postId,
       customerRef: customerRef || existing?.customerRef,
       expectedAmountTzs: expectedAmount,
-      amountPaidTzs: Number.isFinite(amountPaid) ? amountPaid : 0,
+      amountPaidTzs: Number.isFinite(amountPaid) ? Math.round(amountPaid) : 0,
       status: "rejected",
       unlocked: false,
       paid: false,
