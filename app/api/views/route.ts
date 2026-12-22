@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 type StoredStats = {
+  seedViews: number;
+  seedLikes: number;
   realViews: number;
   realLikes: number;
-  autoViews: number;
-  autoLikes: number;
   autoEpochMs: number;
   updatedAt: number;
 };
@@ -65,40 +65,49 @@ export async function GET(req: NextRequest) {
     const raw = kv
       ? ((await kv.get(key, "json")) as Partial<StoredStats> | null)
       : null;
+
+    const seedViews = Math.max(0, Number(raw?.seedViews ?? 0) || 0);
+    const seedLikes = Math.max(0, Number(raw?.seedLikes ?? 0) || 0);
     const realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
     const realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
+
     const autoEpochMs =
       typeof raw?.autoEpochMs === "number" && raw.autoEpochMs > 0
         ? raw.autoEpochMs
         : nowMs;
 
     const { autoViews, autoLikes } = computeGlobalAuto(id, autoEpochMs, nowMs);
+
     const record: StoredStats = {
+      seedViews,
+      seedLikes,
       realViews,
       realLikes,
-      autoViews,
-      autoLikes,
       autoEpochMs,
       updatedAt: nowMs,
     };
 
-    if (
-      kv &&
-      (!raw || raw.autoViews !== autoViews || raw.autoLikes !== autoLikes)
-    ) {
+    // Hifadhi record ya kudumu mara ya kwanza ili autoEpochMs isibadilike kwa kila mtu
+    if (kv && !raw) {
       await kv.put(key, JSON.stringify(record)).catch(() => {});
     }
 
+    const totalViews = seedViews + realViews + autoViews;
+    const totalLikes = seedLikes + realLikes + autoLikes;
+
     return {
       movieId: id,
+      persisted: Boolean(kv),
+      seedViews,
+      seedLikes,
       realViews,
       realLikes,
       autoViews,
       autoLikes,
-      views: realViews + autoViews,
-      likes: realLikes + autoLikes,
-      displayViews: realViews + autoViews,
-      displayLikes: realLikes + autoLikes,
+      views: totalViews,
+      likes: totalLikes,
+      displayViews: totalViews,
+      displayLikes: totalLikes,
     };
   };
 
@@ -118,7 +127,7 @@ export async function GET(req: NextRequest) {
   }
 
   return NextResponse.json(
-    { stats: statsMap },
+    { persisted: Boolean(kv), stats: statsMap },
     { headers: { "Cache-Control": "no-store" } }
   );
 }
@@ -126,8 +135,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     movieId?: string;
-    action?: "real_view" | "real_like" | "real_unlike";
+    action?: "real_view" | "real_like" | "real_unlike" | "set_seed";
     visitorKey?: string;
+    seedViews?: number;
+    seedLikes?: number;
   };
 
   const id = String(body.movieId || "").trim().toLowerCase();
@@ -136,28 +147,41 @@ export async function POST(req: NextRequest) {
   }
 
   const kv = await getKv();
+  if (!kv) {
+    return NextResponse.json(
+      { error: "KV binding (VIEWS_KV) missing; cannot persist globally" },
+      { status: 500 }
+    );
+  }
+
   const nowMs = Date.now();
   const key = `stats:${id}`;
-  const raw = kv
-    ? ((await kv.get(key, "json")) as Partial<StoredStats> | null)
-    : null;
+  const raw = (await kv.get(key, "json")) as Partial<StoredStats> | null;
 
+  let seedViews = Math.max(0, Number(raw?.seedViews ?? 0) || 0);
+  let seedLikes = Math.max(0, Number(raw?.seedLikes ?? 0) || 0);
   let realViews = Math.max(0, Number(raw?.realViews ?? 0) || 0);
   let realLikes = Math.max(0, Number(raw?.realLikes ?? 0) || 0);
+
   const autoEpochMs =
     typeof raw?.autoEpochMs === "number" && raw.autoEpochMs > 0
       ? raw.autoEpochMs
       : nowMs;
 
-  if (body.action === "real_view") {
-    const vKey = String(body.visitorKey || "anon");
+  if (body.action === "set_seed") {
+    seedViews = Math.max(0, Number(body.seedViews ?? seedViews) || 0);
+    seedLikes = Math.max(0, Number(body.seedLikes ?? seedLikes) || 0);
+  } else if (body.action === "real_view") {
+    const ip =
+      req.headers.get("cf-connecting-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      "";
+    const vKey = String(body.visitorKey || ip || "anon");
     const lockKey = `seen:${id}:${vKey}`;
-    const alreadySeen = kv ? await kv.get(lockKey) : null;
+    const alreadySeen = await kv.get(lockKey);
     if (!alreadySeen) {
       realViews += 1;
-      if (kv) {
-        await kv.put(lockKey, "1", { expirationTtl: 1800 }).catch(() => {});
-      }
+      await kv.put(lockKey, "1", { expirationTtl: 1800 }).catch(() => {});
     }
   } else if (body.action === "real_like") {
     realLikes += 1;
@@ -166,30 +190,35 @@ export async function POST(req: NextRequest) {
   }
 
   const { autoViews, autoLikes } = computeGlobalAuto(id, autoEpochMs, nowMs);
+
   const record: StoredStats = {
+    seedViews,
+    seedLikes,
     realViews,
     realLikes,
-    autoViews,
-    autoLikes,
     autoEpochMs,
     updatedAt: nowMs,
   };
 
-  if (kv) {
-    await kv.put(key, JSON.stringify(record)).catch(() => {});
-  }
+  await kv.put(key, JSON.stringify(record));
+
+  const totalViews = seedViews + realViews + autoViews;
+  const totalLikes = seedLikes + realLikes + autoLikes;
 
   return NextResponse.json(
     {
       movieId: id,
+      persisted: true,
+      seedViews,
+      seedLikes,
       realViews,
       realLikes,
       autoViews,
       autoLikes,
-      views: realViews + autoViews,
-      likes: realLikes + autoLikes,
-      displayViews: realViews + autoViews,
-      displayLikes: realLikes + autoLikes,
+      views: totalViews,
+      likes: totalLikes,
+      displayViews: totalViews,
+      displayLikes: totalLikes,
     },
     { headers: { "Cache-Control": "no-store" } }
   );
