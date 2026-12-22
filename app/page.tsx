@@ -309,7 +309,7 @@ function extractRemoteCounts(remote?: RemoteStatEntry): {
     Number(
       remote.displayViews ??
         remote.views ??
-        (Number(remote.realViews ?? 0) + Number(remote.autoViews ?? 0))
+        Number(remote.realViews ?? 0) + Number(remote.autoViews ?? 0)
     ) || 0
   );
   const likes = Math.max(
@@ -317,7 +317,7 @@ function extractRemoteCounts(remote?: RemoteStatEntry): {
     Number(
       remote.displayLikes ??
         remote.likes ??
-        (Number(remote.realLikes ?? 0) + Number(remote.autoLikes ?? 0))
+        Number(remote.realLikes ?? 0) + Number(remote.autoLikes ?? 0)
     ) || 0
   );
   return { views, likes };
@@ -387,28 +387,6 @@ function writeEngagementStorage(
       })
     );
   } catch {}
-}
-
-async function translateDescriptionFromServer(
-  rawText: string,
-  targetLang: "en" | "sw"
-): Promise<string> {
-  const clean = rawText.trim();
-  if (!clean) return "";
-
-  try {
-    const res = await fetch("/api/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: clean, target: targetLang }),
-      cache: "no-store",
-    });
-    if (!res.ok) return clean;
-    const data = (await res.json()) as { translatedText?: string };
-    return data?.translatedText?.trim() || clean;
-  } catch {
-    return clean;
-  }
 }
 
 function isAdultCategory(cat?: string): boolean {
@@ -918,7 +896,6 @@ export default function HomePage() {
   const [messageSubject, setMessageSubject] = useState("");
   const [messageBody, setMessageBody] = useState("");
   const [contactFeedback, setContactFeedback] = useState("");
-  const [isDownloading, setIsDownloading] = useState(false);
   const [viewsMap, setViewsMap] = useState<Record<string, number>>({});
   const [likesMap, setLikesMap] = useState<Record<string, number>>({});
   const [likedIds, setLikedIds] = useState<string[]>([]);
@@ -935,8 +912,6 @@ export default function HomePage() {
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
-  const verifyPollRef = useRef<number | null>(null);
-  const verifyTimeoutRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
   const loadedSourceRef = useRef<string>("");
@@ -980,33 +955,18 @@ export default function HomePage() {
     midSmoke: "rgba(99, 102, 241, 0.14)",
   });
 
-  const [translatedDescription, setTranslatedDescription] = useState("");
-  const [isTranslatingDesc, setIsTranslatingDesc] = useState(false);
-
   useEffect(() => {
     likedIdsRef.current = likedIds;
   }, [likedIds]);
 
-  const clearVerifyTimers = useCallback(() => {
-    if (verifyPollRef.current !== null) {
-      window.clearInterval(verifyPollRef.current);
-      verifyPollRef.current = null;
-    }
-    if (verifyTimeoutRef.current !== null) {
-      window.clearTimeout(verifyTimeoutRef.current);
-      verifyTimeoutRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
     return () => {
-      clearVerifyTimers();
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
       }
     };
-  }, [clearVerifyTimers]);
+  }, []);
 
   const refreshQuestions = useCallback((step = 1) => {
     const nextStep = bumpRotationStep(step);
@@ -1015,51 +975,6 @@ export default function HomePage() {
     setCommunityQuestion(q.community);
     setSwapChoices(q.swapChoices);
   }, []);
-
-  const syncRemoteMemberVault = useCallback(
-    async (memberKey: string, currentPaidIds: string[]) => {
-      if (!memberKey) return;
-      try {
-        const res = await fetch(
-          `/api/member-vault?memberKey=${encodeURIComponent(memberKey)}`,
-          { cache: "no-store" }
-        );
-        if (!res.ok) return;
-        const payload = await res.json();
-        const remoteIds: string[] = Array.isArray(payload?.paidIds)
-          ? payload.paidIds.map(String)
-          : [];
-        const mergedIds = Array.from(new Set([...currentPaidIds, ...remoteIds]));
-
-        setPaidVideoIds(mergedIds);
-        savePaidVideos(mergedIds);
-
-        const vaults = loadMemberVaults();
-        vaults[memberKey] = mergedIds;
-        saveMemberVaults(vaults);
-
-        setMemberAccount((prev) => {
-          if (!prev || prev.memberKey !== memberKey) return prev;
-          const updated: MemberAccount = {
-            ...prev,
-            paidIds: mergedIds,
-            updatedAt: Date.now(),
-          };
-          saveMemberAccount(updated);
-          return updated;
-        });
-
-        if (mergedIds.length > remoteIds.length) {
-          await fetch("/api/member-vault", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ memberKey, paidIds: mergedIds }),
-          }).catch(() => {});
-        }
-      } catch {}
-    },
-    []
-  );
 
   const syncFromPermanentHost = useCallback(async () => {
     if (isFetchingMoviesRef.current) return;
@@ -1171,14 +1086,10 @@ export default function HomePage() {
         });
         setLikedIds(nextLiked);
       }
-
-      if (savedMember?.memberKey) {
-        syncRemoteMemberVault(savedMember.memberKey, activePaidIds);
-      }
     } finally {
       isFetchingMoviesRef.current = false;
     }
-  }, [syncRemoteMemberVault]);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1210,31 +1121,6 @@ export default function HomePage() {
 
   const activeMovie = selectedMovie;
   const activeRawDescription = activeMovie?.description || "";
-
-  useEffect(() => {
-    const clean = activeRawDescription.trim();
-    if (!clean) {
-      setTranslatedDescription("");
-      setIsTranslatingDesc(false);
-      return;
-    }
-
-    let cancelled = false;
-    setTranslatedDescription(clean);
-    setIsTranslatingDesc(true);
-
-    translateDescriptionFromServer(clean, settings.language)
-      .then((resText) => {
-        if (!cancelled) setTranslatedDescription(resText || clean);
-      })
-      .finally(() => {
-        if (!cancelled) setIsTranslatingDesc(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRawDescription, settings.language]);
 
   const applyServerOrIncrementStats = useCallback(
     (
@@ -1440,15 +1326,6 @@ export default function HomePage() {
         };
         setMemberAccount(updatedAcc);
         saveMemberAccount(updatedAcc);
-
-        fetch("/api/member-vault", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            memberKey: activeAcc.memberKey,
-            paidIds: nextIds,
-          }),
-        }).catch(() => {});
       }
     },
     []
@@ -1480,7 +1357,7 @@ export default function HomePage() {
     [memberAccount, persistPaidIdsForMember]
   );
 
-  const handleOptionalMemberSignIn = async (e: React.FormEvent) => {
+  const handleOptionalMemberSignIn = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = memberInput.trim();
     const key = buildMemberKey(cleanId);
@@ -1513,11 +1390,9 @@ export default function HomePage() {
     setMemberInput("");
     setMemberStatusMsg(
       isEn
-        ? `Signed in (${cleanId}). Your paid videos are saved for future visits.`
-        : `Umejisajili/kuingia (${cleanId}). Video zako ulizolipia zimehifadhiwa kwa ajili ya siku zijazo.`
+        ? `Signed in (${cleanId}). Your paid videos are saved on this device.`
+        : `Umejisajili/kuingia (${cleanId}). Video zako ulizolipia zimehifadhiwa kwenye kifaa hiki.`
     );
-
-    await syncRemoteMemberVault(key, mergedIds);
   };
 
   const handleOptionalMemberSignOut = () => {
@@ -1557,62 +1432,6 @@ export default function HomePage() {
     [paymentOrders, memberAccount]
   );
 
-  const startAutoVerifyForMovie = useCallback(
-    (movie: MovieItem, order: PendingPaymentOrder) => {
-      if (typeof window === "undefined") return;
-      clearVerifyTimers();
-
-      const movieIdStr = String(movie.id);
-      const resolvedFullUrl = resolveR2VideoUrl(
-        movie.videoUrl || movie.embedUrl || movie.fileName || "",
-        movie.fileName
-      );
-
-      const checkOnce = async () => {
-        try {
-          const res = await fetch("/api/payments/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              orderId: order.orderId,
-              customerRef: order.customerRef,
-            }),
-            cache: "no-store",
-          });
-          if (!res.ok) return;
-          const data = await res.json();
-
-          if (data?.paid === true || data?.unlocked === true) {
-            clearVerifyTimers();
-            addPaidVideoAuto(movieIdStr);
-            if (resolvedFullUrl) {
-              setAutoUnlockedUrls((prev) => ({
-                ...prev,
-                [movieIdStr]: resolvedFullUrl,
-              }));
-            }
-            setPlayerMode("MAIN");
-            setAutoPlayRequested(true);
-            setPlayTick((prev) => prev + 1);
-            setPaymentNotice(
-              isEn
-                ? "Payment confirmed! Full video unlocked automatically."
-                : "Malipo yamethibitishwa! Video kamili imefunguka kiotomatiki."
-            );
-          }
-        } catch {}
-      };
-
-      void checkOnce();
-      verifyPollRef.current = window.setInterval(() => void checkOnce(), 4000);
-      verifyTimeoutRef.current = window.setTimeout(
-        () => clearVerifyTimers(),
-        180000
-      );
-    },
-    [addPaidVideoAuto, clearVerifyTimers, isEn]
-  );
-
   const resetAdultPrompt = (seedOffset: number) => {
     setAgeInput("");
     setMathInput("");
@@ -1623,7 +1442,6 @@ export default function HomePage() {
   };
 
   const openMovieDirectly = (movie: MovieItem) => {
-    clearVerifyTimers();
     setPaymentNotice("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
@@ -1663,7 +1481,7 @@ export default function HomePage() {
     openMovieDirectly(movie);
   };
 
-  const handlePayVipClick = async (movie: MovieItem, amountTzs: number) => {
+  const handlePayVipClick = (movie: MovieItem, amountTzs: number) => {
     const exactPrice = parseExactPrice(movie.price) || amountTzs;
     if (exactPrice <= 0) {
       setPaymentNotice(
@@ -1679,38 +1497,12 @@ export default function HomePage() {
       ? `${memberAccount.memberKey}_${idStr}`
       : `CUST_${idStr}`;
 
-    let order: PendingPaymentOrder = {
+    const order: PendingPaymentOrder = {
       orderId: `MK_${idStr}_${Date.now()}`,
       customerRef,
       amount: exactPrice,
       updatedAt: Date.now(),
     };
-
-    let checkoutUrl = (movie.paymentLink || "").trim();
-
-    try {
-      const res = await fetch("/api/payments/create-link", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          videoId: movie.id,
-          movieTitle: movie.title,
-          orderId: order.orderId,
-          customerRef,
-          amount: exactPrice,
-          customerPhone: memberAccount?.identifier || undefined,
-          fallbackPaymentLink: checkoutUrl || undefined,
-        }),
-        cache: "no-store",
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.orderId) order.orderId = String(data.orderId);
-        if (data?.amount) order.amount = Number(data.amount) || exactPrice;
-        if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl);
-      }
-    } catch {}
 
     setPaymentOrders((prev) => {
       const next = { ...prev, [idStr]: order };
@@ -1718,29 +1510,26 @@ export default function HomePage() {
       return next;
     });
 
-    setPaymentNotice(
-      isEn
-        ? `Payment ready for ${order.amount.toLocaleString()} TZS (${order.orderId}). Checking automatically...`
-        : `Malipo ya ${order.amount.toLocaleString()} TZS yameandaliwa (${order.orderId}). Tunakagua kiotomatiki...`
-    );
-
-    startAutoVerifyForMovie(movie, order);
-
+    const checkoutUrl = (movie.paymentLink || "").trim();
     if (
       checkoutUrl &&
       (checkoutUrl.startsWith("http://") ||
         checkoutUrl.startsWith("https://"))
     ) {
       window.open(checkoutUrl, "_blank", "noopener,noreferrer");
+      setPaymentNotice(
+        isEn
+          ? `Checkout opened (${order.orderId}). After paying, select the video in "My paid videos" to unlock.`
+          : `Ukurasa wa malipo umefunguliwa (${order.orderId}). Ukishalipa, chagua video kwenye "Video zangu nilizolipia".`
+      );
       return;
     }
 
-    if (engagementSectionRef.current) {
-      engagementSectionRef.current.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }
+    setPaymentNotice(
+      isEn
+        ? `No payment link set for ${movie.title}. Contact ${cleanSupportEmail}.`
+        : `Hakuna link ya malipo kwa ${movie.title}. Wasiliana na ${cleanSupportEmail}.`
+    );
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -2192,16 +1981,6 @@ export default function HomePage() {
   );
   const downloadFileName = buildMp4FileName(activeMovie?.title);
 
-  const handleDirectDownload = () => {
-    if (!directDownloadUrl || !isCurrentMovieUnlocked || isDownloading) return;
-    setIsDownloading(true);
-    const proxyDownloadUrl = `/api/download?url=${encodeURIComponent(
-      directDownloadUrl
-    )}&filename=${encodeURIComponent(downloadFileName)}`;
-    window.location.assign(proxyDownloadUrl);
-    window.setTimeout(() => setIsDownloading(false), 1500);
-  };
-
   const activeCustomAds = settings.customAdsEnabled
     ? settings.customAds.filter((ad) => ad.active)
     : [];
@@ -2436,8 +2215,8 @@ export default function HomePage() {
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-bold">
                   {isEn
-                    ? "Optional Sign-In: keep your paid videos accessible even after years or on another session."
-                    : "Kujisajili ni kwa hiari: hifadhi video zako ulizolipia ili zipatikane hata miaka ikipita au kwenye session nyingine."}
+                    ? "Optional Sign-In: keep your paid videos accessible on this device."
+                    : "Kujisajili ni kwa hiari: hifadhi video zako ulizolipia kwenye kifaa hiki."}
                 </p>
                 {memberAccount && (
                   <button
@@ -2839,7 +2618,6 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => {
-                    clearVerifyTimers();
                     loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
@@ -2885,7 +2663,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() =>
-                      void handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                      handlePayVipClick(activeMovie, currentMoviePriceTzs)
                     }
                     className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
                   >
@@ -3001,22 +2779,16 @@ export default function HomePage() {
                   )}
                 </div>
 
-                {isCurrentMovieUnlocked && (
-                  <button
-                    type="button"
-                    onClick={handleDirectDownload}
-                    disabled={isDownloading || !directDownloadUrl}
-                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                {isCurrentMovieUnlocked && directDownloadUrl && (
+                  <a
+                    href={directDownloadUrl}
+                    download={downloadFileName}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400"
                   >
-                    ⬇{" "}
-                    {isDownloading
-                      ? isEn
-                        ? "Downloading..."
-                        : "Inapakua..."
-                      : isEn
-                      ? "Download"
-                      : "Pakua"}
-                  </button>
+                    ⬇ {isEn ? "Download" : "Pakua"}
+                  </a>
                 )}
               </div>
 
@@ -3067,22 +2839,13 @@ export default function HomePage() {
               )}
 
               {activeRawDescription.trim() && (
-                <div className="space-y-1">
-                  <p
-                    className={`text-xs leading-relaxed ${
-                      darkMode ? "text-zinc-300" : "text-zinc-700"
-                    }`}
-                  >
-                    {translatedDescription || activeRawDescription}
-                  </p>
-                  {isTranslatingDesc && (
-                    <p className="text-[10px] text-amber-400/90">
-                      {isEn
-                        ? "Translating description..."
-                        : "Inatafsiri maelezo..."}
-                    </p>
-                  )}
-                </div>
+                <p
+                  className={`text-xs leading-relaxed ${
+                    darkMode ? "text-zinc-300" : "text-zinc-700"
+                  }`}
+                >
+                  {activeRawDescription}
+                </p>
               )}
 
               {belowPlayerAds.length > 0 && (
