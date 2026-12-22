@@ -211,6 +211,14 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
   },
 ];
 
+function safeEncodeUrl(raw: string): string {
+  try {
+    return encodeURI(decodeURI(raw)).replace(/#/g, "%23");
+  } catch {
+    return encodeURI(raw).replace(/#/g, "%23");
+  }
+}
+
 function getVisitorKey(): string {
   if (typeof window === "undefined") return "srv";
   try {
@@ -264,24 +272,18 @@ function formatShortCount(num: number): string {
   return String(n);
 }
 
-// Auto/base views zinaanza 1 (halisi)
-function getBaseMovieViews(
-  _idStr: string,
-  _title: string,
-  _category?: string
-): number {
+function getBaseMovieViews(): number {
   return 1;
 }
 
-// Likes za mwanzo zinaanza 0
-function getBaseMovieLikes(_movie: MovieItem): number {
+function getBaseMovieLikes(): number {
   return 0;
 }
 
 function readEngagementStorage(movie: MovieItem): EngagementRecord {
   const idStr = String(movie.id);
-  const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-  const baseLikes = getBaseMovieLikes(movie);
+  const baseViews = getBaseMovieViews();
+  const baseLikes = getBaseMovieLikes();
 
   if (typeof window === "undefined") {
     return { views: baseViews, likes: baseLikes, liked: false };
@@ -378,10 +380,10 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
   const raw = (cat || "Single movie").trim();
   const lower = raw.toLowerCase();
   if (lower === "single movie") return "Single Movie";
-  if (lower === "season") return isEn ? "Season" : "Season";
-  if (lower === "bongo movie") return isEn ? "Bongo Movie" : "Bongo Movie";
+  if (lower === "season") return "Season";
+  if (lower === "bongo movie") return "Bongo Movie";
   if (lower === "simulizi") return isEn ? "Audio Story" : "Simulizi";
-  if (lower === "cartoon") return isEn ? "Cartoon" : "Cartoon";
+  if (lower === "cartoon") return "Cartoon";
   if (isAdultCategory(raw)) return isEn ? "Adults 18+" : "Wakubwa 18+";
   return raw;
 }
@@ -452,20 +454,13 @@ function extractMovieArray(payload: unknown): Record<string, unknown>[] {
   }
   if (payload && typeof payload === "object") {
     const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.posts)) {
-      return obj.posts.filter((x): x is Record<string, unknown> =>
-        Boolean(x && typeof x === "object")
-      );
-    }
-    if (Array.isArray(obj.movies)) {
-      return obj.movies.filter((x): x is Record<string, unknown> =>
-        Boolean(x && typeof x === "object")
-      );
-    }
-    if (Array.isArray(obj.data)) {
-      return obj.data.filter((x): x is Record<string, unknown> =>
-        Boolean(x && typeof x === "object")
-      );
+    for (const key of ["posts", "movies", "data"]) {
+      const val = obj[key];
+      if (Array.isArray(val)) {
+        return val.filter((x): x is Record<string, unknown> =>
+          Boolean(x && typeof x === "object")
+        );
+      }
     }
   }
   return [];
@@ -564,8 +559,7 @@ function loadAdminLocalMovies(): MovieItem[] {
     try {
       const raw = localStorage.getItem(key);
       if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      const normalized = normalizeMovies(parsed);
+      const normalized = normalizeMovies(JSON.parse(raw));
       if (normalized.length > 0) {
         combined = mergeMovieLists(combined, normalized);
       }
@@ -580,8 +574,7 @@ function loadCachedMovies(): MovieItem[] {
   try {
     const raw = localStorage.getItem(POSTS_CACHE_STORAGE_KEY);
     if (!raw) return adminLocal;
-    const parsed = JSON.parse(raw);
-    const cached = normalizeMovies(parsed);
+    const cached = normalizeMovies(JSON.parse(raw));
     return mergeMovieLists(adminLocal, cached);
   } catch {
     return adminLocal;
@@ -602,8 +595,7 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
     try {
       const res = await fetch(endpoint, { cache: "no-store" });
       if (!res.ok) continue;
-      const data = await res.json();
-      const parsed = normalizeMovies(data);
+      const parsed = normalizeMovies(await res.json());
       if (parsed.length > 0) {
         collected = mergeMovieLists(collected, parsed);
       }
@@ -712,9 +704,7 @@ function loadMemberAccount(): MemberAccount | null {
     const raw = localStorage.getItem(MEMBER_ACCOUNT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || !parsed.memberKey) {
-      return null;
-    }
+    if (!parsed || typeof parsed !== "object" || !parsed.memberKey) return null;
     return {
       identifier: String(parsed.identifier || ""),
       memberKey: String(parsed.memberKey),
@@ -759,27 +749,15 @@ function savePaymentOrders(orders: Record<string, PendingPaymentOrder>) {
 function resolveR2VideoUrl(rawUrl?: string, fallbackFile?: string): string {
   const candidate = (rawUrl || fallbackFile || "").trim();
   if (!candidate) return "";
-
   if (
     candidate.startsWith("/") ||
     candidate.startsWith("http://") ||
     candidate.startsWith("https://")
   ) {
-    try {
-      const encoded = encodeURI(decodeURI(candidate));
-      return encoded.replace(/#/g, "%23");
-    } catch {
-      return candidate.replace(/#/g, "%23");
-    }
+    return safeEncodeUrl(candidate);
   }
-
   const cleanKey = candidate.replace(/^\/+/, "");
-  try {
-    const encodedKey = encodeURI(decodeURI(cleanKey)).replace(/#/g, "%23");
-    return `${R2_PUBLIC_BASE}/${encodedKey}`;
-  } catch {
-    return `${R2_PUBLIC_BASE}/${encodeURIComponent(cleanKey)}`;
-  }
+  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(cleanKey)}`;
 }
 
 function resolveImageUrl(rawPoster?: string): string {
@@ -795,14 +773,7 @@ function resolveImageUrl(rawPoster?: string): string {
     return candidate;
   }
   const cleanKey = candidate.replace(/^\/+/, "");
-  try {
-    return `${R2_PUBLIC_BASE}/${encodeURI(decodeURI(cleanKey)).replace(
-      /#/g,
-      "%23"
-    )}`;
-  } catch {
-    return `${R2_PUBLIC_BASE}/${encodeURIComponent(cleanKey)}`;
-  }
+  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(cleanKey)}`;
 }
 
 function buildMp4FileName(title?: string): string {
@@ -894,8 +865,10 @@ export default function HomePage() {
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
+
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const verifyPollRef = useRef<number | null>(null);
+  const verifyTimeoutRef = useRef<number | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
   const loadedSourceRef = useRef<string>("");
@@ -941,17 +914,26 @@ export default function HomePage() {
   const [translatedDescription, setTranslatedDescription] = useState("");
   const [isTranslatingDesc, setIsTranslatingDesc] = useState(false);
 
+  const clearVerifyTimers = useCallback(() => {
+    if (verifyPollRef.current !== null) {
+      window.clearInterval(verifyPollRef.current);
+      verifyPollRef.current = null;
+    }
+    if (verifyTimeoutRef.current !== null) {
+      window.clearTimeout(verifyTimeoutRef.current);
+      verifyTimeoutRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
-      if (verifyPollRef.current !== null) {
-        window.clearInterval(verifyPollRef.current);
-      }
+      clearVerifyTimers();
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
       }
     };
-  }, []);
+  }, [clearVerifyTimers]);
 
   const refreshQuestions = useCallback((step = 1) => {
     const nextStep = bumpRotationStep(step);
@@ -998,10 +980,7 @@ export default function HomePage() {
           await fetch("/api/member-vault", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              memberKey,
-              paidIds: mergedIds,
-            }),
+            body: JSON.stringify({ memberKey, paidIds: mergedIds }),
           }).catch(() => {});
         }
       } catch {}
@@ -1171,14 +1150,10 @@ export default function HomePage() {
 
     translateDescriptionFromServer(clean, settings.language)
       .then((resText) => {
-        if (!cancelled) {
-          setTranslatedDescription(resText || clean);
-        }
+        if (!cancelled) setTranslatedDescription(resText || clean);
       })
       .finally(() => {
-        if (!cancelled) {
-          setIsTranslatingDesc(false);
-        }
+        if (!cancelled) setIsTranslatingDesc(false);
       });
 
     return () => {
@@ -1189,8 +1164,8 @@ export default function HomePage() {
   const handleToggleLike = useCallback(
     (movie: MovieItem) => {
       const idStr = String(movie.id);
-      const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-      const baseLikes = getBaseMovieLikes(movie);
+      const baseViews = getBaseMovieViews();
+      const baseLikes = getBaseMovieLikes();
       const currentlyLiked = likedIds.includes(idStr);
 
       void postEngagementToApi(
@@ -1238,8 +1213,8 @@ export default function HomePage() {
 
       void postEngagementToApi(movie.id, "real_view", getVisitorKey());
 
-      const baseViews = getBaseMovieViews(idStr, movie.title, movie.category);
-      const baseLikes = getBaseMovieLikes(movie);
+      const baseViews = getBaseMovieViews();
+      const baseLikes = getBaseMovieLikes();
 
       setViewsMap((prevViews) => {
         const currentViews = prevViews[idStr] ?? baseViews;
@@ -1410,9 +1385,7 @@ export default function HomePage() {
   const startAutoVerifyForMovie = useCallback(
     (movie: MovieItem, order: PendingPaymentOrder) => {
       if (typeof window === "undefined") return;
-      if (verifyPollRef.current !== null) {
-        window.clearInterval(verifyPollRef.current);
-      }
+      clearVerifyTimers();
 
       const movieIdStr = String(movie.id);
       const resolvedFullUrl = resolveR2VideoUrl(
@@ -1435,10 +1408,7 @@ export default function HomePage() {
           const data = await res.json();
 
           if (data?.paid === true) {
-            if (verifyPollRef.current !== null) {
-              window.clearInterval(verifyPollRef.current);
-              verifyPollRef.current = null;
-            }
+            clearVerifyTimers();
             addPaidVideoAuto(movieIdStr);
             if (resolvedFullUrl) {
               setAutoUnlockedUrls((prev) => ({
@@ -1458,17 +1428,11 @@ export default function HomePage() {
         } catch {}
       };
 
-      checkOnce();
-      verifyPollRef.current = window.setInterval(checkOnce, 4000);
-
-      window.setTimeout(() => {
-        if (verifyPollRef.current !== null) {
-          window.clearInterval(verifyPollRef.current);
-          verifyPollRef.current = null;
-        }
-      }, 180000);
+      void checkOnce();
+      verifyPollRef.current = window.setInterval(() => void checkOnce(), 4000);
+      verifyTimeoutRef.current = window.setTimeout(() => clearVerifyTimers(), 180000);
     },
-    [addPaidVideoAuto, isEn]
+    [addPaidVideoAuto, clearVerifyTimers, isEn]
   );
 
   const resetAdultPrompt = (seedOffset: number) => {
@@ -1481,6 +1445,7 @@ export default function HomePage() {
   };
 
   const openMovieDirectly = (movie: MovieItem) => {
+    clearVerifyTimers();
     setPaymentNotice("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
@@ -1572,11 +1537,7 @@ export default function HomePage() {
     const cleanedAge = ageInput.trim();
     const parsedAge = Number(cleanedAge);
 
-    if (
-      !cleanedAge ||
-      Number.isNaN(parsedAge) ||
-      !Number.isFinite(parsedAge)
-    ) {
+    if (!cleanedAge || Number.isNaN(parsedAge) || !Number.isFinite(parsedAge)) {
       setAdultGuardError(
         isEn
           ? "Please enter your real age in numbers (example: 18 or above)."
@@ -1629,9 +1590,7 @@ export default function HomePage() {
     setAgeInput("");
     setMathInput("");
     setCommunityAnswer("");
-    if (targetMovie) {
-      openMovieDirectly(targetMovie);
-    }
+    if (targetMovie) openMovieDirectly(targetMovie);
   };
 
   const handleEmailClick = () => {
@@ -1682,9 +1641,7 @@ export default function HomePage() {
 
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard
-        .writeText(
-          `To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`
-        )
+        .writeText(`To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`)
         .catch(() => {});
     }
 
@@ -1811,9 +1768,7 @@ export default function HomePage() {
       return;
     }
 
-    if (!videoEl || typeof window === "undefined") {
-      return;
-    }
+    if (!videoEl || typeof window === "undefined") return;
 
     const sourceKey = `${activeVideoSrc}::${playTick}`;
     const alreadyLoadedSameUrl =
@@ -1881,18 +1836,16 @@ export default function HomePage() {
       hls.on(HlsLib.Events.MANIFEST_PARSED, (_, data) => {
         if (cancelled) return;
         const levels = data?.levels || [];
-        const opts: QualityOption[] = [];
-
-        levels.forEach((lvl, idx) => {
-          const label =
+        const opts: QualityOption[] = levels.map((lvl, idx) => ({
+          level: idx,
+          label:
             lvl.height && lvl.height >= 2160
               ? "4K"
               : lvl.height
               ? `${lvl.height}p`
-              : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`;
-          opts.push({ level: idx, label, height: lvl.height });
-        });
-
+              : `${Math.max(100, Math.round((lvl.bitrate || 0) / 1000))}kbps`,
+          height: lvl.height,
+        }));
         opts.push({ level: -1, label: "Auto" });
         setQualityOptions(opts.length > 1 ? opts : FALLBACK_QUALITY_BUTTONS);
 
@@ -1982,12 +1935,9 @@ export default function HomePage() {
     savePreferredQuality(opt.label);
 
     if (hlsInstanceRef.current) {
-      if (opt.level >= 0) {
+      if (opt.level >= 0 || opt.level === -1) {
         hlsInstanceRef.current.currentLevel = opt.level;
         hlsInstanceRef.current.loadLevel = opt.level;
-      } else if (opt.level === -1) {
-        hlsInstanceRef.current.currentLevel = -1;
-        hlsInstanceRef.current.loadLevel = -1;
       }
     }
 
@@ -2014,18 +1964,12 @@ export default function HomePage() {
 
   const handleDirectDownload = () => {
     if (!directDownloadUrl || !isCurrentMovieUnlocked || isDownloading) return;
-
     setIsDownloading(true);
-
     const proxyDownloadUrl = `/api/download?url=${encodeURIComponent(
       directDownloadUrl
     )}&filename=${encodeURIComponent(downloadFileName)}`;
-
     window.location.assign(proxyDownloadUrl);
-
-    window.setTimeout(() => {
-      setIsDownloading(false);
-    }, 1500);
+    window.setTimeout(() => setIsDownloading(false), 1500);
   };
 
   const activeCustomAds = settings.customAdsEnabled
@@ -2114,7 +2058,6 @@ export default function HomePage() {
         </a>
       );
     }
-
     return <div key={ad.id}>{content}</div>;
   };
 
@@ -2122,7 +2065,7 @@ export default function HomePage() {
     ? viewsMap[activeMovieIdStr] ?? getSyncedMovieViews(activeMovie)
     : 0;
   const activeMovieLikes = activeMovie
-    ? likesMap[activeMovieIdStr] ?? getBaseMovieLikes(activeMovie)
+    ? likesMap[activeMovieIdStr] ?? getBaseMovieLikes()
     : 0;
   const isActiveMovieLiked = activeMovie
     ? likedIds.includes(activeMovieIdStr)
@@ -2333,7 +2276,7 @@ export default function HomePage() {
               { label: isEn ? "All" : "Zote", value: "Zote" },
               { label: isEn ? "Series / Season" : "Season", value: "Season" },
               { label: "Single Movie", value: "Single movie" },
-              { label: isEn ? "Bongo Movie" : "Bongo Movie", value: "Bongo Movie" },
+              { label: "Bongo Movie", value: "Bongo Movie" },
               { label: isEn ? "Audio Stories" : "Simulizi", value: "Simulizi" },
               { label: isEn ? "Cartoons" : "Cartoon", value: "Cartoon" },
               { label: isEn ? "Adults 18+" : "Wakubwa 18+", value: "Wakubwa 18+" },
@@ -2414,9 +2357,7 @@ export default function HomePage() {
                   setCommunityAnswer("");
                   setAdultGuardError("");
                   setIsUnderAgeBlocked(false);
-                  if (category === "Wakubwa 18+") {
-                    setCategory("Zote");
-                  }
+                  if (category === "Wakubwa 18+") setCategory("Zote");
                 }}
                 className="rounded-lg border border-rose-400/40 px-2.5 py-1 text-[11px] font-bold hover:bg-rose-900/40 transition cursor-pointer"
               >
@@ -2668,6 +2609,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    clearVerifyTimers();
                     loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
@@ -2732,22 +2674,12 @@ export default function HomePage() {
                     playsInline
                     preload="metadata"
                     onPlay={() => recordMovieView(activeMovie)}
-                    onClick={() => {
-                      if (
-                        videoElementRef.current &&
-                        videoElementRef.current.paused
-                      ) {
-                        videoElementRef.current.play().catch(() => {});
-                      }
-                    }}
                     className="h-full w-full object-contain"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
                     {isCurrentMoviePaid && !isCurrentMovieUnlocked
-                      ? isEn
-                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
                       : isEn
                       ? "No video link."
                       : "Hakuna video."}
@@ -2927,7 +2859,7 @@ export default function HomePage() {
                     }`}
                   >
                     <span>{isActiveMovieLiked ? "♥" : "♡"}</span>
-                    <span>{isEn ? "Like" : "Like"}</span>
+                    <span>Like</span>
                     <span>{formatShortCount(activeMovieLikes)}</span>
                   </button>
                 </div>
@@ -2987,9 +2919,7 @@ export default function HomePage() {
                     onChange={(e) => {
                       const chosenId = e.target.value;
                       setSelectedPaidId(chosenId);
-                      if (chosenId) {
-                        addPaidVideoAuto(chosenId);
-                      }
+                      if (chosenId) addPaidVideoAuto(chosenId);
                     }}
                     className={`flex-1 rounded-lg border px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
                       darkMode
@@ -3358,11 +3288,6 @@ export default function HomePage() {
                     ? "Data stored locally in your browser (such as display language, dark/light mode, optional member identifier, and unlocked VIP titles) helps maintain your experience without selling personal profiles to third parties."
                     : "Taarifa zinazohifadhiwa kwenye kifaa chako au akaunti ya hiari (kama lugha, muonekano, utambulisho wa hiari wa mwanachama, na orodha ya video ulizolipia) hutumika kuboresha huduma na haziuzwi kwa wahusika wengine kinyume na sheria."}
                 </p>
-                <p>
-                  {isEn
-                    ? "Adults 18+ sections use age and verification checks to protect minors and promote responsible community viewing."
-                    : "Sehemu za Wakubwa 18+ hutumia uthibitisho wa umri na maswali ili kulinda watoto na kudumisha maadili ya jamii."}
-                </p>
               </div>
             )}
 
@@ -3373,58 +3298,23 @@ export default function HomePage() {
                     ? `By accessing or using ${siteTitle}, you agree to use the service lawfully, respect intellectual property and content rights, and refrain from unauthorized copying, redistribution, or bypassing access controls on VIP content.`
                     : `Kwa kutumia ${siteTitle}, unakubali kutumia huduma kwa njia halali, kuheshimu haki miliki na maudhui yaliyochapishwa, na kutonakili, kusambaza bila idhini, au kujaribu kukwepa vizuizi vya maudhui ya VIP.`}
                 </p>
-                <p>
-                  {isEn
-                    ? "VIP payments unlock designated paid titles according to the displayed price and terms. Content availability, schedules, and prices may be updated from time to time."
-                    : "Malipo ya VIP hufungua maudhui yaliyotengwa kulingana na bei na masharti yanayoonekana. Upatikanaji wa Single Movie, Season, Simulizi, Cartoon, na bei unaweza kubadilika mara kwa mara."}
-                </p>
-                <p>
-                  {isEn
-                    ? "Viewers must meet age requirements (18+ for adult categories) and accept full responsibility for how they view content on their own devices."
-                    : "Mtazamaji anapaswa kuzingatia vigezo vya umri (miaka 18+ kwa maudhui ya wakubwa) na kuwajibika na matumizi ya kifaa chake."}
-                </p>
               </div>
             )}
 
             {activeLegalModal === "HELP" && (
               <div className="space-y-3 text-xs leading-relaxed">
-                <p>
-                  {isEn
-                    ? `Need help with playback, VIP unlocking, downloads, or your account on ${siteTitle}? Use the guidance below or reach out to support.`
-                    : `Unahitaji msaada kuhusu uchezaji wa video, kufungua VIP, kupakua, au akaunti yako kwenye ${siteTitle}? Tumia maelezo hapa chini au wasiliana nasi.`}
-                </p>
                 <ul className="list-disc pl-5 space-y-1.5">
                   <li>
                     {isEn
-                      ? "Video not playing or buffering: check your internet connection, switch between Teaser and Full/Episode, or refresh the page."
-                      : "Video haichezi au inachelewa: hakiki intaneti yako, jaribu kubadili kati ya Kionjo na Kamili/Kipindi, au refresh ukurasa."}
+                      ? "Video not playing: switch between Teaser and Full/Episode or refresh."
+                      : "Video haichezi: badili kati ya Kionjo na Kamili/Kipindi au refresh."}
                   </li>
                   <li>
                     {isEn
-                      ? "VIP access: complete the listed payment for the title and use the Optional Account feature if you want your unlocked list synced across sessions."
-                      : "Ufikiaji wa VIP: kamilisha malipo yaliyoainishwa kwenye maudhui husika na tumia sehemu ya Akaunti (Hiari) ikiwa unataka orodha ya video zako ihifadhiwe."}
-                  </li>
-                  <li>
-                    {isEn
-                      ? "Age protection (18+): enter an age of 18 or above and answer the verification prompts accurately to access 18+ titles."
-                      : "Ulinzi wa umri (18+): weka umri wa miaka 18 au zaidi na ujibu maswali ya uthibitisho kwa usahihi ili kufungua sehemu ya 18+."}
+                      ? "VIP access: use Optional Account to keep paid titles synced."
+                      : "VIP: tumia Akaunti (Hiari) kuhifadhi video zako ulizolipia."}
                   </li>
                 </ul>
-                {hasSupportEmail && (
-                  <p className="font-semibold text-amber-400">
-                    {isEn ? "Support Email: " : "Barua pepe ya msaada: "}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveLegalModal(null);
-                        openContactBox();
-                      }}
-                      className="underline hover:text-amber-300 cursor-pointer"
-                    >
-                      {cleanSupportEmail}
-                    </button>
-                  </p>
-                )}
               </div>
             )}
           </div>
