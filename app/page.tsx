@@ -515,6 +515,23 @@ function extractMovieArray(payload: unknown): Record<string, unknown>[] {
   return [];
 }
 
+function normalizeEpisodes(rawEpisodes: unknown): EpisodeItem[] {
+  if (!Array.isArray(rawEpisodes)) return [];
+  return rawEpisodes
+    .map((ep, idx) => {
+      if (!ep || typeof ep !== "object") return null;
+      const obj = ep as Record<string, unknown>;
+      const url = String(obj.url || obj.videoUrl || obj.video_url || "").trim();
+      if (!url) return null;
+      return {
+        id: String(obj.id || `ep_${idx + 1}`),
+        title: String(obj.title || obj.name || `Episode ${idx + 1}`),
+        url,
+      };
+    })
+    .filter((ep): ep is EpisodeItem => Boolean(ep));
+}
+
 function normalizeMovies(raw: unknown): MovieItem[] {
   const list = extractMovieArray(raw);
   return list
@@ -522,44 +539,46 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       const status = String(item.status || "PUBLISHED").toUpperCase();
       return status !== "PRIVATE" && status !== "DRAFT";
     })
-    .map((item, idx) => ({
-      id: (item.id as string | number) ?? `movie_${idx + 1}`,
-      title: String(item.title || item.name || "Untitled"),
-      category: String(item.category || "Single movie"),
-      season: String(item.season || "Season 1"),
-      year: (item.year as string | number) ?? "2026",
-      quality: "4K",
-      access: String(item.access || "Free"),
-      price: String(item.price || ""),
-      paymentLink: String(item.paymentLink || item.payment_link || ""),
-      description: String(item.description || ""),
-      videoUrl: String(
-        item.videoUrl ||
-          item.video_url ||
-          item.stream_url ||
-          item.download_url ||
-          item.url ||
-          ""
-      ),
-      teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
-      embedUrl: String(item.embedUrl || item.embed_url || ""),
-      downloadUrl: String(
-        item.downloadUrl ||
-          item.download_url ||
-          item.video_url ||
+    .map((item, idx) => {
+      const rawEps =
+        item.episodes ?? item.episode_list ?? item.season_episodes ?? [];
+      return {
+        id: (item.id as string | number) ?? `movie_${idx + 1}`,
+        title: String(item.title || item.name || "Untitled"),
+        category: String(item.category || "Single movie"),
+        season: String(item.season || "Season 1"),
+        year: (item.year as string | number) ?? "2026",
+        quality: "4K",
+        access: String(item.access || "Free"),
+        price: String(item.price || ""),
+        paymentLink: String(item.paymentLink || item.payment_link || ""),
+        description: String(item.description || ""),
+        videoUrl: String(
           item.videoUrl ||
-          item.url ||
-          ""
-      ),
-      fileName: String(item.fileName || item.file_name || ""),
-      poster: String(
-        item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
-      ),
-      status: String(item.status || "PUBLISHED"),
-      episodes: Array.isArray(item.episodes)
-        ? (item.episodes as EpisodeItem[])
-        : [],
-    }));
+            item.video_url ||
+            item.stream_url ||
+            item.download_url ||
+            item.url ||
+            ""
+        ),
+        teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
+        embedUrl: String(item.embedUrl || item.embed_url || ""),
+        downloadUrl: String(
+          item.downloadUrl ||
+            item.download_url ||
+            item.video_url ||
+            item.videoUrl ||
+            item.url ||
+            ""
+        ),
+        fileName: String(item.fileName || item.file_name || ""),
+        poster: String(
+          item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
+        ),
+        status: String(item.status || "PUBLISHED"),
+        episodes: normalizeEpisodes(rawEps),
+      };
+    });
 }
 
 function mergeMovieLists(
@@ -1254,7 +1273,6 @@ export default function HomePage() {
     []
   );
 
-  // Auto View & Auto Like ya dunia nzima kwa video iliyofunguliwa
   useEffect(() => {
     if (!activeMovie || typeof window === "undefined") return;
     if (isAdultCategory(activeMovie.category) && !adultUnlocked) return;
@@ -2935,38 +2953,51 @@ export default function HomePage() {
                 )}
               </div>
 
-              {isCurrentMovieUnlocked &&
-                activeMovie.episodes &&
-                activeMovie.episodes.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {activeMovie.episodes.map((ep, index) => {
-                      const epUrl = resolveR2VideoUrl(ep.url);
-                      const isSelectedEp =
-                        playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
-                      return (
-                        <button
-                          key={ep.id || `${ep.title}-${index}`}
-                          type="button"
-                          onClick={() => {
-                            setPlayerMode("EPISODE");
-                            setActiveEpisodeUrl(epUrl);
-                            setAutoPlayRequested(true);
-                            setPlayTick((prev) => prev + 1);
-                          }}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                            isSelectedEp
-                              ? "bg-amber-500 text-black"
-                              : darkMode
-                              ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                              : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
-                          }`}
-                        >
-                          {ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+              {activeMovie.episodes && activeMovie.episodes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {activeMovie.episodes.map((ep, index) => {
+                    const epUrl = resolveR2VideoUrl(ep.url);
+                    const isSelectedEp =
+                      playerMode === "EPISODE" && activeEpisodeUrl === epUrl;
+                    const isLockedEp =
+                      isCurrentMoviePaid && !isCurrentMovieUnlocked;
+                    return (
+                      <button
+                        key={ep.id || `${ep.title}-${index}`}
+                        type="button"
+                        onClick={() => {
+                          if (isLockedEp) {
+                            setPaymentNotice(
+                              isEn
+                                ? `Unlock full VIP access (${currentMoviePriceTzs.toLocaleString()} TZS) to play episodes.`
+                                : `Lipia VIP (${currentMoviePriceTzs.toLocaleString()} TZS) ili kucheza vipindi.`
+                            );
+                            engagementSectionRef.current?.scrollIntoView({
+                              behavior: "smooth",
+                              block: "center",
+                            });
+                            return;
+                          }
+                          setPlayerMode("EPISODE");
+                          setActiveEpisodeUrl(epUrl);
+                          setAutoPlayRequested(true);
+                          setPlayTick((prev) => prev + 1);
+                        }}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                          isSelectedEp
+                            ? "bg-amber-500 text-black"
+                            : darkMode
+                            ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                            : "bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
+                        }`}
+                      >
+                        {isLockedEp ? "🔒 " : ""}
+                        {ep.title || `${isEn ? "Ep" : "Kip"} ${index + 1}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {activeRawDescription.trim() && (
                 <div className="space-y-1">
