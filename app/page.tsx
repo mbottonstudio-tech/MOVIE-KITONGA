@@ -2144,6 +2144,11 @@ export default function HomePage() {
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
   const downloadFileName = buildMp4FileName(activeMovie?.title);
+  const proxyDownloadHref = directDownloadUrl
+    ? `/api/download?url=${encodeURIComponent(
+        directDownloadUrl
+      )}&filename=${encodeURIComponent(downloadFileName)}`
+    : "";
 
   const activeCustomAds = settings.customAdsEnabled
     ? settings.customAds.filter((ad) => ad.active)
@@ -3004,12 +3009,10 @@ export default function HomePage() {
                   )}
                 </div>
 
-                {isCurrentMovieUnlocked && directDownloadUrl && (
+                {isCurrentMovieUnlocked && proxyDownloadHref && (
                   <a
-                    href={directDownloadUrl}
+                    href={proxyDownloadHref}
                     download={downloadFileName}
-                    target="_blank"
-                    rel="noreferrer"
                     className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400"
                   >
                     ⬇ {isEn ? "Download" : "Pakua"}
