@@ -2,6 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
+type KVNamespaceLike = {
+  get: (key: string) => Promise<string | null>;
+  put: (
+    key: string,
+    value: string,
+    opts?: { expirationTtl?: number }
+  ) => Promise<void>;
+};
+
+function getKVBinding(): KVNamespaceLike | null {
+  const g = globalThis as unknown as {
+    MOVIE_KITONGA_KV?: KVNamespaceLike;
+    __env?: { MOVIE_KITONGA_KV?: KVNamespaceLike };
+  };
+  return g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV || null;
+}
+
 function isPaidStatus(statusVal: unknown): boolean {
   const s = String(statusVal || "")
     .trim()
@@ -13,6 +30,12 @@ function isPaidStatus(statusVal: unknown): boolean {
     s === "COMPLETED" ||
     s === "SETTLED"
   );
+}
+
+export async function GET() {
+  const hasApiKey = Boolean(process.env.INFINITYPAY_API_KEY?.trim());
+  const hasKv = Boolean(getKVBinding());
+  return NextResponse.json({ ok: true, hasApiKey, hasKv }, { status: 200 });
 }
 
 export async function POST(req: NextRequest) {
@@ -28,17 +51,38 @@ export async function POST(req: NextRequest) {
     const customerRef = String(body?.customerRef || "").trim();
     const phone = String(body?.phone || "").trim();
 
-    if (!orderId && !customerRef && !phone) {
+    const candidates = [orderId, customerRef, phone].filter(Boolean);
+    if (candidates.length === 0) {
       return NextResponse.json(
-        { paid: false, status: "MISSING_REFERENCE" },
+        { paid: false, unlocked: false, status: "MISSING_REFERENCE" },
         { status: 400 }
       );
+    }
+
+    const kv = getKVBinding();
+    if (kv) {
+      for (const ref of candidates) {
+        const cached = await kv.get(`paid_order:${ref}`);
+        if (cached) {
+          return NextResponse.json(
+            {
+              paid: true,
+              unlocked: true,
+              status: "PAID",
+              matchedRef: ref,
+              source: "kv",
+            },
+            { status: 200 }
+          );
+        }
+      }
     }
 
     if (!apiKey) {
       return NextResponse.json(
         {
           paid: false,
+          unlocked: false,
           status: "CONFIG_REQUIRED",
           message: "Add INFINITYPAY_API_KEY in Cloudflare Workers secrets.",
         },
@@ -46,7 +90,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const candidates = [orderId, customerRef, phone].filter(Boolean);
     let lastStatus = "PENDING";
 
     for (const ref of candidates) {
@@ -71,20 +114,27 @@ export async function POST(req: NextRequest) {
 
       lastStatus = String(status).toUpperCase();
       if (isPaidStatus(status)) {
+        if (kv) {
+          await kv.put(
+            `paid_order:${ref}`,
+            JSON.stringify({ paidAt: Date.now(), status: lastStatus }),
+            { expirationTtl: 60 * 60 * 24 * 30 }
+          );
+        }
         return NextResponse.json(
-          { paid: true, status: lastStatus, matchedRef: ref },
+          { paid: true, unlocked: true, status: lastStatus, matchedRef: ref },
           { status: 200 }
         );
       }
     }
 
     return NextResponse.json(
-      { paid: false, status: lastStatus },
+      { paid: false, unlocked: false, status: lastStatus },
       { status: 200 }
     );
   } catch {
     return NextResponse.json(
-      { paid: false, status: "ERROR" },
+      { paid: false, unlocked: false, status: "ERROR" },
       { status: 200 }
     );
   }
