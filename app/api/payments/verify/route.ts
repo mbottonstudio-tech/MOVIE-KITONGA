@@ -11,21 +11,31 @@ type KVNamespaceLike = {
   ) => Promise<void>;
 };
 
-async function getKVBinding(): Promise<KVNamespaceLike | null> {
+type CloudflareEnvWithKV = {
+  MOVIE_KITONGA_KV?: KVNamespaceLike;
+  INFINITYPAY_API_KEY?: string;
+  INFINITYPAY_VERIFY_URL?: string;
+};
+
+async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
   try {
     const mod = await import("@opennextjs/cloudflare");
-    const maybeCtx = await mod.getCloudflareContext({ async: true });
-    const env = maybeCtx?.env as { MOVIE_KITONGA_KV?: KVNamespaceLike } | undefined;
-    if (env?.MOVIE_KITONGA_KV) return env.MOVIE_KITONGA_KV;
+    const ctx = await mod.getCloudflareContext({ async: true });
+    if (ctx?.env && typeof ctx.env === "object") {
+      return ctx.env as CloudflareEnvWithKV;
+    }
   } catch {
-    // Fallback if not running under OpenNext async context
+    // Fallback outside OpenNext async context
   }
 
   const g = globalThis as unknown as {
     MOVIE_KITONGA_KV?: KVNamespaceLike;
-    __env?: { MOVIE_KITONGA_KV?: KVNamespaceLike };
+    __env?: CloudflareEnvWithKV;
   };
-  return g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV || null;
+
+  return {
+    MOVIE_KITONGA_KV: g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV,
+  };
 }
 
 function isPaidStatus(statusVal: unknown): boolean {
@@ -41,19 +51,38 @@ function isPaidStatus(statusVal: unknown): boolean {
   );
 }
 
+function normalizeRef(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
 export async function GET() {
-  const hasApiKey = Boolean(process.env.INFINITYPAY_API_KEY?.trim());
-  const kv = await getKVBinding();
+  const env = await getCloudflareEnv();
+  const apiKey =
+    env.INFINITYPAY_API_KEY?.trim() ||
+    process.env.INFINITYPAY_API_KEY?.trim() ||
+    "";
+  const kv = env.MOVIE_KITONGA_KV || null;
+
   return NextResponse.json(
-    { ok: true, hasApiKey, hasKv: Boolean(kv) },
+    {
+      ok: true,
+      hasApiKey: Boolean(apiKey),
+      hasKv: Boolean(kv),
+      bindingName: "MOVIE_KITONGA_KV",
+    },
     { status: 200 }
   );
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = process.env.INFINITYPAY_API_KEY?.trim() || "";
+    const env = await getCloudflareEnv();
+    const apiKey =
+      env.INFINITYPAY_API_KEY?.trim() ||
+      process.env.INFINITYPAY_API_KEY?.trim() ||
+      "";
     const verifyUrl = (
+      env.INFINITYPAY_VERIFY_URL?.trim() ||
       process.env.INFINITYPAY_VERIFY_URL?.trim() ||
       "https://api.infinitypay.me/v1/collections"
     ).replace(/\/+$/, "");
@@ -62,30 +91,40 @@ export async function POST(req: NextRequest) {
     const orderId = String(body?.orderId || "").trim();
     const customerRef = String(body?.customerRef || "").trim();
     const phone = String(body?.phone || "").trim();
+    const movieId = String(body?.movieId || "").trim();
 
-    const candidates = [orderId, customerRef, phone].filter(Boolean);
-    if (candidates.length === 0) {
+    const rawCandidates = [orderId, customerRef, phone].filter(Boolean);
+    if (rawCandidates.length === 0) {
       return NextResponse.json(
         { paid: false, unlocked: false, status: "MISSING_REFERENCE" },
         { status: 400 }
       );
     }
 
-    const kv = await getKVBinding();
+    const kv = env.MOVIE_KITONGA_KV || null;
+
     if (kv) {
-      for (const ref of candidates) {
-        const cached = await kv.get(`paid_order:${ref}`);
-        if (cached) {
-          return NextResponse.json(
-            {
-              paid: true,
-              unlocked: true,
-              status: "PAID",
-              matchedRef: ref,
-              source: "kv",
-            },
-            { status: 200 }
-          );
+      for (const ref of rawCandidates) {
+        const keysToCheck = [
+          `paid_order:${ref}`,
+          `paid_order:${normalizeRef(ref)}`,
+          movieId ? `paid_movie:${movieId}:${normalizeRef(ref)}` : "",
+        ].filter(Boolean);
+
+        for (const k of keysToCheck) {
+          const cached = await kv.get(k);
+          if (cached) {
+            return NextResponse.json(
+              {
+                paid: true,
+                unlocked: true,
+                status: "PAID",
+                matchedRef: ref,
+                source: "kv",
+              },
+              { status: 200 }
+            );
+          }
         }
       }
     }
@@ -104,7 +143,7 @@ export async function POST(req: NextRequest) {
 
     let lastStatus = "PENDING";
 
-    for (const ref of candidates) {
+    for (const ref of rawCandidates) {
       const lookupId = encodeURIComponent(ref);
       const res = await fetch(`${verifyUrl}/${lookupId}`, {
         method: "GET",
@@ -125,16 +164,43 @@ export async function POST(req: NextRequest) {
         "PENDING";
 
       lastStatus = String(status).toUpperCase();
+
       if (isPaidStatus(status)) {
+        const videoUrl =
+          data?.videoUrl ??
+          data?.data?.videoUrl ??
+          data?.collection?.videoUrl ??
+          undefined;
+
         if (kv) {
-          await kv.put(
-            `paid_order:${ref}`,
-            JSON.stringify({ paidAt: Date.now(), status: lastStatus }),
-            { expirationTtl: 60 * 60 * 24 * 30 }
-          );
+          const payload = JSON.stringify({
+            paidAt: Date.now(),
+            status: lastStatus,
+            movieId: movieId || undefined,
+          });
+          const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
+
+          await Promise.all([
+            kv.put(`paid_order:${ref}`, payload, ttl),
+            kv.put(`paid_order:${normalizeRef(ref)}`, payload, ttl),
+            movieId
+              ? kv.put(
+                  `paid_movie:${movieId}:${normalizeRef(ref)}`,
+                  payload,
+                  ttl
+                )
+              : Promise.resolve(),
+          ]);
         }
+
         return NextResponse.json(
-          { paid: true, unlocked: true, status: lastStatus, matchedRef: ref },
+          {
+            paid: true,
+            unlocked: true,
+            status: lastStatus,
+            matchedRef: ref,
+            videoUrl,
+          },
           { status: 200 }
         );
       }
