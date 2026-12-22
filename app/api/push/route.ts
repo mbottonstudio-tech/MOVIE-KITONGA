@@ -33,6 +33,7 @@ type KVNamespaceLike = {
 
 type EnvBindings = {
   PUSH_KV?: KVNamespaceLike;
+  PUSH_RELAY_URL?: string;
   ADMIN_PUSH_TOKEN?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
@@ -71,7 +72,7 @@ async function listAllSubscriptions(
     const page = await kv.list({ prefix: SUB_PREFIX, cursor });
     for (const entry of page.keys) {
       const raw = (await kv.get(entry.name, "json")) as PushSubscriptionJSON | null;
-      if (raw?.endpoint) {
+      if (raw?.endpoint && raw.keys?.p256dh && raw.keys?.auth) {
         results.push({ key: entry.name, sub: raw });
       }
     }
@@ -157,8 +158,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const key = subKeyFromEndpoint(sub.endpoint);
-    await kv.put(key, JSON.stringify(sub));
+    await kv.put(subKeyFromEndpoint(sub.endpoint), JSON.stringify(sub));
     return NextResponse.json({ ok: true, saved: true });
   }
 
@@ -178,13 +178,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Huna ruhusa ya kutuma broadcast." }, { status: 401 });
     }
 
-    if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) {
-      return NextResponse.json(
-        { error: "Weka VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, na VAPID_SUBJECT kwenye Worker secrets." },
-        { status: 500 }
-      );
-    }
-
     const subs = await listAllSubscriptions(kv);
     const now = new Date().toISOString();
     const historyId = `${Date.now()}`;
@@ -193,7 +186,7 @@ export async function POST(req: NextRequest) {
       title: body.title || "MOVIE KITONGA",
       body: body.body || "Kuna post mpya imewekwa sasa hivi.",
       url: body.url || "/",
-      icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
+      icon: "/logo.png",
       sentAt: now,
       totalSubscribers: subs.length,
     };
@@ -201,19 +194,44 @@ export async function POST(req: NextRequest) {
     await kv.put(`${HISTORY_PREFIX}${historyId}`, JSON.stringify(payload));
 
     let sent = 0;
-    const removed = 0;
+    let removed = 0;
     let failed = 0;
 
-    for (const item of subs) {
-      try {
-        // Kumbuka: Browser push services zinahitaji RFC 8291 encryption + VAPID JWT.
-        // Historia imehifadhiwa KV; unganisha sender ya Web Push hapa ili kuamsha simu zote.
-        void item;
-        void payload;
-        failed++;
-      } catch {
-        failed++;
+    if (env.PUSH_RELAY_URL && subs.length > 0) {
+      const relayRes = await fetch(env.PUSH_RELAY_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(env.ADMIN_PUSH_TOKEN ? { Authorization: `Bearer ${env.ADMIN_PUSH_TOKEN}` } : {}),
+        },
+        body: JSON.stringify({
+          subscriptions: subs.map((s) => s.sub),
+          payload,
+          vapid: {
+            publicKey: env.VAPID_PUBLIC_KEY,
+            privateKey: env.VAPID_PRIVATE_KEY,
+            subject: env.VAPID_SUBJECT,
+          },
+        }),
+      });
+
+      if (relayRes.ok) {
+        const relayData = (await relayRes.json().catch(() => ({}))) as {
+          sent?: number;
+          failed?: number;
+          expiredEndpoints?: string[];
+        };
+        sent = Number(relayData.sent || 0);
+        failed = Number(relayData.failed || 0);
+        for (const ep of relayData.expiredEndpoints || []) {
+          await kv.delete(subKeyFromEndpoint(ep));
+          removed++;
+        }
+      } else {
+        failed = subs.length;
       }
+    } else {
+      failed = subs.length;
     }
 
     return NextResponse.json({
@@ -223,7 +241,9 @@ export async function POST(req: NextRequest) {
       removed,
       failed,
       historyItem: payload,
-      note: "Subscriptions na historia vimehifadhiwa KV; unganisha Web Push sender (RFC 8291) kwa push za simu.",
+      note: env.PUSH_RELAY_URL
+        ? "Imetumwa kupitia PUSH_RELAY_URL na kuhifadhiwa KV."
+        : "Historia imehifadhiwa KV; weka PUSH_RELAY_URL kwa push za simu duniani kote.",
     });
   }
 
