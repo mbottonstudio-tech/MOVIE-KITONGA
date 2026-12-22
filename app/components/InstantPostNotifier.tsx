@@ -4,11 +4,26 @@ import React, { useState } from "react";
 
 type InstantPostNotifierProps = {
   isAdmin?: boolean;
-  onPublishPost?: (post: { title: string; category: string; url: string }) => void;
+  vapidPublicKey?: string;
+  adminToken?: string;
+  onPublishPost?: (post: { title: string; category: string; url: string }) => Promise<void> | void;
 };
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const output = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) {
+    output[i] = rawData.charCodeAt(i);
+  }
+  return output;
+}
 
 export default function InstantPostNotifier({
   isAdmin = false,
+  vapidPublicKey,
+  adminToken,
   onPublishPost,
 }: InstantPostNotifierProps) {
   const [statusMsg, setStatusMsg] = useState("");
@@ -20,13 +35,12 @@ export default function InstantPostNotifier({
   const enableNotifications = async () => {
     setStatusMsg("");
 
-    if (typeof window === "undefined" || !("Notification" in window)) {
+    if (
+      typeof window === "undefined" ||
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator)
+    ) {
       setStatusMsg("Kifaa au kivinjari hiki hakitumii notifications.");
-      return;
-    }
-
-    if (!("serviceWorker" in navigator)) {
-      setStatusMsg("Service Worker haipatikani kwenye kivinjari hiki.");
       return;
     }
 
@@ -36,27 +50,51 @@ export default function InstantPostNotifier({
       return;
     }
 
-    const registration = await navigator.serviceWorker.register("/sw.js");
-    const fakeSubscriptionEndpoint = `webpush://moviekitonga/${encodeURIComponent(
-      navigator.userAgent.slice(0, 40)
-    )}`;
+    try {
+      const registration = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
 
-    await fetch("/api/push", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        subscription: {
-          endpoint: fakeSubscriptionEndpoint,
-        },
-      }),
-    });
+      const publicKey = vapidPublicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "";
+      let subscription: PushSubscription | null = null;
 
-    await registration.showNotification("MOVIE KITONGA", {
-      body: "Umewasha taarifa za papo hapo! Utapata ujumbe kila post mpya inapopostiwa.",
-      icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
-    });
+      if (publicKey && "pushManager" in registration) {
+        const existing = await registration.pushManager.getSubscription();
+        subscription =
+          existing ??
+          (await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
+          }));
+      }
 
-    setStatusMsg("Umewasha ujumbe wa papo hapo kikamilifu.");
+      const res = await fetch("/api/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "subscribe",
+          subscription: subscription ? subscription.toJSON() : null,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMsg(data?.error || `Imeshindikana kusajili push (${res.status}).`);
+        return;
+      }
+
+      await registration.showNotification("MOVIE KITONGA", {
+        body: "Umewasha taarifa za papo hapo! Utapata ujumbe kila post mpya inapopostiwa.",
+        icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
+      });
+
+      setStatusMsg(
+        subscription
+          ? "Umewasha ujumbe wa papo hapo na kusajiliwa kwenye server."
+          : "Umewasha ujumbe wa ndani (weka VAPID_PUBLIC_KEY kwa push za mbali)."
+      );
+    } catch {
+      setStatusMsg("Hitilafu wakati wa kuwasha notifications.");
+    }
   };
 
   const handleInstantPublish = async (e: React.FormEvent) => {
@@ -74,37 +112,49 @@ export default function InstantPostNotifier({
       const targetUrl = postUrl.trim() || "/";
       const bodyText = `${cleanTitle} (${postCategory}) — Imewekwa sasa hivi!`;
 
-      await fetch("/api/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: `MOVIE KITONGA · ${postCategory}`,
-          body: bodyText,
-          url: targetUrl,
-        }),
-      });
-
-      if (typeof window !== "undefined" && "Notification" in window) {
-        if (Notification.permission === "granted" && "serviceWorker" in navigator) {
-          const reg = await navigator.serviceWorker.ready;
-          await reg.showNotification(`MOVIE KITONGA · ${postCategory}`, {
-            body: bodyText,
-            icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
-            data: { url: targetUrl },
-          });
-        }
-      }
-
       if (onPublishPost) {
-        onPublishPost({
+        await onPublishPost({
           title: cleanTitle,
           category: postCategory,
           url: targetUrl,
         });
       }
 
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (adminToken) {
+        headers.Authorization = `Bearer ${adminToken}`;
+      }
+
+      const res = await fetch("/api/push", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: "broadcast",
+          title: `MOVIE KITONGA · ${postCategory}`,
+          body: bodyText,
+          url: targetUrl,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMsg(data?.error || `Post imerekodiwa, lakini /api/push imerudisha ${res.status}.`);
+        return;
+      }
+
+      if (Notification.permission === "granted" && "serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification(`MOVIE KITONGA · ${postCategory}`, {
+          body: bodyText,
+          icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
+          data: { url: targetUrl },
+        });
+      }
+
       setPostTitle("");
-      setStatusMsg("Post imetumwa na ujumbe umeachiwa kwa muda husika.");
+      setStatusMsg(
+        `Imetumwa. Waliofikiwa: ${data?.sent ?? 0}/${data?.totalSubscribers ?? 0}.`
+      );
     } catch {
       setStatusMsg("Imeshindikana kutuma ujumbe kwa sasa.");
     } finally {
