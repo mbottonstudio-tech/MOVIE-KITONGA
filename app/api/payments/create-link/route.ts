@@ -1,11 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
 
+export const dynamic = "force-dynamic";
+
+type KvNamespaceLike = {
+  get: (key: string, type?: "text" | "json") => Promise<unknown>;
+  put: (
+    key: string,
+    value: string,
+    opts?: { expirationTtl?: number }
+  ) => Promise<void>;
+};
+
+type CloudflareEnvWithKv = {
+  MOVIE_KITONGA_KV?: KvNamespaceLike;
+};
+
+async function getKvBinding(): Promise<KvNamespaceLike | null> {
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    const ctx = await mod.getCloudflareContext({ async: true });
+    const env = ctx?.env as CloudflareEnvWithKv | undefined;
+    const binding = env?.MOVIE_KITONGA_KV;
+    if (
+      binding &&
+      typeof binding.get === "function" &&
+      typeof binding.put === "function"
+    ) {
+      return binding;
+    }
+  } catch {
+    // Fallback outside OpenNext async context
+  }
+
+  const g = globalThis as unknown as {
+    MOVIE_KITONGA_KV?: KvNamespaceLike;
+    __env?: CloudflareEnvWithKv;
+  };
+  return g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV || null;
+}
+
+export async function GET() {
+  const kv = await getKvBinding();
+  return NextResponse.json(
+    { ok: true, hasKv: Boolean(kv), bindingName: "MOVIE_KITONGA_KV" },
+    { status: 200 }
+  );
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const orderId = String(body?.orderId || `MK_${Date.now()}`);
-    const amount = Math.max(0, Number(body?.amount || 0));
+    const orderId = String(body?.orderId || `MK_${Date.now()}`).trim();
+    const amount = Math.max(0, Math.round(Number(body?.amount || 0)));
     const fallbackPaymentLink = String(body?.fallbackPaymentLink || "").trim();
+    const postId = String(body?.postId || body?.movieId || "").trim();
+    const customerRef = String(body?.customerRef || "").trim();
 
     if (amount <= 0) {
       return NextResponse.json(
@@ -14,8 +63,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const kv = await getKvBinding();
+    if (kv) {
+      const ttl = { expirationTtl: 60 * 60 * 24 * 7 };
+      const pendingRecord = JSON.stringify({
+        orderId,
+        postId: postId || undefined,
+        customerRef: customerRef || undefined,
+        expectedAmountTzs: amount,
+        amountPaidTzs: 0,
+        status: "pending",
+        unlocked: false,
+        paid: false,
+        createdAt: Date.now(),
+      });
+
+      await Promise.all([
+        kv.put(`order:${orderId}`, pendingRecord, ttl),
+        customerRef
+          ? kv.put(`order_ref:${customerRef.toLowerCase()}`, pendingRecord, ttl)
+          : Promise.resolve(),
+      ]);
+    }
+
     return NextResponse.json({
       orderId,
+      customerRef: customerRef || undefined,
       amount,
       checkoutUrl: fallbackPaymentLink || null,
     });
