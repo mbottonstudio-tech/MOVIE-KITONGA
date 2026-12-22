@@ -4,13 +4,18 @@ export const dynamic = "force-dynamic";
 
 type KvNamespaceLike = {
   get: (key: string, type?: "text" | "json") => Promise<unknown>;
-  put: (key: string, value: string) => Promise<void>;
+  put: (
+    key: string,
+    value: string,
+    opts?: { expirationTtl?: number }
+  ) => Promise<void>;
 };
 
 type OrderRecord = {
   orderId: string;
   postId?: string;
   customerRef?: string;
+  phone?: string;
   expectedAmountTzs?: number;
   amountPaidTzs: number;
   status: string;
@@ -20,7 +25,34 @@ type OrderRecord = {
   updatedAt: number;
 };
 
-function getKvBinding(): KvNamespaceLike | null {
+type CloudflareEnvWithKv = {
+  MOVIE_KITONGA_KV?: KvNamespaceLike;
+  PAYMENTS_KV?: KvNamespaceLike;
+  ORDERS_KV?: KvNamespaceLike;
+  KV?: KvNamespaceLike;
+};
+
+async function getKvBinding(): Promise<KvNamespaceLike | null> {
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    const ctx = await mod.getCloudflareContext({ async: true });
+    const env = ctx?.env as CloudflareEnvWithKv | undefined;
+    const binding =
+      env?.MOVIE_KITONGA_KV ||
+      env?.PAYMENTS_KV ||
+      env?.ORDERS_KV ||
+      env?.KV;
+    if (
+      binding &&
+      typeof binding.get === "function" &&
+      typeof binding.put === "function"
+    ) {
+      return binding;
+    }
+  } catch {
+    // Fallback outside OpenNext async context
+  }
+
   const g = globalThis as Record<string, unknown>;
   const candidates = [
     g.__env,
@@ -31,7 +63,7 @@ function getKvBinding(): KvNamespaceLike | null {
   for (const bag of candidates) {
     if (!bag || typeof bag !== "object") continue;
     const record = bag as Record<string, unknown>;
-    for (const key of ["PAYMENTS_KV", "ORDERS_KV", "KV", "MOVIE_KITONGA_KV"]) {
+    for (const key of ["MOVIE_KITONGA_KV", "PAYMENTS_KV", "ORDERS_KV", "KV"]) {
       const binding = record[key] as KvNamespaceLike | undefined;
       if (
         binding &&
@@ -45,6 +77,18 @@ function getKvBinding(): KvNamespaceLike | null {
   return null;
 }
 
+function normalizeRef(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export async function GET() {
+  const kv = await getKvBinding();
+  return NextResponse.json(
+    { ok: true, hasKv: Boolean(kv), bindingName: "MOVIE_KITONGA_KV" },
+    { status: 200 }
+  );
+}
+
 export async function POST(req: Request) {
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -52,24 +96,32 @@ export async function POST(req: Request) {
     const orderId = String(
       body.orderId || body.reference || body.order_id || ""
     ).trim();
-    const postId = String(body.postId || body.videoId || "").trim();
-    const customerRef = String(body.customerRef || "").trim();
+    const postId = String(
+      body.postId || body.movieId || body.videoId || ""
+    ).trim();
+    const customerRef = String(
+      body.customerRef || body.customer_ref || ""
+    ).trim();
+    const phone = String(body.phone || body.msisdn || "").trim();
     const status = String(
       body.status || body.paymentStatus || ""
     ).toUpperCase();
     const amountPaid = Number(
       body.amountPaid ?? body.amount ?? body.totalAmount ?? 0
     );
+    const videoUrl =
+      typeof body.videoUrl === "string" ? body.videoUrl.trim() : undefined;
 
-    if (!orderId) {
+    const primaryRef = orderId || customerRef || phone;
+    if (!primaryRef) {
       return NextResponse.json(
         { ok: false, unlocked: false, reason: "orderId inahitajika" },
         { status: 400 }
       );
     }
 
-    const kv = getKvBinding();
-    const kvKey = `order:${orderId}`;
+    const kv = await getKvBinding();
+    const kvKey = `order:${primaryRef}`;
     let existing: OrderRecord | null = null;
 
     if (kv) {
@@ -99,11 +151,14 @@ export async function POST(req: Request) {
         expectedAmount <= 0 ||
         Math.round(amountPaid) === Math.round(expectedAmount));
 
+    const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
+
     if (isCompleted && isExactAmount) {
       const record: OrderRecord = {
-        orderId,
+        orderId: primaryRef,
         postId: postId || existing?.postId,
         customerRef: customerRef || existing?.customerRef,
+        phone: phone || existing?.phone,
         expectedAmountTzs:
           Number.isFinite(expectedAmount) && expectedAmount > 0
             ? Math.round(expectedAmount)
@@ -112,39 +167,56 @@ export async function POST(req: Request) {
         status: "paid_exact",
         unlocked: true,
         paid: true,
-        videoUrl: existing?.videoUrl,
+        videoUrl: videoUrl || existing?.videoUrl,
         updatedAt: Date.now(),
       };
 
       if (kv) {
-        await kv.put(kvKey, JSON.stringify(record));
+        const serialized = JSON.stringify(record);
+        const refs = [orderId, customerRef, phone].filter(Boolean);
+        const writes: Promise<void>[] = [
+          kv.put(kvKey, serialized, ttl),
+          ...refs.flatMap((ref) => [
+            kv.put(`paid_order:${ref}`, serialized, ttl),
+            kv.put(`paid_order:${normalizeRef(ref)}`, serialized, ttl),
+            postId
+              ? kv.put(
+                  `paid_movie:${postId}:${normalizeRef(ref)}`,
+                  serialized,
+                  ttl
+                )
+              : Promise.resolve(),
+          ]),
+        ];
+        await Promise.all(writes);
       }
 
       return NextResponse.json({
         ok: true,
         unlocked: true,
         paid: true,
-        orderId,
+        orderId: primaryRef,
         postId: record.postId,
         amountPaidTzs: record.amountPaidTzs,
       });
     }
 
     const rejectedRecord: OrderRecord = {
-      orderId,
+      orderId: primaryRef,
       postId: postId || existing?.postId,
       customerRef: customerRef || existing?.customerRef,
+      phone: phone || existing?.phone,
       expectedAmountTzs: expectedAmount,
       amountPaidTzs: Number.isFinite(amountPaid) ? Math.round(amountPaid) : 0,
       status: "rejected",
       unlocked: false,
       paid: false,
-      videoUrl: existing?.videoUrl,
+      videoUrl: videoUrl || existing?.videoUrl,
       updatedAt: Date.now(),
     };
 
     if (kv) {
-      await kv.put(kvKey, JSON.stringify(rejectedRecord));
+      await kv.put(kvKey, JSON.stringify(rejectedRecord), ttl);
     }
 
     return NextResponse.json(
