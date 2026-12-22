@@ -3,10 +3,16 @@ import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
+const DEFAULT_ALLOWED_HOSTS = ["pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev"];
+
+const ENV_ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
   .split(",")
   .map((h) => h.trim().toLowerCase())
   .filter(Boolean);
+
+const ALLOWED_HOSTS = Array.from(
+  new Set([...DEFAULT_ALLOWED_HOSTS, ...ENV_ALLOWED_HOSTS])
+);
 
 function sanitizeFileName(rawFilename: string): string {
   const cleaned = rawFilename
@@ -121,6 +127,7 @@ export async function GET(req: NextRequest) {
         finalName
       )}`
     );
+    headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Cache-Control", "no-store");
 
     const contentLength = upstream.headers.get("content-length");
