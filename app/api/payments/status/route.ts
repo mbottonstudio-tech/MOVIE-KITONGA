@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 type UnlockedOrderRecord = {
   orderId: string;
   videoId?: string;
+  postId?: string;
   customerRef?: string;
   unlocked?: boolean;
   paid?: boolean;
@@ -82,6 +83,6 @@ export async function GET(req: Request) {
   return NextResponse.json({
     unlocked: true,
     videoUrl: record.videoUrl || null,
-    videoId: record.videoId || null,
+    videoId: record.videoId || record.postId || null,
   });
 }
