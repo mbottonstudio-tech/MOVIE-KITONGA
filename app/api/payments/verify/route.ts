@@ -11,7 +11,16 @@ type KVNamespaceLike = {
   ) => Promise<void>;
 };
 
-function getKVBinding(): KVNamespaceLike | null {
+async function getKVBinding(): Promise<KVNamespaceLike | null> {
+  try {
+    const mod = await import("@opennextjs/cloudflare");
+    const maybeCtx = await mod.getCloudflareContext({ async: true });
+    const env = maybeCtx?.env as { MOVIE_KITONGA_KV?: KVNamespaceLike } | undefined;
+    if (env?.MOVIE_KITONGA_KV) return env.MOVIE_KITONGA_KV;
+  } catch {
+    // Fallback if not running under OpenNext async context
+  }
+
   const g = globalThis as unknown as {
     MOVIE_KITONGA_KV?: KVNamespaceLike;
     __env?: { MOVIE_KITONGA_KV?: KVNamespaceLike };
@@ -34,8 +43,11 @@ function isPaidStatus(statusVal: unknown): boolean {
 
 export async function GET() {
   const hasApiKey = Boolean(process.env.INFINITYPAY_API_KEY?.trim());
-  const hasKv = Boolean(getKVBinding());
-  return NextResponse.json({ ok: true, hasApiKey, hasKv }, { status: 200 });
+  const kv = await getKVBinding();
+  return NextResponse.json(
+    { ok: true, hasApiKey, hasKv: Boolean(kv) },
+    { status: 200 }
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -59,7 +71,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const kv = getKVBinding();
+    const kv = await getKVBinding();
     if (kv) {
       for (const ref of candidates) {
         const cached = await kv.get(`paid_order:${ref}`);
