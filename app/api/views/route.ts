@@ -30,16 +30,16 @@ function hashMovieId(input: string): number {
 
 function getAutoProfile(movieId: string) {
   const h = hashMovieId(movieId.toLowerCase());
-  const viewIntervalSec = 22 + (h % 74); // 22s .. 95s
-  const likeEveryViews = 5 + ((h >> 4) % 9); // 5 .. 13
+  const viewIntervalSec = 180 + (h % 420); // 180s (3m) .. 600s (10m) — taratibu
+  const likeEveryViews = 8 + ((h >> 4) % 8); // 8 .. 15 views kwa like 1
   return { viewIntervalMs: viewIntervalSec * 1000, likeEveryViews };
 }
 
 function computeGlobalAuto(movieId: string, epochMs: number, nowMs: number) {
   const { viewIntervalMs, likeEveryViews } = getAutoProfile(movieId);
   const elapsed = Math.max(0, nowMs - epochMs);
-  const autoViews = 1 + Math.floor(elapsed / viewIntervalMs);
-  const autoLikes = Math.floor(Math.max(0, autoViews - 1) / likeEveryViews);
+  const autoViews = Math.floor(elapsed / viewIntervalMs); // huanzia 0
+  const autoLikes = Math.floor(autoViews / likeEveryViews); // huanzia 0
   return { autoViews, autoLikes };
 }
 
@@ -87,7 +87,6 @@ export async function GET(req: NextRequest) {
       updatedAt: nowMs,
     };
 
-    // Hifadhi record ya kudumu mara ya kwanza ili autoEpochMs isibadilike kwa kila mtu
     if (kv && !raw) {
       await kv.put(key, JSON.stringify(record)).catch(() => {});
     }
