@@ -194,8 +194,7 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
       "3. When we use age and math questions on 18+ content, what is our goal?",
     rightSw:
       "Kuhakikisha anayeingia ni mtu mzima (18+) mwenye utimamu wa akili.",
-    rightEn:
-      "To confirm the viewer is an adult (18+) with clear judgment.",
+    rightEn: "To confirm the viewer is an adult (18+) with clear judgment.",
     wrongSw: "Kufanya mchezo usio na maana yoyote.",
     wrongEn: "To make a game with no purpose.",
   },
@@ -210,6 +209,15 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
     wrongEn: "Allowing any age to enter without protection.",
   },
 ];
+
+const DEFAULT_SETTINGS: SiteSettings = {
+  siteName: "MOVIE KITONGA",
+  tagline: "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo",
+  siteLogo: DEFAULT_LOGO_PATH,
+  language: "en",
+  customAdsEnabled: true,
+  customAds: [],
+};
 
 function safeEncodeUrl(raw: string): string {
   try {
@@ -391,15 +399,6 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
 function getSyncedMovieViews(movie: MovieItem): number {
   return Math.max(1, readEngagementStorage(movie).views);
 }
-
-const DEFAULT_SETTINGS: SiteSettings = {
-  siteName: "MOVIE KITONGA",
-  tagline: "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo",
-  siteLogo: DEFAULT_LOGO_PATH,
-  language: "en",
-  customAdsEnabled: true,
-  customAds: [],
-};
 
 function getMajiraSmoke(hour: number, isDark: boolean): MajiraSmoke {
   if (hour >= 5 && hour < 12) {
@@ -829,7 +828,7 @@ function buildQuestionSet(step: number) {
 }
 
 export default function HomePage() {
-  const [movies, setMovies] = useState<MovieItem[]>(() => loadCachedMovies());
+  const [movies, setMovies] = useState<MovieItem[]>([]);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [logoSrc, setLogoSrc] = useState<string>(DEFAULT_LOGO_PATH);
