@@ -428,8 +428,8 @@ function isPaidAccess(access?: string): boolean {
 
 function parseExactPrice(price?: string): number {
   const numeric = Number(String(price || "").replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(numeric) || numeric < 100) {
-    return 1500;
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return 0;
   }
   return Math.round(numeric);
 }
@@ -600,6 +600,7 @@ function mergeMovieLists(
       map.set(key, {
         ...prev,
         ...item,
+        price: item.price || prev.price,
         videoUrl: item.videoUrl || prev.videoUrl,
         teaserUrl: item.teaserUrl || prev.teaserUrl,
         embedUrl: item.embedUrl || prev.embedUrl,
@@ -643,7 +644,7 @@ function loadCachedMovies(): MovieItem[] {
     const raw = localStorage.getItem(POSTS_CACHE_STORAGE_KEY);
     if (!raw) return adminLocal;
     const cached = normalizeMovies(JSON.parse(raw));
-    return mergeMovieLists(adminLocal, cached);
+    return mergeMovieLists(cached, adminLocal);
   } catch {
     return adminLocal;
   }
@@ -670,14 +671,13 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
     } catch {}
   }
 
-  const adminLocal = loadAdminLocalMovies();
-  const mergedFinal = mergeMovieLists(collected, adminLocal);
-
-  if (mergedFinal.length > 0) {
-    saveCachedMovies(mergedFinal);
-    return mergedFinal;
+  if (collected.length > 0) {
+    saveCachedMovies(collected);
+    return collected;
   }
-  return null;
+
+  const adminLocal = loadAdminLocalMovies();
+  return adminLocal.length > 0 ? adminLocal : null;
 }
 
 function loadSiteSettings(): SiteSettings {
@@ -1123,6 +1123,7 @@ export default function HomePage() {
           if (!matched) return prev;
           return {
             ...matched,
+            price: matched.price || prev.price,
             videoUrl: matched.videoUrl || prev.videoUrl,
             teaserUrl: matched.teaserUrl || prev.teaserUrl,
             embedUrl: matched.embedUrl || prev.embedUrl,
@@ -1532,15 +1533,16 @@ export default function HomePage() {
   const ensureOrderForMovie = useCallback(
     (movie: MovieItem): PendingPaymentOrder => {
       const idStr = String(movie.id);
+      const exactPrice = parseExactPrice(movie.price);
       const existing = paymentOrders[idStr];
-      if (existing) return existing;
+      if (existing && existing.amount === exactPrice) return existing;
 
       const created: PendingPaymentOrder = {
         orderId: `MK_${idStr}_${Date.now()}`,
         customerRef: memberAccount?.memberKey
           ? `${memberAccount.memberKey}_${idStr}`
           : `CUST_${idStr}`,
-        amount: parseExactPrice(movie.price),
+        amount: exactPrice,
         updatedAt: Date.now(),
       };
 
@@ -1580,7 +1582,7 @@ export default function HomePage() {
           if (!res.ok) return;
           const data = await res.json();
 
-          if (data?.paid === true) {
+          if (data?.paid === true || data?.unlocked === true) {
             clearVerifyTimers();
             addPaidVideoAuto(movieIdStr);
             if (resolvedFullUrl) {
@@ -1603,7 +1605,10 @@ export default function HomePage() {
 
       void checkOnce();
       verifyPollRef.current = window.setInterval(() => void checkOnce(), 4000);
-      verifyTimeoutRef.current = window.setTimeout(() => clearVerifyTimers(), 180000);
+      verifyTimeoutRef.current = window.setTimeout(
+        () => clearVerifyTimers(),
+        180000
+      );
     },
     [addPaidVideoAuto, clearVerifyTimers, isEn]
   );
@@ -1658,24 +1663,75 @@ export default function HomePage() {
     openMovieDirectly(movie);
   };
 
-  const handlePayVipClick = (movie: MovieItem, amountTzs: number) => {
-    const order = ensureOrderForMovie(movie);
-    const externalPayUrl = (movie.paymentLink || "").trim();
+  const handlePayVipClick = async (movie: MovieItem, amountTzs: number) => {
+    const exactPrice = parseExactPrice(movie.price) || amountTzs;
+    if (exactPrice <= 0) {
+      setPaymentNotice(
+        isEn
+          ? "Set a valid VIP price in Admin first."
+          : "Weka bei halali ya VIP kwenye Admin kwanza."
+      );
+      return;
+    }
+
+    const idStr = String(movie.id);
+    const customerRef = memberAccount?.memberKey
+      ? `${memberAccount.memberKey}_${idStr}`
+      : `CUST_${idStr}`;
+
+    let order: PendingPaymentOrder = {
+      orderId: `MK_${idStr}_${Date.now()}`,
+      customerRef,
+      amount: exactPrice,
+      updatedAt: Date.now(),
+    };
+
+    let checkoutUrl = (movie.paymentLink || "").trim();
+
+    try {
+      const res = await fetch("/api/payments/create-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          videoId: movie.id,
+          movieTitle: movie.title,
+          orderId: order.orderId,
+          customerRef,
+          amount: exactPrice,
+          customerPhone: memberAccount?.identifier || undefined,
+          fallbackPaymentLink: checkoutUrl || undefined,
+        }),
+        cache: "no-store",
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.orderId) order.orderId = String(data.orderId);
+        if (data?.amount) order.amount = Number(data.amount) || exactPrice;
+        if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl);
+      }
+    } catch {}
+
+    setPaymentOrders((prev) => {
+      const next = { ...prev, [idStr]: order };
+      savePaymentOrders(next);
+      return next;
+    });
 
     setPaymentNotice(
       isEn
-        ? `Payment ready for ${amountTzs.toLocaleString()} TZS (${order.orderId}). Checking automatically...`
-        : `Malipo ya ${amountTzs.toLocaleString()} TZS yameandaliwa (${order.orderId}). Tunakagua kiotomatiki...`
+        ? `Payment ready for ${order.amount.toLocaleString()} TZS (${order.orderId}). Checking automatically...`
+        : `Malipo ya ${order.amount.toLocaleString()} TZS yameandaliwa (${order.orderId}). Tunakagua kiotomatiki...`
     );
 
     startAutoVerifyForMovie(movie, order);
 
     if (
-      externalPayUrl &&
-      (externalPayUrl.startsWith("http://") ||
-        externalPayUrl.startsWith("https://"))
+      checkoutUrl &&
+      (checkoutUrl.startsWith("http://") ||
+        checkoutUrl.startsWith("https://"))
     ) {
-      window.open(externalPayUrl, "_blank", "noopener,noreferrer");
+      window.open(checkoutUrl, "_blank", "noopener,noreferrer");
       return;
     }
 
@@ -1874,7 +1930,6 @@ export default function HomePage() {
   }, [bannerCandidates.length]);
 
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
-  const activeOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
   const activeUnlockedUrl = activeMovie
     ? autoUnlockedUrls[activeMovieIdStr]
     : undefined;
@@ -1888,8 +1943,8 @@ export default function HomePage() {
       paidVideoIds.includes(activeMovieIdStr)
     : false;
   const currentMoviePriceTzs = activeMovie
-    ? activeOrder?.amount ?? parseExactPrice(activeMovie.price)
-    : 1500;
+    ? parseExactPrice(activeMovie.price)
+    : 0;
 
   const heroMovie =
     activeMovie ||
@@ -1901,9 +1956,11 @@ export default function HomePage() {
   const isLongHeroTitle = heroHeadingText.length > 18;
 
   const isHeroPaid = heroMovie ? isPaidAccess(heroMovie.access) : false;
-  const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 1500;
+  const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 0;
   const heroAccessBadgeText = isHeroPaid
-    ? `VIP · ${heroPriceTzs.toLocaleString()} TZS`
+    ? heroPriceTzs > 0
+      ? `VIP · ${heroPriceTzs.toLocaleString()} TZS`
+      : "VIP"
     : isEn
     ? "Free"
     : "Bure";
@@ -2810,9 +2867,13 @@ export default function HomePage() {
                       {isEn ? "VIP Content" : "Maudhui ya VIP"}
                     </p>
                     <p className="text-[11px]">
-                      {isEn
-                        ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS.`
-                        : `Fungua filamu kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS.`}
+                      {currentMoviePriceTzs > 0
+                        ? isEn
+                          ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS.`
+                          : `Fungua filamu kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS.`
+                        : isEn
+                        ? "Set a valid VIP price in Admin."
+                        : "Weka bei ya VIP kwenye Admin."}
                     </p>
                     {paymentNotice && (
                       <p className="text-[11px] font-bold text-emerald-400">
@@ -2824,13 +2885,17 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() =>
-                      handlePayVipClick(activeMovie, currentMoviePriceTzs)
+                      void handlePayVipClick(activeMovie, currentMoviePriceTzs)
                     }
                     className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
                   >
-                    {isEn
-                      ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                      : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`}
+                    {currentMoviePriceTzs > 0
+                      ? isEn
+                        ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      : isEn
+                      ? "Pay VIP"
+                      : "Lipia VIP"}
                   </button>
                 </div>
               )}
@@ -2852,7 +2917,9 @@ export default function HomePage() {
                 ) : (
                   <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
                     {isCurrentMoviePaid && !isCurrentMovieUnlocked
-                      ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      ? currentMoviePriceTzs > 0
+                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : "VIP"
                       : isEn
                       ? "No video link."
                       : "Hakuna video."}
@@ -3200,7 +3267,9 @@ export default function HomePage() {
                             }`}
                           >
                             {isPaid
-                              ? `VIP · ${moviePriceTzs.toLocaleString()} TZS`
+                              ? moviePriceTzs > 0
+                                ? `VIP · ${moviePriceTzs.toLocaleString()} TZS`
+                                : "VIP"
                               : isEn
                               ? "Free"
                               : "Bure"}
