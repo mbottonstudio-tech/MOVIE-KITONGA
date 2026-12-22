@@ -11,6 +11,9 @@ const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const VIEWED_SESSION_PREFIX = "mk_viewed_";
 const SEEN_COOLDOWN_MS = 30 * 60 * 1000;
 
+const inFlightViewRequests = new Map<string, Promise<EngagementStats | null>>();
+const inFlightLikeRequests = new Map<string, Promise<EngagementStats | null>>();
+
 function hashString(input: string): number {
   let hash = 0;
   for (let i = 0; i < input.length; i++) {
@@ -50,15 +53,19 @@ export function computeAutoGrowth(
 
 function getVisitorKey(): string {
   if (typeof window === "undefined") return "";
-  let key = window.localStorage.getItem(VISITOR_KEY_STORAGE);
-  if (!key) {
-    key =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    window.localStorage.setItem(VISITOR_KEY_STORAGE, key);
+  try {
+    let key = window.localStorage.getItem(VISITOR_KEY_STORAGE);
+    if (!key) {
+      key =
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem(VISITOR_KEY_STORAGE, key);
+    }
+    return key;
+  } catch {
+    return "";
   }
-  return key;
 }
 
 function normalizeStats(
@@ -79,14 +86,18 @@ function normalizeStats(
     ? Math.max(0, Number(data?.autoLikes ?? 0) || 0)
     : fallbackAuto.autoLikes;
 
-  const totalViews = Math.max(
-    realViews + autoViews,
-    Number(data?.views ?? 0) || 0
-  );
-  const totalLikes = Math.max(
-    realLikes + autoLikes,
-    Number(data?.likes ?? 0) || 0
-  );
+  const computedViews = realViews + autoViews;
+  const computedLikes = realLikes + autoLikes;
+
+  const totalViews =
+    typeof data?.views === "number" && Number.isFinite(data.views)
+      ? Math.max(computedViews, Math.floor(data.views))
+      : computedViews;
+
+  const totalLikes =
+    typeof data?.likes === "number" && Number.isFinite(data.likes)
+      ? Math.max(0, Math.floor(data.likes))
+      : computedLikes;
 
   return {
     views: totalViews,
@@ -121,29 +132,39 @@ export async function recordRealView(
   const id = String(movieId || "").trim().toLowerCase();
   if (!id || typeof window === "undefined") return null;
 
-  const seenKey = `${VIEWED_SESSION_PREFIX}${id}`;
-  const lastSeen = Number(window.sessionStorage.getItem(seenKey) || "0");
-  if (Date.now() - lastSeen < SEEN_COOLDOWN_MS) {
-    return fetchEngagementStats(id);
-  }
+  const existing = inFlightViewRequests.get(id);
+  if (existing) return existing;
 
-  try {
-    const res = await fetch("/api/views", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        movieId: id,
-        visitorKey: getVisitorKey(),
-        action: "real_view",
-      }),
-      cache: "no-store",
-    });
-    if (!res.ok) return normalizeStats(id, null);
-    window.sessionStorage.setItem(seenKey, String(Date.now()));
-    return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
-  } catch {
-    return normalizeStats(id, null);
-  }
+  const task = (async () => {
+    const seenKey = `${VIEWED_SESSION_PREFIX}${id}`;
+    const lastSeen = Number(window.sessionStorage.getItem(seenKey) || "0");
+    if (Date.now() - lastSeen < SEEN_COOLDOWN_MS) {
+      return fetchEngagementStats(id);
+    }
+
+    try {
+      const res = await fetch("/api/views", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          movieId: id,
+          visitorKey: getVisitorKey(),
+          action: "real_view",
+        }),
+        cache: "no-store",
+      });
+      if (!res.ok) return normalizeStats(id, null);
+      window.sessionStorage.setItem(seenKey, String(Date.now()));
+      return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
+    } catch {
+      return normalizeStats(id, null);
+    } finally {
+      inFlightViewRequests.delete(id);
+    }
+  })();
+
+  inFlightViewRequests.set(id, task);
+  return task;
 }
 
 export async function recordRealLike(
@@ -152,29 +173,39 @@ export async function recordRealLike(
   const id = String(movieId || "").trim().toLowerCase();
   if (!id || typeof window === "undefined") return null;
 
-  const likedKey = `mk_liked_${id}`;
-  const alreadyLiked = window.localStorage.getItem(likedKey) === "1";
-  const action = alreadyLiked ? "real_unlike" : "real_like";
+  const existing = inFlightLikeRequests.get(id);
+  if (existing) return existing;
 
-  try {
-    const res = await fetch("/api/views", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        movieId: id,
-        visitorKey: getVisitorKey(),
-        action,
-      }),
-      cache: "no-store",
-    });
-    if (!res.ok) return normalizeStats(id, null);
-    if (alreadyLiked) {
-      window.localStorage.removeItem(likedKey);
-    } else {
-      window.localStorage.setItem(likedKey, "1");
+  const task = (async () => {
+    const likedKey = `mk_liked_${id}`;
+    const alreadyLiked = window.localStorage.getItem(likedKey) === "1";
+    const action = alreadyLiked ? "real_unlike" : "real_like";
+
+    try {
+      const res = await fetch("/api/views", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          movieId: id,
+          visitorKey: getVisitorKey(),
+          action,
+        }),
+        cache: "no-store",
+      });
+      if (!res.ok) return normalizeStats(id, null);
+      if (alreadyLiked) {
+        window.localStorage.removeItem(likedKey);
+      } else {
+        window.localStorage.setItem(likedKey, "1");
+      }
+      return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
+    } catch {
+      return normalizeStats(id, null);
+    } finally {
+      inFlightLikeRequests.delete(id);
     }
-    return normalizeStats(id, (await res.json()) as Partial<EngagementStats>);
-  } catch {
-    return normalizeStats(id, null);
-  }
+  })();
+
+  inFlightLikeRequests.set(id, task);
+  return task;
 }
