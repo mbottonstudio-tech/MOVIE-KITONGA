@@ -14,17 +14,40 @@ type CreateLinkBody = {
   fallbackPaymentLink?: string;
 };
 
-const MIN_COLLECTION_AMOUNT = 1500;
+type KvNamespaceLike = {
+  put: (key: string, value: string) => Promise<void>;
+};
+
+function getKvBinding(): KvNamespaceLike | null {
+  const g = globalThis as Record<string, unknown>;
+  const candidates = [
+    g.__env,
+    (g as { env?: Record<string, unknown> }).env,
+    (g as { process?: { env?: Record<string, unknown> } }).process?.env,
+  ];
+
+  for (const bag of candidates) {
+    if (!bag || typeof bag !== "object") continue;
+    const record = bag as Record<string, unknown>;
+    for (const key of ["PAYMENTS_KV", "ORDERS_KV", "KV", "MOVIE_KITONGA_KV"]) {
+      const binding = record[key] as KvNamespaceLike | undefined;
+      if (binding && typeof binding.put === "function") {
+        return binding;
+      }
+    }
+  }
+  return null;
+}
 
 function sanitizeOrderReference(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "");
   return cleaned || `MK_${Date.now()}`;
 }
 
-function normalizeExactAmount(raw?: number | string): number {
+function parseExactAmount(raw?: number | string): number {
   const numeric = Number(String(raw ?? "").replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(numeric) || numeric < MIN_COLLECTION_AMOUNT) {
-    return MIN_COLLECTION_AMOUNT;
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return 0;
   }
   return Math.round(numeric);
 }
@@ -33,12 +56,38 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as CreateLinkBody;
 
-    const exactAmount = normalizeExactAmount(body.amount);
+    // Bei halisi uliyoweka kwenye admin — hakuna minimum ya kulazimisha (mfano 1500)
+    const exactAmount = parseExactAmount(body.amount);
+    if (exactAmount <= 0) {
+      return NextResponse.json(
+        { ok: false, error: "Weka bei halali ya movie kwenye admin." },
+        { status: 400 }
+      );
+    }
+
     const rawRef =
       body.orderId || `MK_${String(body.videoId || "VID")}_${Date.now()}`;
     const orderId = sanitizeOrderReference(rawRef);
     const customerRef =
       body.customerRef || `CUST_${String(body.videoId || "VID")}`;
+
+    const kv = getKvBinding();
+    if (kv) {
+      await kv.put(
+        `order:${orderId}`,
+        JSON.stringify({
+          orderId,
+          postId: String(body.videoId || ""),
+          customerRef,
+          expectedAmountTzs: exactAmount,
+          amountPaidTzs: 0,
+          status: "pending",
+          unlocked: false,
+          paid: false,
+          updatedAt: Date.now(),
+        })
+      );
+    }
 
     const apiKey = process.env.INFINITYPAY_API_KEY?.trim() || "";
     const createUrl =
@@ -112,7 +161,7 @@ export async function POST(req: NextRequest) {
       {
         ok: false,
         error:
-          "Configure INFINITYPAY_API_KEY in Cloudflare Workers secrets or set paymentLink on the movie.",
+          "Weka INFINITYPAY_API_KEY kwenye Cloudflare secrets au weka paymentLink kwenye movie.",
       },
       { status: 400 }
     );
