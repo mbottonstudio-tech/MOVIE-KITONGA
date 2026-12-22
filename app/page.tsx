@@ -162,6 +162,8 @@ const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 
 const AUTO_VIEW_INTERVAL_MS = 12_000;
 const AUTO_LIKE_INTERVAL_MS = 28_000;
+const PAYMENT_POLL_INTERVAL_MS = 4_000;
+const PAYMENT_POLL_MAX_MS = 5 * 60_000;
 
 const DEFAULT_LOGO_PATH = "/logo.png";
 const SUPPORT_EMAIL = "info@moviekitonga.com";
@@ -909,6 +911,7 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
+  const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
@@ -918,6 +921,8 @@ export default function HomePage() {
   const isFetchingMoviesRef = useRef<boolean>(false);
   const countedViewIdsRef = useRef<Set<string>>(new Set());
   const likedIdsRef = useRef<string[]>([]);
+  const verifyPollRef = useRef<number | null>(null);
+  const verifyTimeoutRef = useRef<number | null>(null);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
@@ -955,18 +960,31 @@ export default function HomePage() {
     midSmoke: "rgba(99, 102, 241, 0.14)",
   });
 
+  const stopPaymentVerification = useCallback(() => {
+    if (verifyPollRef.current !== null && typeof window !== "undefined") {
+      window.clearInterval(verifyPollRef.current);
+      verifyPollRef.current = null;
+    }
+    if (verifyTimeoutRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(verifyTimeoutRef.current);
+      verifyTimeoutRef.current = null;
+    }
+    setVerifyingMovieId("");
+  }, []);
+
   useEffect(() => {
     likedIdsRef.current = likedIds;
   }, [likedIds]);
 
   useEffect(() => {
     return () => {
+      stopPaymentVerification();
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
       }
     };
-  }, []);
+  }, [stopPaymentVerification]);
 
   const refreshQuestions = useCallback((step = 1) => {
     const nextStep = bumpRotationStep(step);
@@ -1357,6 +1375,116 @@ export default function HomePage() {
     [memberAccount, persistPaidIdsForMember]
   );
 
+  const unlockAndReturnToMovie = useCallback(
+    (movie: MovieItem, unlockedUrl?: string) => {
+      const idStr = String(movie.id);
+      addPaidVideoAuto(idStr);
+
+      const resolvedMain =
+        unlockedUrl ||
+        movie.videoUrl ||
+        movie.embedUrl ||
+        movie.downloadUrl ||
+        movie.fileName ||
+        movie.episodes?.[0]?.url ||
+        "";
+
+      if (resolvedMain) {
+        setAutoUnlockedUrls((prev) => ({ ...prev, [idStr]: resolvedMain }));
+      }
+
+      setPaymentOrders((prev) => {
+        if (!prev[idStr]) return prev;
+        const next = { ...prev };
+        delete next[idStr];
+        savePaymentOrders(next);
+        return next;
+      });
+
+      if (isAdultCategory(movie.category)) {
+        setAdultUnlocked(true);
+        setPendingAdultMovie(null);
+      }
+
+      loadedSourceRef.current = "";
+      setSelectedMovie(movie);
+      setActiveEpisodeUrl("");
+      setPlayerMode("MAIN");
+      setAutoPlayRequested(true);
+      setPlayTick((prev) => prev + 1);
+      setPaymentNotice(
+        isEn
+          ? `Payment confirmed! Returning to ${movie.title}...`
+          : `Malipo yamethibitishwa! Tunakurudisha kwenye ${movie.title}...`
+      );
+
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    },
+    [addPaidVideoAuto, isEn]
+  );
+
+  const startAutoVerifyForMovie = useCallback(
+    (movie: MovieItem, order: PendingPaymentOrder) => {
+      if (typeof window === "undefined") return;
+      stopPaymentVerification();
+
+      const idStr = String(movie.id);
+      setVerifyingMovieId(idStr);
+
+      const checkOnce = async (): Promise<boolean> => {
+        try {
+          const res = await fetch("/api/payments/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              orderId: order.orderId,
+              customerRef: order.customerRef,
+              phone: memberAccount?.identifier || "",
+              movieId: idStr,
+            }),
+            cache: "no-store",
+          });
+          if (!res.ok) return false;
+          const data = (await res.json()) as {
+            paid?: boolean;
+            unlocked?: boolean;
+            videoUrl?: string;
+            streamUrl?: string;
+            url?: string;
+          };
+          if (data?.paid === true || data?.unlocked === true) {
+            stopPaymentVerification();
+            const streamUrl =
+              data.videoUrl || data.streamUrl || data.url || undefined;
+            unlockAndReturnToMovie(movie, streamUrl);
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        }
+      };
+
+      void checkOnce();
+
+      verifyPollRef.current = window.setInterval(() => {
+        void checkOnce();
+      }, PAYMENT_POLL_INTERVAL_MS);
+
+      verifyTimeoutRef.current = window.setTimeout(() => {
+        stopPaymentVerification();
+        setPaymentNotice(
+          isEn
+            ? "Still waiting for payment confirmation. Click Pay VIP or check My paid videos."
+            : "Bado tunasubiri uthibitisho wa malipo. Bofya Lipia VIP au angalia Video zangu nilizolipia."
+        );
+      }, PAYMENT_POLL_MAX_MS);
+    },
+    [isEn, memberAccount?.identifier, stopPaymentVerification, unlockAndReturnToMovie]
+  );
+
   const handleOptionalMemberSignIn = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanId = memberInput.trim();
@@ -1519,9 +1647,10 @@ export default function HomePage() {
       window.open(checkoutUrl, "_blank", "noopener,noreferrer");
       setPaymentNotice(
         isEn
-          ? `Checkout opened (${order.orderId}). After paying, select the video in "My paid videos" to unlock.`
-          : `Ukurasa wa malipo umefunguliwa (${order.orderId}). Ukishalipa, chagua video kwenye "Video zangu nilizolipia".`
+          ? `Checkout opened (${order.orderId}). Waiting for payment confirmation to return you to ${movie.title}...`
+          : `Ukurasa wa malipo umefunguliwa (${order.orderId}). Tunasubiri uthibitisho ili kukurudisha kwenye ${movie.title}...`
       );
+      startAutoVerifyForMovie(movie, order);
       return;
     }
 
@@ -2618,6 +2747,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    stopPaymentVerification();
                     loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
@@ -2653,6 +2783,13 @@ export default function HomePage() {
                         ? "Set a valid VIP price in Admin."
                         : "Weka bei ya VIP kwenye Admin."}
                     </p>
+                    {verifyingMovieId === activeMovieIdStr && (
+                      <p className="text-[11px] font-semibold text-amber-300">
+                        {isEn
+                          ? "Checking payment status automatically..."
+                          : "Tunakagua malipo kiotomatiki..."}
+                      </p>
+                    )}
                     {paymentNotice && (
                       <p className="text-[11px] font-bold text-emerald-400">
                         {paymentNotice}
@@ -2667,7 +2804,11 @@ export default function HomePage() {
                     }
                     className="relative z-30 shrink-0 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black shadow-xs hover:bg-amber-400 active:scale-[0.99] transition cursor-pointer"
                   >
-                    {currentMoviePriceTzs > 0
+                    {verifyingMovieId === activeMovieIdStr
+                      ? isEn
+                        ? "Checking..."
+                        : "Inakagua..."
+                      : currentMoviePriceTzs > 0
                       ? isEn
                         ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
                         : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`
