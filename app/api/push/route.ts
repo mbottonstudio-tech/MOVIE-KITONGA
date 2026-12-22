@@ -10,6 +10,16 @@ type PushSubscriptionJSON = {
   };
 };
 
+type BroadcastHistoryItem = {
+  id: string;
+  title: string;
+  body: string;
+  url: string;
+  icon: string;
+  sentAt: string;
+  totalSubscribers: number;
+};
+
 type KVNamespaceLike = {
   get(key: string, type?: "text" | "json"): Promise<unknown>;
   put(key: string, value: string): Promise<void>;
@@ -30,6 +40,7 @@ type EnvBindings = {
 };
 
 const SUB_PREFIX = "sub:";
+const HISTORY_PREFIX = "history:";
 
 async function getEnv(): Promise<EnvBindings> {
   try {
@@ -70,13 +81,48 @@ async function listAllSubscriptions(
   return results;
 }
 
+async function listRecentHistory(kv: KVNamespaceLike, limit = 20): Promise<BroadcastHistoryItem[]> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const page = await kv.list({ prefix: HISTORY_PREFIX, cursor });
+    for (const entry of page.keys) {
+      keys.push(entry.name);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  keys.sort().reverse();
+  const selected = keys.slice(0, limit);
+  const items: BroadcastHistoryItem[] = [];
+
+  for (const key of selected) {
+    const raw = (await kv.get(key, "json")) as BroadcastHistoryItem | null;
+    if (raw?.title) {
+      items.push(raw);
+    }
+  }
+
+  return items;
+}
+
 export async function GET() {
   const env = await getEnv();
   if (!env.PUSH_KV) {
     return NextResponse.json({ error: "PUSH_KV binding haijapatikana." }, { status: 500 });
   }
-  const subs = await listAllSubscriptions(env.PUSH_KV);
-  return NextResponse.json({ ok: true, subscribers: subs.length });
+
+  const [subs, history] = await Promise.all([
+    listAllSubscriptions(env.PUSH_KV),
+    listRecentHistory(env.PUSH_KV, 20),
+  ]);
+
+  return NextResponse.json({
+    ok: true,
+    subscribers: subs.length,
+    history,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -140,21 +186,29 @@ export async function POST(req: NextRequest) {
     }
 
     const subs = await listAllSubscriptions(kv);
-    const payload = {
+    const now = new Date().toISOString();
+    const historyId = `${Date.now()}`;
+    const payload: BroadcastHistoryItem = {
+      id: historyId,
       title: body.title || "MOVIE KITONGA",
       body: body.body || "Kuna post mpya imewekwa sasa hivi.",
       url: body.url || "/",
       icon: "/Gemini_Generated_Image_tx43s8tx43s8tx43_2.png",
+      sentAt: now,
+      totalSubscribers: subs.length,
     };
 
+    await kv.put(`${HISTORY_PREFIX}${historyId}`, JSON.stringify(payload));
+
     let sent = 0;
-    let removed = 0;
+    const removed = 0;
     let failed = 0;
 
     for (const item of subs) {
       try {
         // Kumbuka: Browser push services zinahitaji RFC 8291 encryption + VAPID JWT.
-        // Kama bado hujaunganisha sender ya Web Push, usitume payload tupu isiyo-encrypted.
+        // Historia imehifadhiwa KV; unganisha sender ya Web Push hapa ili kuamsha simu zote.
+        void item;
         void payload;
         failed++;
       } catch {
@@ -168,7 +222,8 @@ export async function POST(req: NextRequest) {
       sent,
       removed,
       failed,
-      note: "Subscriptions zimehifadhiwa KV; unganisha Web Push sender (RFC 8291) ili kutuma kwenye simu.",
+      historyItem: payload,
+      note: "Subscriptions na historia vimehifadhiwa KV; unganisha Web Push sender (RFC 8291) kwa push za simu.",
     });
   }
 
