@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
+export const dynamic = "force-dynamic";
+
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
 const memoryPosts: Record<string, unknown>[] = [];
@@ -60,9 +62,10 @@ async function getEnvRecord(): Promise<Record<string, unknown>> {
 
 async function getKVBinding(): Promise<KVNamespaceLike | null> {
   const env = await getEnvRecord();
-  const kv = (env.MOVIE_KITONGA_KV || env.POSTS_KV) as
-    | KVNamespaceLike
-    | undefined;
+  const kv = (env.MOVIE_KITONGA_KV ||
+    env.POSTS_KV ||
+    env.PAYMENTS_KV ||
+    env.KV) as KVNamespaceLike | undefined;
 
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
     return kv;
@@ -106,7 +109,18 @@ function extractPosts(raw: unknown): Record<string, unknown>[] {
 }
 
 function normalizeId(raw: unknown): string {
-  return raw !== undefined && raw !== null ? String(raw).trim().toLowerCase() : "";
+  return raw !== undefined && raw !== null
+    ? String(raw).trim().toLowerCase()
+    : "";
+}
+
+function normalizePriceField(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const cleaned = String(raw).replace(/[^0-9.]/g, "").trim();
+  if (!cleaned) return undefined;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  return String(Math.round(num));
 }
 
 function postKey(item: Record<string, unknown>): string {
@@ -122,16 +136,26 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
   const map = new Map<string, Record<string, unknown>>();
   const orderedKeys: string[] = [];
 
-  for (const item of list) {
-    const key = postKey(item) || `idx_${orderedKeys.length}_${crypto.randomUUID()}`;
+  for (const rawItem of list) {
+    const cleanPrice = normalizePriceField(rawItem.price);
+    const item: Record<string, unknown> = {
+      ...rawItem,
+      ...(cleanPrice !== undefined ? { price: cleanPrice } : {}),
+    };
+
+    const key =
+      postKey(item) || `idx_${orderedKeys.length}_${crypto.randomUUID()}`;
     const existing = map.get(key);
     if (!existing) {
       map.set(key, item);
       orderedKeys.push(key);
     } else {
+      const mergedPrice =
+        cleanPrice !== undefined ? cleanPrice : existing.price;
       map.set(key, {
         ...existing,
         ...item,
+        ...(mergedPrice !== undefined ? { price: mergedPrice } : {}),
         videoUrl:
           item.videoUrl ||
           item.video_url ||
@@ -161,7 +185,7 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
     try {
       const saved = await kv.get<unknown>(POSTS_KV_KEY, "json");
       if (saved !== null && saved !== undefined) {
-        const parsed = extractPosts(saved);
+        const parsed = dedupePosts(extractPosts(saved));
         memoryPosts.splice(0, memoryPosts.length, ...parsed);
         return parsed;
       }
@@ -176,7 +200,7 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
       const obj = await bucket.get(POSTS_R2_KEY);
       if (obj) {
         const saved = await obj.json();
-        const parsed = extractPosts(saved);
+        const parsed = dedupePosts(extractPosts(saved));
         memoryPosts.splice(0, memoryPosts.length, ...parsed);
         return parsed;
       }
@@ -227,7 +251,12 @@ export async function GET() {
     );
   } catch {
     return NextResponse.json(
-      { ok: false, persistent: false, error: "Failed to load posts", posts: [] },
+      {
+        ok: false,
+        persistent: false,
+        error: "Failed to load posts",
+        posts: [],
+      },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }
@@ -272,8 +301,10 @@ export async function POST(req: Request) {
     if (body && typeof body === "object" && (body.title || body.id)) {
       const current = await loadPosts();
       const targetId = normalizeId(body.id);
+      const cleanPrice = normalizePriceField(body.price);
       const record: Record<string, unknown> = {
         ...body,
+        ...(cleanPrice !== undefined ? { price: cleanPrice } : {}),
         id: String(body.id ?? `post_${Date.now()}`).trim(),
       };
 
@@ -282,17 +313,20 @@ export async function POST(req: Request) {
         : -1;
       const updated =
         idx >= 0
-          ? current.map((item, i) => (i === idx ? { ...item, ...record } : item))
+          ? current.map((item, i) =>
+              i === idx ? { ...item, ...record } : item
+            )
           : [record, ...current];
 
-      const saved = await savePosts(updated);
+      const deduped = dedupePosts(updated);
+      const saved = await savePosts(deduped);
       return NextResponse.json(
         {
           ok: true,
           ...saved,
           post: record,
-          posts: updated,
-          total: updated.length,
+          posts: deduped,
+          total: deduped.length,
         },
         { headers: NO_STORE_HEADERS }
       );
