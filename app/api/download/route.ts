@@ -3,28 +3,46 @@ import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ALLOWED_HOSTS = new Set([
-  "pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev",
-]);
+const ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
+  .split(",")
+  .map((h) => h.trim().toLowerCase())
+  .filter(Boolean);
 
 function sanitizeFileName(rawFilename: string): string {
-  const safeName =
-    rawFilename
-      .replace(/[\\/:*?"<>|]+/g, "")
-      .replace(/[\r\n]+/g, "")
-      .trim() || "video.mp4";
-  return /\.(mp4|mkv|webm|mov)$/i.test(safeName) ? safeName : `${safeName}.mp4`;
+  const cleaned = rawFilename
+    .replace(/[\\/:*?"<>|]+/g, "")
+    .replace(/[\r\n]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const base = cleaned.replace(/\.(mp4|mkv|webm|mov)$/i, "") || "Movie";
+  const hasBrand = /movie\s*kitonga/i.test(base);
+  const withTag = hasBrand ? base : `HD - ${base} - Movie Kitonga`;
+  return `${withTag}.mp4`;
 }
 
 function toAsciiFallback(name: string): string {
   const ascii = name.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "");
-  return ascii || "video.mp4";
+  return ascii || "HD - Movie - Movie Kitonga.mp4";
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h.endsWith(".local") ||
+    h.startsWith("10.") ||
+    h.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
 }
 
 export async function GET(req: NextRequest) {
   const rawUrl = (req.nextUrl.searchParams.get("url") || "").trim();
   const rawFilename = (
-    req.nextUrl.searchParams.get("filename") || "video.mp4"
+    req.nextUrl.searchParams.get("filename") || "Movie"
   ).trim();
 
   if (!rawUrl) {
@@ -38,11 +56,18 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Invalid url" }, { status: 400 });
   }
 
-  if (parsed.protocol !== "https:") {
-    return NextResponse.json({ error: "Only HTTPS is allowed" }, { status: 400 });
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return NextResponse.json({ error: "Invalid protocol" }, { status: 400 });
   }
 
-  if (!ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) {
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
+  }
+
+  if (
+    ALLOWED_HOSTS.length > 0 &&
+    !ALLOWED_HOSTS.includes(parsed.hostname.toLowerCase())
+  ) {
     return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
   }
 
@@ -57,7 +82,7 @@ export async function GET(req: NextRequest) {
     const upstream = await fetch(parsed.toString(), {
       method: "GET",
       cache: "no-store",
-      redirect: "manual",
+      redirect: "follow",
     });
 
     if (!upstream.ok || !upstream.body) {
