@@ -243,19 +243,6 @@ function safeEncodeUrl(raw: string): string {
   }
 }
 
-function buildVideoDownloadFilename(
-  title: string | undefined,
-  rawUrl: string
-): string {
-  const cleanTitle = (title || "Movie Kitonga Video")
-    .replace(/[\\/:*?"<>|]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const extMatch = rawUrl.split("?")[0].match(/\.(mp4|mkv|webm|mov)$/i);
-  const ext = extMatch ? extMatch[0].toLowerCase() : ".mp4";
-  return `${cleanTitle}${ext}`;
-}
-
 function getVisitorKey(): string {
   if (typeof window === "undefined") return "srv";
   try {
@@ -938,8 +925,6 @@ export default function HomePage() {
   const [paymentNotice, setPaymentNotice] = useState("");
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
-  const [downloadingVideo, setDownloadingVideo] = useState(false);
-  const [downloadNotice, setDownloadNotice] = useState("");
 
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
@@ -1451,7 +1436,6 @@ export default function HomePage() {
       setPlayerMode("MAIN");
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
-      setDownloadNotice("");
       setPaymentNotice(
         isEn
           ? `Payment confirmed! Playing ${movie.title}...`
@@ -1612,7 +1596,6 @@ export default function HomePage() {
   const openMovieDirectly = (movie: MovieItem) => {
     stopPaymentVerification();
     setPaymentNotice("");
-    setDownloadNotice("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
@@ -1974,42 +1957,6 @@ export default function HomePage() {
     rawVideoSource,
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
-
-  const handleDownloadWithTitle = async () => {
-    if (!activeVideoSrc || downloadingVideo) return;
-    const filename = buildVideoDownloadFilename(
-      activeMovie?.title,
-      activeVideoSrc
-    );
-
-    setDownloadingVideo(true);
-    setDownloadNotice("");
-
-    try {
-      const res = await fetch(activeVideoSrc);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    } catch {
-      setDownloadNotice(
-        isEn
-          ? "In-app download blocked by video host (CORS/size). Kept inside player."
-          : "Upakuaji umezuiwa na host ya video (CORS/ukubwa). Umebaki ndani ya web."
-      );
-    } finally {
-      setDownloadingVideo(false);
-    }
-  };
 
   useEffect(() => {
     const videoEl = videoElementRef.current;
@@ -2845,7 +2792,6 @@ export default function HomePage() {
                     loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
-                    setDownloadNotice("");
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -2982,61 +2928,38 @@ export default function HomePage() {
               </div>
 
               {activeVideoSrc && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div
-                    className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
-                      darkMode
-                        ? "border-zinc-800 bg-zinc-950/90"
-                        : "border-[#d8d3c8] bg-[#efede6]"
-                    }`}
-                  >
-                    <span className="px-1.5 text-[11px] font-extrabold text-amber-400">
-                      {isEn ? "Quality:" : "Ubora:"}
-                    </span>
-                    {qualityOptions.map((opt) => {
-                      const isSelected =
-                        selectedQualityLevel === opt.level ||
-                        selectedQualityLabel === opt.label;
-                      return (
-                        <button
-                          key={`${opt.level}-${opt.label}`}
-                          type="button"
-                          onClick={() => handleQualityButtonClick(opt)}
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition cursor-pointer ${
-                            isSelected
-                              ? "bg-amber-500 text-black shadow-xs"
-                              : darkMode
-                              ? "bg-zinc-900 text-zinc-200 border border-zinc-700/80 hover:border-amber-400/60"
-                              : "bg-white text-zinc-800 border border-[#d4cfc4] hover:border-amber-600/60"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadWithTitle()}
-                    disabled={downloadingVideo}
-                    className="rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-black hover:bg-amber-400 disabled:opacity-60 transition cursor-pointer"
-                  >
-                    {downloadingVideo
-                      ? isEn
-                        ? "Downloading..."
-                        : "Inapakua..."
-                      : isEn
-                      ? "⬇ Download"
-                      : "⬇ Pakua"}
-                  </button>
+                <div
+                  className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
+                    darkMode
+                      ? "border-zinc-800 bg-zinc-950/90"
+                      : "border-[#d8d3c8] bg-[#efede6]"
+                  }`}
+                >
+                  <span className="px-1.5 text-[11px] font-extrabold text-amber-400">
+                    {isEn ? "Quality:" : "Ubora:"}
+                  </span>
+                  {qualityOptions.map((opt) => {
+                    const isSelected =
+                      selectedQualityLevel === opt.level ||
+                      selectedQualityLabel === opt.label;
+                    return (
+                      <button
+                        key={`${opt.level}-${opt.label}`}
+                        type="button"
+                        onClick={() => handleQualityButtonClick(opt)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition cursor-pointer ${
+                          isSelected
+                            ? "bg-amber-500 text-black shadow-xs"
+                            : darkMode
+                            ? "bg-zinc-900 text-zinc-200 border border-zinc-700/80 hover:border-amber-400/60"
+                            : "bg-white text-zinc-800 border border-[#d4cfc4] hover:border-amber-600/60"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-
-              {downloadNotice && (
-                <p className="text-[11px] font-semibold text-amber-300">
-                  {downloadNotice}
-                </p>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
