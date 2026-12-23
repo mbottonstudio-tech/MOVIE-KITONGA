@@ -1434,7 +1434,8 @@ export default function HomePage() {
 
       loadedSourceRef.current = "";
       setSelectedMovie((prev) => {
-        const base = prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie;
+        const base =
+          prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie;
         return {
           ...base,
           videoUrl: (unlockedUrl && unlockedUrl.trim()) || base.videoUrl,
@@ -2153,21 +2154,27 @@ export default function HomePage() {
     }
   };
 
-  const downloadTarget =
+  // Sehemu ya Download iliyokaa sawa: inaruhusu faili la moja kwa moja tu (si .m3u8)
+  const downloadCandidate =
     activeMovie && isCurrentMovieUnlocked
       ? activeMovie.downloadUrl ||
         activeMovie.videoUrl ||
         activeMovie.fileName ||
-        activeMovie.episodes?.[0]?.url ||
-        activeVideoSrc ||
         ""
       : "";
 
-  const directDownloadUrl = resolveR2VideoUrl(
-    downloadTarget,
+  const resolvedDownloadCandidate = resolveR2VideoUrl(
+    downloadCandidate,
     isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
   );
+
+  const isDirectDownloadFile = /\.(mp4|mkv|webm|mov)(\?|$)/i.test(
+    resolvedDownloadCandidate
+  );
+
+  const directDownloadUrl = isDirectDownloadFile ? resolvedDownloadCandidate : "";
   const downloadFileName = buildMp4FileName(activeMovie?.title);
+
   const proxyDownloadHref = directDownloadUrl
     ? `/api/download?url=${encodeURIComponent(
         directDownloadUrl
@@ -3036,7 +3043,6 @@ export default function HomePage() {
                 {isCurrentMovieUnlocked && proxyDownloadHref && (
                   <a
                     href={proxyDownloadHref}
-                    download={downloadFileName}
                     className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400"
                   >
                     ⬇ {isEn ? "Download" : "Pakua"}
