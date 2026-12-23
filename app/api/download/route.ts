@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const DEFAULT_ALLOWED_HOSTS = ["pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev"];
+const DEFAULT_ALLOWED_HOSTS = [
+  "pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev",
+];
 
 const ENV_ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
   .split(",")
@@ -66,15 +68,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Invalid protocol" }, { status: 400 });
   }
 
-  if (isPrivateOrLocalHost(parsed.hostname)) {
+  const host = parsed.hostname.toLowerCase();
+  if (isPrivateOrLocalHost(host)) {
     return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
   }
 
-  if (
-    ALLOWED_HOSTS.length > 0 &&
-    !ALLOWED_HOSTS.includes(parsed.hostname.toLowerCase())
-  ) {
-    return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
+  if (ALLOWED_HOSTS.length > 0 && !ALLOWED_HOSTS.includes(host)) {
+    return NextResponse.json(
+      { error: "Host not allowed", host },
+      { status: 403 }
+    );
   }
 
   if (/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)) {
@@ -84,16 +87,22 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+
   try {
+    const rangeHeader = req.headers.get("range");
     const upstream = await fetch(parsed.toString(), {
       method: "GET",
       cache: "no-store",
       redirect: "follow",
+      signal: controller.signal,
+      headers: rangeHeader ? { Range: rangeHeader } : undefined,
     });
 
     if (!upstream.ok || !upstream.body) {
       return NextResponse.json(
-        { error: "Failed to fetch video" },
+        { error: "Failed to fetch video", upstreamStatus: upstream.status },
         { status: upstream.status || 502 }
       );
     }
@@ -108,7 +117,7 @@ export async function GET(req: NextRequest) {
       upstreamType.includes("mpegurl")
     ) {
       return NextResponse.json(
-        { error: "Upstream did not return a direct video file" },
+        { error: "Upstream did not return a direct video file", upstreamType },
         { status: 415 }
       );
     }
@@ -130,19 +139,22 @@ export async function GET(req: NextRequest) {
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Cache-Control", "no-store");
 
-    const contentLength = upstream.headers.get("content-length");
-    if (contentLength) {
-      headers.set("Content-Length", contentLength);
+    for (const h of ["content-length", "content-range", "accept-ranges"]) {
+      const val = upstream.headers.get(h);
+      if (val) headers.set(h, val);
     }
 
     return new NextResponse(upstream.body, {
-      status: 200,
+      status: upstream.status === 206 ? 206 : 200,
       headers,
     });
-  } catch {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
     return NextResponse.json(
-      { error: "Failed to fetch video" },
-      { status: 502 }
+      { error: isAbort ? "Upstream timeout" : "Failed to fetch video" },
+      { status: isAbort ? 504 : 502 }
     );
+  } finally {
+    clearTimeout(timeout);
   }
 }
