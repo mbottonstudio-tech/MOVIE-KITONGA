@@ -13,6 +13,9 @@ type KvNamespaceLike = {
 
 type CloudflareEnvWithKv = {
   MOVIE_KITONGA_KV?: KvNamespaceLike;
+  PAYMENTS_KV?: KvNamespaceLike;
+  ORDERS_KV?: KvNamespaceLike;
+  KV?: KvNamespaceLike;
 };
 
 async function getKvBinding(): Promise<KvNamespaceLike | null> {
@@ -20,7 +23,11 @@ async function getKvBinding(): Promise<KvNamespaceLike | null> {
     const mod = await import("@opennextjs/cloudflare");
     const ctx = await mod.getCloudflareContext({ async: true });
     const env = ctx?.env as CloudflareEnvWithKv | undefined;
-    const binding = env?.MOVIE_KITONGA_KV;
+    const binding =
+      env?.MOVIE_KITONGA_KV ||
+      env?.PAYMENTS_KV ||
+      env?.ORDERS_KV ||
+      env?.KV;
     if (
       binding &&
       typeof binding.get === "function" &&
@@ -57,10 +64,7 @@ export async function POST(req: NextRequest) {
     const customerRef = String(body?.customerRef || "").trim();
 
     if (amount <= 0) {
-      return NextResponse.json(
-        { error: "Invalid amount" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Invalid amount" }, { status: 400 });
     }
 
     const kv = await getKvBinding();
@@ -78,12 +82,21 @@ export async function POST(req: NextRequest) {
         createdAt: Date.now(),
       });
 
-      await Promise.all([
+      const normOrderId = orderId.toLowerCase();
+      const writes: Promise<void>[] = [
         kv.put(`order:${orderId}`, pendingRecord, ttl),
-        customerRef
-          ? kv.put(`order_ref:${customerRef.toLowerCase()}`, pendingRecord, ttl)
-          : Promise.resolve(),
-      ]);
+        kv.put(`order:${normOrderId}`, pendingRecord, ttl),
+      ];
+
+      if (customerRef) {
+        const normRef = customerRef.toLowerCase();
+        writes.push(
+          kv.put(`order_ref:${customerRef}`, pendingRecord, ttl),
+          kv.put(`order_ref:${normRef}`, pendingRecord, ttl)
+        );
+      }
+
+      await Promise.all(writes);
     }
 
     return NextResponse.json({
