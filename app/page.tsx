@@ -876,6 +876,27 @@ function buildQuestionSet(step: number) {
   return { math, community, swapChoices };
 }
 
+async function postJsonWithFallback(
+  endpoints: string[],
+  payload: Record<string, unknown>
+): Promise<Response | null> {
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        cache: "no-store",
+      });
+      if (res.status === 404) continue;
+      return res;
+    } catch {
+      // Jaribu endpoint inayofuata
+    }
+  }
+  return null;
+}
+
 export default function HomePage() {
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
@@ -1027,7 +1048,7 @@ export default function HomePage() {
         activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
         savePaidVideos(activePaidIds);
       }
-      setPaidVideoIds(activePaidIds);
+      setPaidVideoIds((prev) => Array.from(new Set([...prev, ...activePaidIds])));
       setPaymentOrders(loadPaymentOrders());
 
       const localFallbackMovies = loadCachedMovies();
@@ -1353,10 +1374,14 @@ export default function HomePage() {
     (movieId: string | number) => {
       const idStr = String(movieId);
       if (!idStr) return;
+      const currentMember = memberAccount ?? loadMemberAccount();
       setPaidVideoIds((prev) => {
-        if (prev.includes(idStr)) return prev;
+        if (prev.includes(idStr)) {
+          persistPaidIdsForMember(prev, currentMember);
+          return prev;
+        }
         const next = [...prev, idStr];
-        persistPaidIdsForMember(next, memberAccount);
+        persistPaidIdsForMember(next, currentMember);
         return next;
       });
     },
@@ -1366,9 +1391,10 @@ export default function HomePage() {
   const removePaidVideo = useCallback(
     (movieId: string | number) => {
       const idStr = String(movieId);
+      const currentMember = memberAccount ?? loadMemberAccount();
       setPaidVideoIds((prev) => {
         const next = prev.filter((item) => item !== idStr);
-        persistPaidIdsForMember(next, memberAccount);
+        persistPaidIdsForMember(next, currentMember);
         return next;
       });
     },
@@ -1381,7 +1407,7 @@ export default function HomePage() {
       addPaidVideoAuto(idStr);
 
       const resolvedMain =
-        unlockedUrl ||
+        (unlockedUrl && unlockedUrl.trim()) ||
         movie.videoUrl ||
         movie.embedUrl ||
         movie.downloadUrl ||
@@ -1407,15 +1433,21 @@ export default function HomePage() {
       }
 
       loadedSourceRef.current = "";
-      setSelectedMovie(movie);
+      setSelectedMovie((prev) => {
+        const base = prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie;
+        return {
+          ...base,
+          videoUrl: (unlockedUrl && unlockedUrl.trim()) || base.videoUrl,
+        };
+      });
       setActiveEpisodeUrl("");
       setPlayerMode("MAIN");
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
       setPaymentNotice(
         isEn
-          ? `Payment confirmed! Returning to ${movie.title}...`
-          : `Malipo yamethibitishwa! Tunakurudisha kwenye ${movie.title}...`
+          ? `Payment confirmed! Playing ${movie.title}...`
+          : `Malipo yamethibitishwa! Tunafungua ${movie.title}...`
       );
 
       if (typeof window !== "undefined") {
@@ -1427,37 +1459,34 @@ export default function HomePage() {
 
   const verifyOrderOnce = useCallback(
     async (movie: MovieItem, order: PendingPaymentOrder): Promise<boolean> => {
-      try {
-        const res = await fetch("/api/payments/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            orderId: order.orderId,
-            customerRef: order.customerRef,
-            phone: memberAccount?.identifier || "",
-            movieId: String(movie.id),
-          }),
-          cache: "no-store",
-        });
-        if (!res.ok) return false;
-        const data = (await res.json()) as {
-          paid?: boolean;
-          unlocked?: boolean;
-          videoUrl?: string;
-          streamUrl?: string;
-          url?: string;
-        };
-        if (data?.paid === true || data?.unlocked === true) {
-          stopPaymentVerification();
-          const streamUrl =
-            data.videoUrl || data.streamUrl || data.url || undefined;
-          unlockAndReturnToMovie(movie, streamUrl);
-          return true;
+      const res = await postJsonWithFallback(
+        ["/api/payments/verify", "/api/verify-payment"],
+        {
+          orderId: order.orderId,
+          customerRef: order.customerRef,
+          phone: memberAccount?.identifier || "",
+          movieId: String(movie.id),
         }
-        return false;
-      } catch {
-        return false;
+      );
+
+      if (!res || !res.ok) return false;
+
+      const data = (await res.json().catch(() => ({}))) as {
+        paid?: boolean;
+        unlocked?: boolean;
+        videoUrl?: string;
+        streamUrl?: string;
+        url?: string;
+      };
+
+      if (data?.paid === true || data?.unlocked === true) {
+        stopPaymentVerification();
+        const streamUrl =
+          data.videoUrl || data.streamUrl || data.url || undefined;
+        unlockAndReturnToMovie(movie, streamUrl);
+        return true;
       }
+      return false;
     },
     [memberAccount?.identifier, stopPaymentVerification, unlockAndReturnToMovie]
   );
@@ -1573,6 +1602,7 @@ export default function HomePage() {
   };
 
   const openMovieDirectly = (movie: MovieItem) => {
+    stopPaymentVerification();
     setPaymentNotice("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
@@ -1633,31 +1663,26 @@ export default function HomePage() {
     let orderId = generatedOrderId;
     let checkoutUrl = fallbackPaymentLink;
 
-    try {
-      const res = await fetch("/api/payments/create-link", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orderId: generatedOrderId,
-          movieId: idStr,
-          postId: idStr,
-          title: movie.title,
-          customerRef,
-          amount: exactPrice,
-          fallbackPaymentLink,
-        }),
-        cache: "no-store",
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          orderId?: string;
-          checkoutUrl?: string | null;
-        };
-        if (data?.orderId) orderId = String(data.orderId).trim();
-        if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl).trim();
+    const res = await postJsonWithFallback(
+      ["/api/payments/create-link", "/api/create-order"],
+      {
+        orderId: generatedOrderId,
+        movieId: idStr,
+        postId: idStr,
+        title: movie.title,
+        customerRef,
+        amount: exactPrice,
+        fallbackPaymentLink,
       }
-    } catch {
-      // Fallback to local orderId and fallbackPaymentLink
+    );
+
+    if (res && res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        orderId?: string;
+        checkoutUrl?: string | null;
+      };
+      if (data?.orderId) orderId = String(data.orderId).trim();
+      if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl).trim();
     }
 
     const order: PendingPaymentOrder = {
@@ -1702,6 +1727,7 @@ export default function HomePage() {
       selectedMovie &&
       isAdultCategory(selectedMovie.category)
     ) {
+      stopPaymentVerification();
       setSelectedMovie(null);
     }
     if (nextCat === "Wakubwa 18+" && !adultUnlocked) {
@@ -1921,15 +1947,17 @@ export default function HomePage() {
 
   const rawVideoSource = activeMovie
     ? isCurrentMovieUnlocked
-      ? activeUnlockedUrl ||
-        (playerMode === "TEASER" && activeMovie.teaserUrl
-          ? activeMovie.teaserUrl
-          : playerMode === "EPISODE" && activeEpisodeUrl
-          ? activeEpisodeUrl
-          : activeMovie.videoUrl ||
-            activeMovie.embedUrl ||
-            activeMovie.fileName ||
-            "")
+      ? playerMode === "TEASER" && activeMovie.teaserUrl
+        ? activeMovie.teaserUrl
+        : playerMode === "EPISODE" && activeEpisodeUrl
+        ? activeEpisodeUrl
+        : activeUnlockedUrl ||
+          activeMovie.videoUrl ||
+          activeMovie.embedUrl ||
+          activeMovie.downloadUrl ||
+          activeMovie.fileName ||
+          activeMovie.episodes?.[0]?.url ||
+          ""
       : activeMovie.teaserUrl || ""
     : "";
 
@@ -1954,11 +1982,7 @@ export default function HomePage() {
     if (!videoEl || typeof window === "undefined") return;
 
     const sourceKey = `${activeVideoSrc}::${playTick}`;
-    const alreadyLoadedSameUrl =
-      loadedSourceRef.current.startsWith(`${activeVideoSrc}::`) &&
-      (videoEl.src || hlsInstanceRef.current);
-
-    if (alreadyLoadedSameUrl && loadedSourceRef.current === sourceKey) {
+    if (loadedSourceRef.current === sourceKey) {
       if (autoPlayRequested && videoEl.paused) {
         videoEl.play().catch(() => {});
         setAutoPlayRequested(false);
