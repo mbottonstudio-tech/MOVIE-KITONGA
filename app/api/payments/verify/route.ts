@@ -15,6 +15,11 @@ type CloudflareEnvWithKV = {
   MOVIE_KITONGA_KV?: KVNamespaceLike;
   INFINITYPAY_API_KEY?: string;
   INFINITYPAY_VERIFY_URL?: string;
+  SUPABASE_URL?: string;
+  NEXT_PUBLIC_SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_ANON_KEY?: string;
+  NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;
 };
 
 type CachedOrderPayload = {
@@ -22,6 +27,7 @@ type CachedOrderPayload = {
   unlocked?: boolean;
   status?: string;
   videoUrl?: string;
+  movieId?: string;
 };
 
 async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
@@ -44,11 +50,18 @@ async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
     MOVIE_KITONGA_KV: g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV,
     INFINITYPAY_API_KEY: g.__env?.INFINITYPAY_API_KEY,
     INFINITYPAY_VERIFY_URL: g.__env?.INFINITYPAY_VERIFY_URL,
+    SUPABASE_URL: g.__env?.SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_URL: g.__env?.NEXT_PUBLIC_SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: g.__env?.SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_ANON_KEY: g.__env?.SUPABASE_ANON_KEY,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: g.__env?.NEXT_PUBLIC_SUPABASE_ANON_KEY,
   };
 }
 
 function isPaidStatus(statusVal: unknown): boolean {
-  const s = String(statusVal || "").trim().toUpperCase();
+  const s = String(statusVal || "")
+    .trim()
+    .toUpperCase();
   return [
     "SUCCESS",
     "SUCCEEDED",
@@ -78,6 +91,68 @@ function parseCachedPayment(raw: string | null): CachedOrderPayload | null {
   } catch {
     return null;
   }
+}
+
+async function fetchVideoUrlFromSupabase(
+  env: CloudflareEnvWithKV,
+  movieId: string
+): Promise<string | null> {
+  if (!movieId) return null;
+
+  const supabaseUrl = (
+    env.SUPABASE_URL ||
+    env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+
+  const apiKey = (
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    env.SUPABASE_ANON_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+
+  if (!supabaseUrl || !apiKey) return null;
+
+  // Jaribu majina ya kawaida ya jedwali kama movies au posts
+  for (const table of ["movies", "posts"]) {
+    try {
+      const url = `${supabaseUrl}/rest/v1/${table}?id=eq.${encodeURIComponent(
+        movieId
+      )}&select=video_url,videoUrl,drive_url&limit=1`;
+
+      const res = await fetch(url, {
+        method: "GET",
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+        },
+        cache: "no-store",
+      });
+
+      if (!res.ok) continue;
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      const row = rows?.[0];
+      const found =
+        (typeof row?.video_url === "string" && row.video_url.trim()) ||
+        (typeof row?.videoUrl === "string" && row.videoUrl.trim()) ||
+        (typeof row?.drive_url === "string" && row.drive_url.trim()) ||
+        null;
+
+      if (found) return found;
+    } catch {
+      // Endelea kujaribu jedwali linalofuata
+    }
+  }
+
+  return null;
 }
 
 export async function GET() {
@@ -112,14 +187,17 @@ export async function POST(req: NextRequest) {
       "https://api.infinitypay.me/v1/collections"
     ).replace(/\/+$/, "");
 
-    const body = await req.json();
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const orderId = String(body?.orderId || "").trim();
     const customerRef = String(body?.customerRef || "").trim();
     const phone = String(body?.phone || "").trim();
     const movieId = String(body?.movieId || "").trim();
 
-    const rawCandidates = [orderId, customerRef, phone].filter(Boolean);
-    if (rawCandidates.length === 0) {
+    const orderedRefs = Array.from(
+      new Set([orderId, customerRef, phone].filter(Boolean))
+    );
+
+    if (orderedRefs.length === 0) {
       return NextResponse.json(
         { paid: false, unlocked: false, status: "MISSING_REFERENCE" },
         { status: 400 }
@@ -128,8 +206,9 @@ export async function POST(req: NextRequest) {
 
     const kv = env.MOVIE_KITONGA_KV || null;
 
+    // 1. Kwanza angalia KV cache (orderId / customerRef kwanza, kisha phone)
     if (kv) {
-      for (const ref of rawCandidates) {
+      for (const ref of orderedRefs) {
         const lower = normalizeRef(ref);
         const keysToCheck = [
           `paid_order:${ref}`,
@@ -142,13 +221,19 @@ export async function POST(req: NextRequest) {
         for (const k of keysToCheck) {
           const cached = parseCachedPayment(await kv.get(k));
           if (cached) {
+            const effectiveMovieId = movieId || cached.movieId || "";
+            const videoUrl =
+              cached.videoUrl ||
+              (await fetchVideoUrlFromSupabase(env, effectiveMovieId)) ||
+              null;
+
             return NextResponse.json(
               {
                 paid: true,
                 unlocked: true,
                 status: "PAID",
                 matchedRef: ref,
-                videoUrl: cached.videoUrl ?? null,
+                videoUrl,
                 source: "kv",
               },
               { status: 200 }
@@ -158,6 +243,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // 2. Kama hakuna API key, rudi na taarifa ya wazi
     if (!apiKey) {
       return NextResponse.json(
         {
@@ -170,12 +256,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 3. Hakiki moja kwa moja kwenye InfinityPay (kwa orderId/customerRef kabla ya phone)
     let lastStatus = "PENDING";
 
-    // Angalia orderId / customerRef kwanza kabla ya phone
-    const orderedCandidates = [orderId, customerRef, phone].filter(Boolean);
-
-    for (const ref of orderedCandidates) {
+    for (const ref of orderedRefs) {
       const res = await fetch(`${verifyUrl}/${encodeURIComponent(ref)}`, {
         method: "GET",
         headers: {
@@ -187,20 +271,27 @@ export async function POST(req: NextRequest) {
 
       if (!res.ok) continue;
 
-      const data = await res.json();
-      const status =
-        data?.status ??
-        data?.data?.status ??
-        data?.collection?.status ??
-        "PENDING";
+      const data = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      const nested =
+        (data?.data as Record<string, unknown> | undefined) ||
+        (data?.collection as Record<string, unknown> | undefined) ||
+        {};
 
+      const status = data?.status ?? nested?.status ?? "PENDING";
       lastStatus = String(status).toUpperCase();
 
       if (isPaidStatus(status)) {
+        const apiVideoUrl =
+          (typeof data?.videoUrl === "string" && data.videoUrl.trim()) ||
+          (typeof nested?.videoUrl === "string" && nested.videoUrl.trim()) ||
+          null;
+
         const videoUrl =
-          data?.videoUrl ??
-          data?.data?.videoUrl ??
-          data?.collection?.videoUrl ??
+          apiVideoUrl ||
+          (await fetchVideoUrlFromSupabase(env, movieId)) ||
           null;
 
         if (kv) {
@@ -210,7 +301,7 @@ export async function POST(req: NextRequest) {
             paidAt: Date.now(),
             status: lastStatus,
             movieId: movieId || undefined,
-            videoUrl,
+            videoUrl: videoUrl || undefined,
           });
           const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
 
@@ -234,6 +325,7 @@ export async function POST(req: NextRequest) {
             status: lastStatus,
             matchedRef: ref,
             videoUrl,
+            source: "infinitypay",
           },
           { status: 200 }
         );
