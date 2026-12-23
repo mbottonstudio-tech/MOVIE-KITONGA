@@ -106,9 +106,10 @@ export async function POST(req: Request) {
     const status = String(
       body.status || body.paymentStatus || ""
     ).toUpperCase();
-    const amountPaid = Number(
+    const amountPaidRaw = Number(
       body.amountPaid ?? body.amount ?? body.totalAmount ?? 0
     );
+    const amountPaid = Number.isFinite(amountPaidRaw) ? Math.round(amountPaidRaw) : 0;
     const videoUrl =
       typeof body.videoUrl === "string" ? body.videoUrl.trim() : undefined;
 
@@ -132,24 +133,23 @@ export async function POST(req: Request) {
       }
     }
 
-    const expectedAmount = Number(
+    const expectedRaw = Number(
       existing?.expectedAmountTzs ?? body.expectedAmountTzs ?? amountPaid
     );
+    const expectedAmount = Number.isFinite(expectedRaw) ? Math.round(expectedRaw) : 0;
 
     const isCompleted = [
       "COMPLETED",
       "PAID",
+      "PAID_EXACT",
       "SUCCESS",
       "SUCCEEDED",
       "SETTLED",
     ].includes(status);
 
+    // Ruhusu malipo yawe sahihi ikiwa amountPaid > 0 na inalingana na expectedAmount (au expectedAmount haijawekwa)
     const isExactAmount =
-      Number.isFinite(amountPaid) &&
-      amountPaid > 0 &&
-      (!Number.isFinite(expectedAmount) ||
-        expectedAmount <= 0 ||
-        Math.round(amountPaid) === Math.round(expectedAmount));
+      amountPaid > 0 && (expectedAmount <= 0 || amountPaid === expectedAmount);
 
     const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
 
@@ -159,11 +159,8 @@ export async function POST(req: Request) {
         postId: postId || existing?.postId,
         customerRef: customerRef || existing?.customerRef,
         phone: phone || existing?.phone,
-        expectedAmountTzs:
-          Number.isFinite(expectedAmount) && expectedAmount > 0
-            ? Math.round(expectedAmount)
-            : Math.round(amountPaid),
-        amountPaidTzs: Math.round(amountPaid),
+        expectedAmountTzs: expectedAmount > 0 ? expectedAmount : amountPaid,
+        amountPaidTzs: amountPaid,
         status: "paid_exact",
         unlocked: true,
         paid: true,
@@ -173,10 +170,15 @@ export async function POST(req: Request) {
 
       if (kv) {
         const serialized = JSON.stringify(record);
-        const refs = [orderId, customerRef, phone].filter(Boolean);
+        const refs = Array.from(
+          new Set([orderId, customerRef, phone].filter(Boolean))
+        );
         const writes: Promise<void>[] = [
           kv.put(kvKey, serialized, ttl),
+          kv.put(`order:${normalizeRef(primaryRef)}`, serialized, ttl),
           ...refs.flatMap((ref) => [
+            kv.put(`order:${ref}`, serialized, ttl),
+            kv.put(`order:${normalizeRef(ref)}`, serialized, ttl),
             kv.put(`paid_order:${ref}`, serialized, ttl),
             kv.put(`paid_order:${normalizeRef(ref)}`, serialized, ttl),
             postId
@@ -198,17 +200,20 @@ export async function POST(req: Request) {
         orderId: primaryRef,
         postId: record.postId,
         amountPaidTzs: record.amountPaidTzs,
+        videoUrl: record.videoUrl ?? null,
       });
     }
 
+    // Usiweke "rejected" ikiwa muamala bado haujakamilika (PENDING/PROCESSING)
+    const nextStatus = isCompleted ? "amount_mismatch" : status || "PENDING";
     const rejectedRecord: OrderRecord = {
       orderId: primaryRef,
       postId: postId || existing?.postId,
       customerRef: customerRef || existing?.customerRef,
       phone: phone || existing?.phone,
       expectedAmountTzs: expectedAmount,
-      amountPaidTzs: Number.isFinite(amountPaid) ? Math.round(amountPaid) : 0,
-      status: "rejected",
+      amountPaidTzs: amountPaid,
+      status: nextStatus,
       unlocked: false,
       paid: false,
       videoUrl: videoUrl || existing?.videoUrl,
@@ -223,13 +228,17 @@ export async function POST(req: Request) {
       {
         ok: false,
         unlocked: false,
+        status: nextStatus,
         expectedAmountTzs: expectedAmount,
-        amountPaidTzs: rejectedRecord.amountPaidTzs,
-        reason: `Lipia ${expectedAmount} TZS kamili (kisizidi wala kisipungue).`,
+        amountPaidTzs: amountPaid,
+        reason: isCompleted
+          ? `Lipia ${expectedAmount} TZS kamili (kisizidi wala kisipungue).`
+          : `Malipo bado hayajakamilika (${nextStatus}).`,
       },
-      { status: 400 }
+      { status: isCompleted ? 400 : 202 }
     );
-  } catch {
+  } catch (err) {
+    console.error("webhook error:", err);
     return NextResponse.json(
       { ok: false, unlocked: false, reason: "Taarifa ya webhook si sahihi" },
       { status: 400 }
