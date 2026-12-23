@@ -13,6 +13,9 @@ type KVNamespaceLike = {
 
 type CloudflareEnvWithKV = {
   MOVIE_KITONGA_KV?: KVNamespaceLike;
+  PAYMENTS_KV?: KVNamespaceLike;
+  ORDERS_KV?: KVNamespaceLike;
+  KV?: KVNamespaceLike;
   INFINITYPAY_API_KEY?: string;
   INFINITYPAY_VERIFY_URL?: string;
   SUPABASE_URL?: string;
@@ -28,6 +31,10 @@ type CachedOrderPayload = {
   status?: string;
   videoUrl?: string;
   movieId?: string;
+  postId?: string;
+  videoId?: string;
+  expectedAmountTzs?: number;
+  amountPaidTzs?: number;
 };
 
 async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
@@ -43,11 +50,19 @@ async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
 
   const g = globalThis as unknown as {
     MOVIE_KITONGA_KV?: KVNamespaceLike;
+    PAYMENTS_KV?: KVNamespaceLike;
+    ORDERS_KV?: KVNamespaceLike;
+    KV?: KVNamespaceLike;
     __env?: CloudflareEnvWithKV;
   };
 
   return {
-    MOVIE_KITONGA_KV: g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV,
+    MOVIE_KITONGA_KV:
+      g.MOVIE_KITONGA_KV ||
+      g.PAYMENTS_KV ||
+      g.ORDERS_KV ||
+      g.KV ||
+      g.__env?.MOVIE_KITONGA_KV,
     INFINITYPAY_API_KEY: g.__env?.INFINITYPAY_API_KEY,
     INFINITYPAY_VERIFY_URL: g.__env?.INFINITYPAY_VERIFY_URL,
     SUPABASE_URL: g.__env?.SUPABASE_URL,
@@ -56,6 +71,16 @@ async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
     SUPABASE_ANON_KEY: g.__env?.SUPABASE_ANON_KEY,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: g.__env?.NEXT_PUBLIC_SUPABASE_ANON_KEY,
   };
+}
+
+function getKv(env: CloudflareEnvWithKV): KVNamespaceLike | null {
+  return (
+    env.MOVIE_KITONGA_KV ||
+    env.PAYMENTS_KV ||
+    env.ORDERS_KV ||
+    env.KV ||
+    null
+  );
 }
 
 function isPaidStatus(statusVal: unknown): boolean {
@@ -80,6 +105,25 @@ function parseCachedPayment(raw: string | null): CachedOrderPayload | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as CachedOrderPayload;
+    const statusUpper = String(parsed?.status || "").trim().toUpperCase();
+    if (
+      statusUpper === "AMOUNT_MISMATCH" ||
+      statusUpper === "REJECTED" ||
+      statusUpper === "FAILED"
+    ) {
+      return null;
+    }
+
+    const hasExactAmountCheck =
+      typeof parsed?.expectedAmountTzs === "number" &&
+      parsed.expectedAmountTzs > 0 &&
+      typeof parsed?.amountPaidTzs === "number" &&
+      parsed.amountPaidTzs > 0;
+
+    if (hasExactAmountCheck && parsed.amountPaidTzs !== parsed.expectedAmountTzs) {
+      return null;
+    }
+
     if (
       parsed?.paid === true ||
       parsed?.unlocked === true ||
@@ -121,33 +165,35 @@ async function fetchVideoUrlFromSupabase(
 
   if (!supabaseUrl || !apiKey) return null;
 
+  const encodedId = encodeURIComponent(movieId);
+
   for (const table of ["movies", "posts"]) {
-    try {
-      const url = `${supabaseUrl}/rest/v1/${table}?id=eq.${encodeURIComponent(
-        movieId
-      )}&select=video_url,videoUrl,drive_url&limit=1`;
+    for (const filter of [`id=eq.${encodedId}`, `slug=eq.${encodedId}`]) {
+      try {
+        const url = `${supabaseUrl}/rest/v1/${table}?${filter}&select=video_url,videoUrl,drive_url&limit=1`;
 
-      const res = await fetch(url, {
-        method: "GET",
-        headers: {
-          apikey: apiKey,
-          Authorization: `Bearer ${apiKey}`,
-        },
-        cache: "no-store",
-      });
+        const res = await fetch(url, {
+          method: "GET",
+          headers: {
+            apikey: apiKey,
+            Authorization: `Bearer ${apiKey}`,
+          },
+          cache: "no-store",
+        });
 
-      if (!res.ok) continue;
-      const rows = (await res.json()) as Array<Record<string, unknown>>;
-      const row = rows?.[0];
-      const found =
-        (typeof row?.video_url === "string" && row.video_url.trim()) ||
-        (typeof row?.videoUrl === "string" && row.videoUrl.trim()) ||
-        (typeof row?.drive_url === "string" && row.drive_url.trim()) ||
-        null;
+        if (!res.ok) continue;
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        const row = rows?.[0];
+        const found =
+          (typeof row?.video_url === "string" && row.video_url.trim()) ||
+          (typeof row?.videoUrl === "string" && row.videoUrl.trim()) ||
+          (typeof row?.drive_url === "string" && row.drive_url.trim()) ||
+          null;
 
-      if (found) return found;
-    } catch {
-      // Endelea kujaribu jedwali linalofuata
+        if (found) return found;
+      } catch {
+        // Endelea kujaribu jedwali linalofuata
+      }
     }
   }
 
@@ -160,7 +206,7 @@ export async function GET() {
     env.INFINITYPAY_API_KEY?.trim() ||
     process.env.INFINITYPAY_API_KEY?.trim() ||
     "";
-  const kv = env.MOVIE_KITONGA_KV || null;
+  const kv = getKv(env);
 
   return NextResponse.json(
     {
@@ -187,10 +233,14 @@ export async function POST(req: NextRequest) {
     ).replace(/\/+$/, "");
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-    const orderId = String(body?.orderId || "").trim();
-    const customerRef = String(body?.customerRef || "").trim();
-    const phone = String(body?.phone || "").trim();
-    const movieId = String(body?.movieId || "").trim();
+    const orderId = String(body?.orderId || body?.reference || "").trim();
+    const customerRef = String(
+      body?.customerRef || body?.customer_ref || ""
+    ).trim();
+    const phone = String(body?.phone || body?.msisdn || "").trim();
+    const movieId = String(
+      body?.movieId || body?.postId || body?.videoId || ""
+    ).trim();
 
     const orderedRefs = Array.from(
       new Set([orderId, customerRef, phone].filter(Boolean))
@@ -203,7 +253,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const kv = env.MOVIE_KITONGA_KV || null;
+    const kv = getKv(env);
 
     // 1. Kwanza angalia KV cache (orderId / customerRef kwanza, kisha phone)
     if (kv) {
@@ -214,15 +264,23 @@ export async function POST(req: NextRequest) {
           `paid_order:${lower}`,
           `order:${ref}`,
           `order:${lower}`,
+          `order_ref:${ref}`,
+          `order_ref:${lower}`,
           movieId ? `paid_movie:${movieId}:${lower}` : "",
+          movieId ? `paid_movie:${normalizeRef(movieId)}:${lower}` : "",
         ].filter(Boolean);
 
-        for (const k of keysToCheck) {
+        for (const k of Array.from(new Set(keysToCheck))) {
           const cached = parseCachedPayment(await kv.get(k));
           if (cached) {
-            const effectiveMovieId = movieId || cached.movieId || "";
+            const effectiveMovieId =
+              movieId ||
+              cached.movieId ||
+              cached.postId ||
+              cached.videoId ||
+              "";
             const videoUrl =
-              cached.videoUrl ||
+              (typeof cached.videoUrl === "string" && cached.videoUrl.trim()) ||
               (await fetchVideoUrlFromSupabase(env, effectiveMovieId)) ||
               null;
 
@@ -232,6 +290,7 @@ export async function POST(req: NextRequest) {
                 unlocked: true,
                 status: "PAID",
                 matchedRef: ref,
+                matchedKey: k,
                 videoUrl,
                 needsVideoLookup: !videoUrl,
                 source: "kv",
@@ -258,6 +317,7 @@ export async function POST(req: NextRequest) {
 
     // 3. Hakiki moja kwa moja kwenye InfinityPay
     let lastStatus = "PENDING";
+    let lastHttpStatus: number | null = null;
 
     for (const ref of orderedRefs) {
       const res = await fetch(`${verifyUrl}/${encodeURIComponent(ref)}`, {
@@ -269,6 +329,7 @@ export async function POST(req: NextRequest) {
         cache: "no-store",
       });
 
+      lastHttpStatus = res.status;
       if (!res.ok) continue;
 
       const data = (await res.json().catch(() => ({}))) as Record<
@@ -334,7 +395,12 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { paid: false, unlocked: false, status: lastStatus },
+      {
+        paid: false,
+        unlocked: false,
+        status: lastStatus,
+        upstreamHttpStatus: lastHttpStatus,
+      },
       { status: 200 }
     );
   } catch (err) {
