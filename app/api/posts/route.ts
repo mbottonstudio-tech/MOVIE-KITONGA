@@ -32,6 +32,11 @@ type R2BucketLike = {
   ) => Promise<unknown>;
 };
 
+type StorageBackend =
+  | { storage: "kv"; persistent: true; kv: KVNamespaceLike; r2: null }
+  | { storage: "r2"; persistent: true; kv: null; r2: R2BucketLike }
+  | { storage: "memory"; persistent: false; kv: null; r2: null };
+
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
 };
@@ -60,31 +65,28 @@ async function getEnvRecord(): Promise<Record<string, unknown>> {
   return {};
 }
 
-async function getKVBinding(): Promise<KVNamespaceLike | null> {
+async function getStorageBackend(): Promise<StorageBackend> {
   const env = await getEnvRecord();
+
   const kv = (env.MOVIE_KITONGA_KV ||
     env.POSTS_KV ||
     env.PAYMENTS_KV ||
     env.KV) as KVNamespaceLike | undefined;
 
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
-    return kv;
+    return { storage: "kv", persistent: true, kv, r2: null };
   }
-  return null;
-}
 
-async function getR2Fallback(): Promise<R2BucketLike | null> {
-  const env = await getEnvRecord();
   const bucket = env.NEXT_INC_CACHE_R2_BUCKET as R2BucketLike | undefined;
-
   if (
     bucket &&
     typeof bucket.get === "function" &&
     typeof bucket.put === "function"
   ) {
-    return bucket;
+    return { storage: "r2", persistent: true, kv: null, r2: bucket };
   }
-  return null;
+
+  return { storage: "memory", persistent: false, kv: null, r2: null };
 }
 
 function extractPosts(raw: unknown): Record<string, unknown>[] {
@@ -132,6 +134,23 @@ function postKey(item: Record<string, unknown>): string {
   return title ? `title:${title}` : "";
 }
 
+function pickEpisodes(
+  incoming: Record<string, unknown>,
+  existing?: Record<string, unknown>
+): unknown {
+  for (const key of ["episodes", "episode_list", "season_episodes"] as const) {
+    const val = incoming[key];
+    if (Array.isArray(val) && val.length > 0) return val;
+  }
+  if (existing) {
+    for (const key of ["episodes", "episode_list", "season_episodes"] as const) {
+      const val = existing[key];
+      if (Array.isArray(val) && val.length > 0) return val;
+    }
+  }
+  return incoming.episodes ?? existing?.episodes;
+}
+
 function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[] {
   const map = new Map<string, Record<string, unknown>>();
   const orderedKeys: string[] = [];
@@ -146,32 +165,54 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
     const key =
       postKey(item) || `idx_${orderedKeys.length}_${crypto.randomUUID()}`;
     const existing = map.get(key);
+
     if (!existing) {
-      map.set(key, item);
+      const videoUrl = item.videoUrl || item.video_url || "";
+      const teaserUrl = item.teaserUrl || item.teaser_url || "";
+      const poster = item.poster || item.thumbnail || item.thumbnail_url || "";
+      const episodes = pickEpisodes(item);
+
+      map.set(key, {
+        ...item,
+        ...(videoUrl ? { videoUrl, video_url: videoUrl } : {}),
+        ...(teaserUrl ? { teaserUrl, teaser_url: teaserUrl } : {}),
+        ...(poster ? { poster, thumbnail: poster } : {}),
+        ...(episodes !== undefined ? { episodes } : {}),
+      });
       orderedKeys.push(key);
     } else {
       const mergedPrice =
         cleanPrice !== undefined ? cleanPrice : existing.price;
+      const videoUrl =
+        item.videoUrl ||
+        item.video_url ||
+        existing.videoUrl ||
+        existing.video_url ||
+        "";
+      const teaserUrl =
+        item.teaserUrl ||
+        item.teaser_url ||
+        existing.teaserUrl ||
+        existing.teaser_url ||
+        "";
+      const poster =
+        item.poster ||
+        item.thumbnail ||
+        item.thumbnail_url ||
+        existing.poster ||
+        existing.thumbnail ||
+        "";
+      const episodes = pickEpisodes(item, existing);
+
       map.set(key, {
         ...existing,
         ...item,
         ...(mergedPrice !== undefined ? { price: mergedPrice } : {}),
-        videoUrl:
-          item.videoUrl ||
-          item.video_url ||
-          existing.videoUrl ||
-          existing.video_url,
-        teaserUrl:
-          item.teaserUrl ||
-          item.teaser_url ||
-          existing.teaserUrl ||
-          existing.teaser_url,
-        poster:
-          item.poster ||
-          item.thumbnail ||
-          existing.poster ||
-          existing.thumbnail,
+        ...(videoUrl ? { videoUrl, video_url: videoUrl } : {}),
+        ...(teaserUrl ? { teaserUrl, teaser_url: teaserUrl } : {}),
+        ...(poster ? { poster, thumbnail: poster } : {}),
         description: item.description || existing.description,
+        ...(episodes !== undefined ? { episodes } : {}),
       });
     }
   }
@@ -179,25 +220,25 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
   return orderedKeys.map((k) => map.get(k)!).filter(Boolean);
 }
 
-async function loadPosts(): Promise<Record<string, unknown>[]> {
-  const kv = await getKVBinding();
-  if (kv) {
+async function loadPosts(
+  backend: StorageBackend
+): Promise<Record<string, unknown>[]> {
+  if (backend.storage === "kv") {
     try {
-      const saved = await kv.get<unknown>(POSTS_KV_KEY, "json");
+      const saved = await backend.kv.get<unknown>(POSTS_KV_KEY, "json");
       if (saved !== null && saved !== undefined) {
         const parsed = dedupePosts(extractPosts(saved));
         memoryPosts.splice(0, memoryPosts.length, ...parsed);
         return parsed;
       }
     } catch {
-      // Endelea kwenye fallback
+      // Endelea kwenye memory
     }
   }
 
-  const bucket = await getR2Fallback();
-  if (bucket) {
+  if (backend.storage === "r2") {
     try {
-      const obj = await bucket.get(POSTS_R2_KEY);
+      const obj = await backend.r2.get(POSTS_R2_KEY);
       if (obj) {
         const saved = await obj.json();
         const parsed = dedupePosts(extractPosts(saved));
@@ -213,19 +254,18 @@ async function loadPosts(): Promise<Record<string, unknown>[]> {
 }
 
 async function savePosts(
+  backend: StorageBackend,
   list: Record<string, unknown>[]
 ): Promise<{ persistent: boolean; storage: "kv" | "r2" | "memory" }> {
   memoryPosts.splice(0, memoryPosts.length, ...list);
 
-  const kv = await getKVBinding();
-  if (kv) {
-    await kv.put(POSTS_KV_KEY, JSON.stringify(list));
+  if (backend.storage === "kv") {
+    await backend.kv.put(POSTS_KV_KEY, JSON.stringify(list));
     return { persistent: true, storage: "kv" };
   }
 
-  const bucket = await getR2Fallback();
-  if (bucket) {
-    await bucket.put(POSTS_R2_KEY, JSON.stringify(list), {
+  if (backend.storage === "r2") {
+    await backend.r2.put(POSTS_R2_KEY, JSON.stringify(list), {
       httpMetadata: { contentType: "application/json" },
     });
     return { persistent: true, storage: "r2" };
@@ -236,14 +276,13 @@ async function savePosts(
 
 export async function GET() {
   try {
-    const kv = await getKVBinding();
-    const r2 = kv ? null : await getR2Fallback();
-    const posts = await loadPosts();
+    const backend = await getStorageBackend();
+    const posts = await loadPosts(backend);
     return NextResponse.json(
       {
         ok: true,
-        persistent: Boolean(kv || r2),
-        storage: kv ? "kv" : r2 ? "r2" : "memory",
+        persistent: backend.persistent,
+        storage: backend.storage,
         posts,
         movies: posts,
       },
@@ -264,19 +303,18 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const backend = await getStorageBackend();
     const body = (await req.json()) as Record<string, unknown>;
     const bulkList = extractPosts(body);
 
     if (Array.isArray(body?.posts) || Array.isArray(body?.movies)) {
       if (bulkList.length === 0 && body?.allowEmpty !== true) {
-        const existing = await loadPosts();
-        const kv = await getKVBinding();
-        const r2 = kv ? null : await getR2Fallback();
+        const existing = await loadPosts(backend);
         return NextResponse.json(
           {
             ok: true,
-            persistent: Boolean(kv || r2),
-            storage: kv ? "kv" : r2 ? "r2" : "memory",
+            persistent: backend.persistent,
+            storage: backend.storage,
             posts: existing,
             total: existing.length,
             ignoredEmptyOverwrite: true,
@@ -286,7 +324,7 @@ export async function POST(req: Request) {
       }
 
       const nextList = dedupePosts(bulkList);
-      const saved = await savePosts(nextList);
+      const saved = await savePosts(backend, nextList);
       return NextResponse.json(
         {
           ok: true,
@@ -299,7 +337,7 @@ export async function POST(req: Request) {
     }
 
     if (body && typeof body === "object" && (body.title || body.id)) {
-      const current = await loadPosts();
+      const current = await loadPosts(backend);
       const targetId = normalizeId(body.id);
       const cleanPrice = normalizePriceField(body.price);
       const record: Record<string, unknown> = {
@@ -319,7 +357,7 @@ export async function POST(req: Request) {
           : [record, ...current];
 
       const deduped = dedupePosts(updated);
-      const saved = await savePosts(deduped);
+      const saved = await savePosts(backend, deduped);
       return NextResponse.json(
         {
           ok: true,
@@ -346,6 +384,7 @@ export async function POST(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
+    const backend = await getStorageBackend();
     const url = new URL(req.url);
     const id = normalizeId(url.searchParams.get("id"));
     if (!id) {
@@ -355,9 +394,9 @@ export async function DELETE(req: Request) {
       );
     }
 
-    const current = await loadPosts();
+    const current = await loadPosts(backend);
     const filtered = current.filter((item) => normalizeId(item.id) !== id);
-    const saved = await savePosts(filtered);
+    const saved = await savePosts(backend, filtered);
 
     return NextResponse.json(
       {
