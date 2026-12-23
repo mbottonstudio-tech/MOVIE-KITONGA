@@ -19,9 +19,21 @@ const ALLOWED_HOSTS = Array.from(
 
 function isAllowedHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  if (ALLOWED_HOSTS.length === 0) return true;
   if (ALLOWED_HOSTS.includes(h)) return true;
   return h.endsWith(".b-cdn.net");
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h.endsWith(".local") ||
+    h.startsWith("10.") ||
+    h.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
 }
 
 function sanitizeFileName(rawFilename: string): string {
@@ -40,19 +52,6 @@ function sanitizeFileName(rawFilename: string): string {
 function toAsciiFallback(name: string): string {
   const ascii = name.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "");
   return ascii || "HD - Movie - Movie Kitonga.mp4";
-}
-
-function isPrivateOrLocalHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  return (
-    h === "localhost" ||
-    h === "127.0.0.1" ||
-    h === "::1" ||
-    h.endsWith(".local") ||
-    h.startsWith("10.") ||
-    h.startsWith("192.168.") ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
-  );
 }
 
 export async function GET(req: NextRequest) {
@@ -77,15 +76,8 @@ export async function GET(req: NextRequest) {
   }
 
   const host = parsed.hostname.toLowerCase();
-  if (isPrivateOrLocalHost(host)) {
-    return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
-  }
-
-  if (!isAllowedHost(host)) {
-    return NextResponse.json(
-      { error: "Host not allowed", host },
-      { status: 403 }
-    );
+  if (isPrivateOrLocalHost(host) || !isAllowedHost(host)) {
+    return NextResponse.json({ error: "Host not allowed", host }, { status: 403 });
   }
 
   if (/\.m3u8(\?|$)/i.test(parsed.pathname + parsed.search)) {
@@ -94,6 +86,16 @@ export async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+
+  const mode = req.nextUrl.searchParams.get("mode") || "redirect";
+  if (mode === "redirect") {
+    const res = NextResponse.redirect(parsed.toString(), 302);
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  }
+
+  const finalName = sanitizeFileName(rawFilename);
+  const asciiName = toAsciiFallback(finalName);
 
   try {
     const rangeHeader = req.headers.get("range");
@@ -129,14 +131,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const finalName = sanitizeFileName(rawFilename);
-    const asciiName = toAsciiFallback(finalName);
-
     const headers = new Headers();
     headers.set(
       "Content-Type",
-      upstreamType.startsWith("video/") ||
-        upstreamType.includes("octet-stream")
+      upstreamType.startsWith("video/") || upstreamType.includes("octet-stream")
         ? upstreamType
         : "video/mp4"
     );
