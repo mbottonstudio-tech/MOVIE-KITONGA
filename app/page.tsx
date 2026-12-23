@@ -935,6 +935,11 @@ export default function HomePage() {
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
+  // Hali ya upakuaji wa ndani ya web (in-app download)
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadError, setDownloadError] = useState("");
+
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const hlsInstanceRef = useRef<HlsInstance | null>(null);
@@ -944,6 +949,7 @@ export default function HomePage() {
   const likedIdsRef = useRef<string[]>([]);
   const verifyPollRef = useRef<number | null>(null);
   const verifyTimeoutRef = useRef<number | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
@@ -1000,6 +1006,7 @@ export default function HomePage() {
   useEffect(() => {
     return () => {
       stopPaymentVerification();
+      downloadAbortRef.current?.abort();
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
@@ -1605,6 +1612,8 @@ export default function HomePage() {
   const openMovieDirectly = (movie: MovieItem) => {
     stopPaymentVerification();
     setPaymentNotice("");
+    setDownloadError("");
+    setDownloadProgress(null);
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
@@ -2154,7 +2163,7 @@ export default function HomePage() {
     }
   };
 
-  // Sehemu ya Download iliyokaa sawa: inaruhusu faili la moja kwa moja tu (si .m3u8)
+  // Sehemu ya Download: inaruhusu faili la moja kwa moja tu (si .m3u8)
   const downloadCandidate =
     activeMovie && isCurrentMovieUnlocked
       ? activeMovie.downloadUrl ||
@@ -2180,6 +2189,107 @@ export default function HomePage() {
         directDownloadUrl
       )}&filename=${encodeURIComponent(downloadFileName)}`
     : "";
+
+  // In-app download bila kufungua tabo mpya / kumtoa nje kwanza
+  const handleInAppDownload = async () => {
+    if (!proxyDownloadHref || downloading || typeof document === "undefined") {
+      return;
+    }
+
+    setDownloading(true);
+    setDownloadError("");
+    setDownloadProgress(0);
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+
+    try {
+      const separator = proxyDownloadHref.includes("?") ? "&" : "?";
+      const res = await fetch(`${proxyDownloadHref}${separator}mode=proxy`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (
+        contentType.includes("text/html") ||
+        contentType.includes("application/json")
+      ) {
+        throw new Error("Invalid media response");
+      }
+
+      const total = Number(res.headers.get("content-length") || 0);
+      const reader = res.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.length;
+            if (total > 0) {
+              setDownloadProgress(
+                Math.min(99, Math.round((received / total) * 100))
+              );
+            }
+          }
+        }
+      } else {
+        const buf = await res.arrayBuffer();
+        chunks.push(new Uint8Array(buf));
+      }
+
+      const blob = new Blob(chunks as BlobPart[], {
+        type: contentType.startsWith("video/") ? contentType : "video/mp4",
+      });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = downloadFileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 8_000);
+      setDownloadProgress(100);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setDownloadError(
+          isEn ? "Download cancelled." : "Upakuaji umesitishwa."
+        );
+      } else {
+        // Fallback ya haraka kupitia /api/download bila kufungua tabo mpya
+        try {
+          const link = document.createElement("a");
+          link.href = proxyDownloadHref;
+          link.download = downloadFileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setDownloadError(
+            isEn
+              ? "In-app buffer failed; started standard browser download."
+              : "Buffer ya ndani imeshindwa; imeanzisha upakuaji wa kawaida."
+          );
+        } catch {
+          setDownloadError(
+            isEn
+              ? "Could not start download."
+              : "Imeshindikana kuanzisha upakuaji."
+          );
+        }
+      }
+    } finally {
+      downloadAbortRef.current = null;
+      setDownloading(false);
+    }
+  };
 
   const activeCustomAds = settings.customAdsEnabled
     ? settings.customAds.filter((ad) => ad.active)
@@ -2825,9 +2935,12 @@ export default function HomePage() {
                   type="button"
                   onClick={() => {
                     stopPaymentVerification();
+                    downloadAbortRef.current?.abort();
                     loadedSourceRef.current = "";
                     setSelectedMovie(null);
                     setPaymentNotice("");
+                    setDownloadError("");
+                    setDownloadProgress(null);
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                     darkMode
@@ -3041,14 +3154,54 @@ export default function HomePage() {
                 </div>
 
                 {isCurrentMovieUnlocked && proxyDownloadHref && (
-                  <a
-                    href={proxyDownloadHref}
-                    className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400"
-                  >
-                    ⬇ {isEn ? "Download" : "Pakua"}
-                  </a>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleInAppDownload()}
+                      disabled={downloading}
+                      className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-xs sm:text-sm font-semibold text-black transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer"
+                    >
+                      {downloading
+                        ? downloadProgress !== null
+                          ? `⬇ ${downloadProgress}%`
+                          : isEn
+                          ? "Downloading..."
+                          : "Inapakua..."
+                        : `⬇ ${isEn ? "Download" : "Pakua"}`}
+                    </button>
+
+                    {downloading && (
+                      <button
+                        type="button"
+                        onClick={() => downloadAbortRef.current?.abort()}
+                        className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs font-bold text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
+
+              {(downloading || downloadProgress !== null || downloadError) && (
+                <div className="space-y-1.5">
+                  {downloading && (
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-200"
+                        style={{
+                          width: `${Math.max(5, downloadProgress ?? 15)}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                  {downloadError && (
+                    <p className="text-[11px] font-semibold text-amber-400">
+                      {downloadError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {activeMovie.episodes && activeMovie.episodes.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
