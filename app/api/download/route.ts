@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 
 const DEFAULT_ALLOWED_HOSTS = [
   "pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev",
+  "vz-b040c8d6-ca7.b-cdn.net",
 ];
 
 const ENV_ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
@@ -15,6 +16,13 @@ const ENV_ALLOWED_HOSTS = (process.env.DOWNLOAD_ALLOWED_HOSTS || "")
 const ALLOWED_HOSTS = Array.from(
   new Set([...DEFAULT_ALLOWED_HOSTS, ...ENV_ALLOWED_HOSTS])
 );
+
+function isAllowedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (ALLOWED_HOSTS.length === 0) return true;
+  if (ALLOWED_HOSTS.includes(h)) return true;
+  return h.endsWith(".b-cdn.net");
+}
 
 function sanitizeFileName(rawFilename: string): string {
   const cleaned = rawFilename
@@ -73,7 +81,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Host not allowed" }, { status: 403 });
   }
 
-  if (ALLOWED_HOSTS.length > 0 && !ALLOWED_HOSTS.includes(host)) {
+  if (!isAllowedHost(host)) {
     return NextResponse.json(
       { error: "Host not allowed", host },
       { status: 403 }
@@ -87,17 +95,16 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
-
   try {
     const rangeHeader = req.headers.get("range");
     const upstream = await fetch(parsed.toString(), {
       method: "GET",
       cache: "no-store",
       redirect: "follow",
-      signal: controller.signal,
-      headers: rangeHeader ? { Range: rangeHeader } : undefined,
+      headers: {
+        ...(rangeHeader ? { Range: rangeHeader } : {}),
+        "User-Agent": "MovieKitonga-Downloader/1.0",
+      },
     });
 
     if (!upstream.ok || !upstream.body) {
@@ -128,7 +135,10 @@ export async function GET(req: NextRequest) {
     const headers = new Headers();
     headers.set(
       "Content-Type",
-      upstreamType.startsWith("video/") ? upstreamType : "video/mp4"
+      upstreamType.startsWith("video/") ||
+        upstreamType.includes("octet-stream")
+        ? upstreamType
+        : "video/mp4"
     );
     headers.set(
       "Content-Disposition",
@@ -148,13 +158,10 @@ export async function GET(req: NextRequest) {
       status: upstream.status === 206 ? 206 : 200,
       headers,
     });
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === "AbortError";
+  } catch {
     return NextResponse.json(
-      { error: isAbort ? "Upstream timeout" : "Failed to fetch video" },
-      { status: isAbort ? 504 : 502 }
+      { error: "Failed to fetch video" },
+      { status: 502 }
     );
-  } finally {
-    clearTimeout(timeout);
   }
 }
