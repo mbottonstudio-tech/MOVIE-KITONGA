@@ -42,21 +42,21 @@ async function getCloudflareEnv(): Promise<CloudflareEnvWithKV> {
 
   return {
     MOVIE_KITONGA_KV: g.MOVIE_KITONGA_KV || g.__env?.MOVIE_KITONGA_KV,
+    INFINITYPAY_API_KEY: g.__env?.INFINITYPAY_API_KEY,
+    INFINITYPAY_VERIFY_URL: g.__env?.INFINITYPAY_VERIFY_URL,
   };
 }
 
 function isPaidStatus(statusVal: unknown): boolean {
-  const s = String(statusVal || "")
-    .trim()
-    .toUpperCase();
-  return (
-    s === "SUCCESS" ||
-    s === "SUCCEEDED" ||
-    s === "PAID" ||
-    s === "PAID_EXACT" ||
-    s === "COMPLETED" ||
-    s === "SETTLED"
-  );
+  const s = String(statusVal || "").trim().toUpperCase();
+  return [
+    "SUCCESS",
+    "SUCCEEDED",
+    "PAID",
+    "PAID_EXACT",
+    "COMPLETED",
+    "SETTLED",
+  ].includes(s);
 }
 
 function normalizeRef(raw: string): string {
@@ -140,8 +140,7 @@ export async function POST(req: NextRequest) {
         ].filter(Boolean);
 
         for (const k of keysToCheck) {
-          const cachedRaw = await kv.get(k);
-          const cached = parseCachedPayment(cachedRaw);
+          const cached = parseCachedPayment(await kv.get(k));
           if (cached) {
             return NextResponse.json(
               {
@@ -149,7 +148,7 @@ export async function POST(req: NextRequest) {
                 unlocked: true,
                 status: "PAID",
                 matchedRef: ref,
-                videoUrl: cached.videoUrl,
+                videoUrl: cached.videoUrl ?? null,
                 source: "kv",
               },
               { status: 200 }
@@ -173,9 +172,11 @@ export async function POST(req: NextRequest) {
 
     let lastStatus = "PENDING";
 
-    for (const ref of rawCandidates) {
-      const lookupId = encodeURIComponent(ref);
-      const res = await fetch(`${verifyUrl}/${lookupId}`, {
+    // Angalia orderId / customerRef kwanza kabla ya phone
+    const orderedCandidates = [orderId, customerRef, phone].filter(Boolean);
+
+    for (const ref of orderedCandidates) {
+      const res = await fetch(`${verifyUrl}/${encodeURIComponent(ref)}`, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${apiKey}`,
@@ -200,7 +201,7 @@ export async function POST(req: NextRequest) {
           data?.videoUrl ??
           data?.data?.videoUrl ??
           data?.collection?.videoUrl ??
-          undefined;
+          null;
 
         if (kv) {
           const payload = JSON.stringify({
@@ -243,7 +244,8 @@ export async function POST(req: NextRequest) {
       { paid: false, unlocked: false, status: lastStatus },
       { status: 200 }
     );
-  } catch {
+  } catch (err) {
+    console.error("verify-payment error:", err);
     return NextResponse.json(
       { paid: false, unlocked: false, status: "ERROR" },
       { status: 200 }
