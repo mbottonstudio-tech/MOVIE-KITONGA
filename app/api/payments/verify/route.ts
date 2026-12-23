@@ -121,7 +121,6 @@ async function fetchVideoUrlFromSupabase(
 
   if (!supabaseUrl || !apiKey) return null;
 
-  // Jaribu majina ya kawaida ya jedwali kama movies au posts
   for (const table of ["movies", "posts"]) {
     try {
       const url = `${supabaseUrl}/rest/v1/${table}?id=eq.${encodeURIComponent(
@@ -234,6 +233,7 @@ export async function POST(req: NextRequest) {
                 status: "PAID",
                 matchedRef: ref,
                 videoUrl,
+                needsVideoLookup: !videoUrl,
                 source: "kv",
               },
               { status: 200 }
@@ -256,7 +256,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Hakiki moja kwa moja kwenye InfinityPay (kwa orderId/customerRef kabla ya phone)
+    // 3. Hakiki moja kwa moja kwenye InfinityPay
     let lastStatus = "PENDING";
 
     for (const ref of orderedRefs) {
@@ -325,6 +325,7 @@ export async function POST(req: NextRequest) {
             status: lastStatus,
             matchedRef: ref,
             videoUrl,
+            needsVideoLookup: !videoUrl,
             source: "infinitypay",
           },
           { status: 200 }
