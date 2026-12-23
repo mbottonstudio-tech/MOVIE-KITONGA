@@ -30,24 +30,16 @@ type CloudflareEnvWithKv = {
   PAYMENTS_KV?: KvNamespaceLike;
   ORDERS_KV?: KvNamespaceLike;
   KV?: KvNamespaceLike;
+  INFINITYPAY_WEBHOOK_SECRET?: string;
+  WEBHOOK_SECRET?: string;
 };
 
-async function getKvBinding(): Promise<KvNamespaceLike | null> {
+async function getEnv(): Promise<CloudflareEnvWithKv> {
   try {
     const mod = await import("@opennextjs/cloudflare");
     const ctx = await mod.getCloudflareContext({ async: true });
-    const env = ctx?.env as CloudflareEnvWithKv | undefined;
-    const binding =
-      env?.MOVIE_KITONGA_KV ||
-      env?.PAYMENTS_KV ||
-      env?.ORDERS_KV ||
-      env?.KV;
-    if (
-      binding &&
-      typeof binding.get === "function" &&
-      typeof binding.put === "function"
-    ) {
-      return binding;
+    if (ctx?.env && typeof ctx.env === "object") {
+      return ctx.env as CloudflareEnvWithKv;
     }
   } catch {
     // Fallback outside OpenNext async context
@@ -61,18 +53,24 @@ async function getKvBinding(): Promise<KvNamespaceLike | null> {
   ];
 
   for (const bag of candidates) {
-    if (!bag || typeof bag !== "object") continue;
-    const record = bag as Record<string, unknown>;
-    for (const key of ["MOVIE_KITONGA_KV", "PAYMENTS_KV", "ORDERS_KV", "KV"]) {
-      const binding = record[key] as KvNamespaceLike | undefined;
-      if (
-        binding &&
-        typeof binding.get === "function" &&
-        typeof binding.put === "function"
-      ) {
-        return binding;
-      }
+    if (bag && typeof bag === "object") {
+      return bag as CloudflareEnvWithKv;
     }
+  }
+  return {};
+}
+
+async function getKvBinding(
+  env: CloudflareEnvWithKv
+): Promise<KvNamespaceLike | null> {
+  const binding =
+    env.MOVIE_KITONGA_KV || env.PAYMENTS_KV || env.ORDERS_KV || env.KV;
+  if (
+    binding &&
+    typeof binding.get === "function" &&
+    typeof binding.put === "function"
+  ) {
+    return binding;
   }
   return null;
 }
@@ -81,8 +79,25 @@ function normalizeRef(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+function isAuthorizedWebhook(req: Request, env: CloudflareEnvWithKv): boolean {
+  const expectedSecret = (
+    env.INFINITYPAY_WEBHOOK_SECRET ||
+    env.WEBHOOK_SECRET ||
+    ""
+  ).trim();
+  if (!expectedSecret) return true;
+
+  const provided =
+    req.headers.get("x-webhook-secret") ||
+    req.headers.get("x-infinitypay-secret") ||
+    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
+    "";
+  return provided.trim() === expectedSecret;
+}
+
 export async function GET() {
-  const kv = await getKvBinding();
+  const env = await getEnv();
+  const kv = await getKvBinding(env);
   return NextResponse.json(
     { ok: true, hasKv: Boolean(kv), bindingName: "MOVIE_KITONGA_KV" },
     { status: 200 }
@@ -91,6 +106,14 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    const env = await getEnv();
+    if (!isAuthorizedWebhook(req, env)) {
+      return NextResponse.json(
+        { ok: false, unlocked: false, reason: "Unauthorized webhook" },
+        { status: 401 }
+      );
+    }
+
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
     const orderId = String(
@@ -109,7 +132,9 @@ export async function POST(req: Request) {
     const amountPaidRaw = Number(
       body.amountPaid ?? body.amount ?? body.totalAmount ?? 0
     );
-    const amountPaid = Number.isFinite(amountPaidRaw) ? Math.round(amountPaidRaw) : 0;
+    const amountPaid = Number.isFinite(amountPaidRaw)
+      ? Math.round(amountPaidRaw)
+      : 0;
     const videoUrl =
       typeof body.videoUrl === "string" ? body.videoUrl.trim() : undefined;
 
@@ -121,13 +146,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const kv = await getKvBinding();
-    const kvKey = `order:${primaryRef}`;
+    const kv = await getKvBinding(env);
+    const normPrimary = normalizeRef(primaryRef);
+    const kvKey = `order:${normPrimary}`;
     let existing: OrderRecord | null = null;
 
     if (kv) {
       try {
-        existing = (await kv.get(kvKey, "json")) as OrderRecord | null;
+        existing =
+          ((await kv.get(`order:${primaryRef}`, "json")) as OrderRecord | null) ??
+          ((await kv.get(kvKey, "json")) as OrderRecord | null);
       } catch {
         existing = null;
       }
@@ -136,7 +164,9 @@ export async function POST(req: Request) {
     const expectedRaw = Number(
       existing?.expectedAmountTzs ?? body.expectedAmountTzs ?? amountPaid
     );
-    const expectedAmount = Number.isFinite(expectedRaw) ? Math.round(expectedRaw) : 0;
+    const expectedAmount = Number.isFinite(expectedRaw)
+      ? Math.round(expectedRaw)
+      : 0;
 
     const isCompleted = [
       "COMPLETED",
@@ -147,16 +177,16 @@ export async function POST(req: Request) {
       "SETTLED",
     ].includes(status);
 
-    // Ruhusu malipo yawe sahihi ikiwa amountPaid > 0 na inalingana na expectedAmount (au expectedAmount haijawekwa)
     const isExactAmount =
       amountPaid > 0 && (expectedAmount <= 0 || amountPaid === expectedAmount);
 
     const ttl = { expirationTtl: 60 * 60 * 24 * 30 };
+    const resolvedPostId = postId || existing?.postId;
 
     if (isCompleted && isExactAmount) {
       const record: OrderRecord = {
         orderId: primaryRef,
-        postId: postId || existing?.postId,
+        postId: resolvedPostId,
         customerRef: customerRef || existing?.customerRef,
         phone: phone || existing?.phone,
         expectedAmountTzs: expectedAmount > 0 ? expectedAmount : amountPaid,
@@ -171,25 +201,27 @@ export async function POST(req: Request) {
       if (kv) {
         const serialized = JSON.stringify(record);
         const refs = Array.from(
-          new Set([orderId, customerRef, phone].filter(Boolean))
+          new Set([primaryRef, orderId, customerRef, phone].filter(Boolean))
         );
-        const writes: Promise<void>[] = [
-          kv.put(kvKey, serialized, ttl),
-          kv.put(`order:${normalizeRef(primaryRef)}`, serialized, ttl),
-          ...refs.flatMap((ref) => [
+        const writes: Promise<void>[] = refs.flatMap((ref) => {
+          const norm = normalizeRef(ref);
+          const list = [
             kv.put(`order:${ref}`, serialized, ttl),
-            kv.put(`order:${normalizeRef(ref)}`, serialized, ttl),
+            kv.put(`order:${norm}`, serialized, ttl),
             kv.put(`paid_order:${ref}`, serialized, ttl),
-            kv.put(`paid_order:${normalizeRef(ref)}`, serialized, ttl),
-            postId
-              ? kv.put(
-                  `paid_movie:${postId}:${normalizeRef(ref)}`,
-                  serialized,
-                  ttl
-                )
-              : Promise.resolve(),
-          ]),
-        ];
+            kv.put(`paid_order:${norm}`, serialized, ttl),
+          ];
+          if (resolvedPostId) {
+            list.push(
+              kv.put(
+                `paid_movie:${normalizeRef(resolvedPostId)}:${norm}`,
+                serialized,
+                ttl
+              )
+            );
+          }
+          return list;
+        });
         await Promise.all(writes);
       }
 
@@ -204,11 +236,10 @@ export async function POST(req: Request) {
       });
     }
 
-    // Usiweke "rejected" ikiwa muamala bado haujakamilika (PENDING/PROCESSING)
     const nextStatus = isCompleted ? "amount_mismatch" : status || "PENDING";
     const rejectedRecord: OrderRecord = {
       orderId: primaryRef,
-      postId: postId || existing?.postId,
+      postId: resolvedPostId,
       customerRef: customerRef || existing?.customerRef,
       phone: phone || existing?.phone,
       expectedAmountTzs: expectedAmount,
@@ -221,7 +252,10 @@ export async function POST(req: Request) {
     };
 
     if (kv) {
-      await kv.put(kvKey, JSON.stringify(rejectedRecord), ttl);
+      await Promise.all([
+        kv.put(`order:${primaryRef}`, JSON.stringify(rejectedRecord), ttl),
+        kv.put(kvKey, JSON.stringify(rejectedRecord), ttl),
+      ]);
     }
 
     return NextResponse.json(
