@@ -41,12 +41,27 @@ type AdminPost = {
   comments?: PostCommentItem[];
 };
 
+type DailyStatRow = {
+  date: string;
+  views: number;
+  likes?: number;
+};
+
 type RealStatsItem = {
   displayViews?: number;
   displayLikes?: number;
   realViews?: number;
   realLikes?: number;
+  dailyViews?: number;
+  weeklyViews?: number;
+  monthlyViews?: number;
+  dailyLikes?: number;
+  weeklyLikes?: number;
+  monthlyLikes?: number;
+  daily?: DailyStatRow[];
 };
+
+type AnalyticsPeriod = "DAY" | "WEEK" | "MONTH" | "ALL";
 
 type CustomAdItem = {
   id: string;
@@ -162,6 +177,30 @@ function formatCompactCount(num: number): string {
   return String(n);
 }
 
+function sumSeriesForPeriod(
+  series: DailyStatRow[] | undefined,
+  period: Exclude<AnalyticsPeriod, "ALL">
+): { views: number; likes: number } | null {
+  if (!Array.isArray(series) || series.length === 0) return null;
+  const days = period === "DAY" ? 1 : period === "WEEK" ? 7 : 30;
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+
+  let views = 0;
+  let likes = 0;
+  let matched = false;
+
+  for (const row of series) {
+    const t = Date.parse(String(row?.date ?? ""));
+    if (!Number.isNaN(t) && t >= cutoff) {
+      matched = true;
+      views += Math.max(0, Number(row.views) || 0);
+      likes += Math.max(0, Number(row.likes) || 0);
+    }
+  }
+
+  return matched ? { views, likes } : { views: 0, likes: 0 };
+}
+
 function sanitizeComments(raw: unknown): PostCommentItem[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -186,11 +225,13 @@ function sanitizeComments(raw: unknown): PostCommentItem[] {
 function getPostEngagement(
   post: {
     id?: string;
+    createdAt?: string;
     views?: number;
     likes?: number;
     comments?: PostCommentItem[] | number;
   },
-  realStatsMap?: Record<string, RealStatsItem>
+  realStatsMap?: Record<string, RealStatsItem>,
+  period: AnalyticsPeriod = "ALL"
 ): EngagementSummary {
   const rawId = String(post.id ?? "").trim();
   const normId = normalizeStatKey(rawId);
@@ -205,12 +246,12 @@ function getPostEngagement(
       )?.[1];
   }
 
-  const views =
+  const baseViews =
     serverItem && typeof serverItem.realViews === "number"
       ? Math.max(0, Math.floor(serverItem.realViews))
       : Math.max(0, Number(post.views) || 0);
 
-  const likes =
+  const baseLikes =
     serverItem && typeof serverItem.realLikes === "number"
       ? Math.max(0, Math.floor(serverItem.realLikes))
       : Math.max(0, Number(post.likes) || 0);
@@ -218,6 +259,52 @@ function getPostEngagement(
   const comments = Array.isArray(post.comments)
     ? post.comments.length
     : Math.max(0, Number(post.comments) || 0);
+
+  let views = baseViews;
+  let likes = baseLikes;
+
+  if (period !== "ALL" && serverItem) {
+    const fromSeries = sumSeriesForPeriod(serverItem.daily, period);
+    if (fromSeries) {
+      views = fromSeries.views;
+      likes = fromSeries.likes;
+    } else if (period === "DAY") {
+      views =
+        typeof serverItem.dailyViews === "number"
+          ? Math.max(0, Math.floor(serverItem.dailyViews))
+          : 0;
+      likes =
+        typeof serverItem.dailyLikes === "number"
+          ? Math.max(0, Math.floor(serverItem.dailyLikes))
+          : 0;
+    } else if (period === "WEEK") {
+      views =
+        typeof serverItem.weeklyViews === "number"
+          ? Math.max(0, Math.floor(serverItem.weeklyViews))
+          : 0;
+      likes =
+        typeof serverItem.weeklyLikes === "number"
+          ? Math.max(0, Math.floor(serverItem.weeklyLikes))
+          : 0;
+    } else if (period === "MONTH") {
+      views =
+        typeof serverItem.monthlyViews === "number"
+          ? Math.max(0, Math.floor(serverItem.monthlyViews))
+          : 0;
+      likes =
+        typeof serverItem.monthlyLikes === "number"
+          ? Math.max(0, Math.floor(serverItem.monthlyLikes))
+          : 0;
+    }
+  } else if (period !== "ALL" && !serverItem) {
+    const createdMs = Date.parse(String(post.createdAt ?? ""));
+    const days = period === "DAY" ? 1 : period === "WEEK" ? 7 : 30;
+    const within =
+      !Number.isNaN(createdMs) &&
+      Date.now() - createdMs <= days * 24 * 60 * 60 * 1000;
+    views = within ? baseViews : 0;
+    likes = within ? baseLikes : 0;
+  }
 
   return { views, likes, comments };
 }
@@ -396,11 +483,15 @@ function saveAllPosts(posts: AdminPost[]) {
 }
 
 function sanitizeSettings(raw: unknown): SiteSettings {
-  const parsed = (raw && typeof raw === "object" ? raw : {}) as Partial<SiteSettings>;
+  const parsed = (raw && typeof raw === "object"
+    ? raw
+    : {}) as Partial<SiteSettings>;
   const ads = Array.isArray(parsed.customAds)
     ? parsed.customAds
         .map((a, i) => {
-          const item = (a && typeof a === "object" ? a : {}) as Partial<CustomAdItem>;
+          const item = (a && typeof a === "object"
+            ? a
+            : {}) as Partial<CustomAdItem>;
           const placement: CustomAdItem["placement"] =
             item.placement === "HEADER" || item.placement === "FOOTER"
               ? item.placement
@@ -457,7 +548,10 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState("");
 
   const [posts, setPosts] = useState<AdminPost[]>([]);
-  const [realStatsMap, setRealStatsMap] = useState<Record<string, RealStatsItem>>({});
+  const [realStatsMap, setRealStatsMap] = useState<
+    Record<string, RealStatsItem>
+  >({});
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>("ALL");
   const [statsStorage, setStatsStorage] = useState<string>("");
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
@@ -556,10 +650,18 @@ export default function AdminPage() {
     }
   }
 
-  async function fetchRealStats(showNotice = false) {
+  async function fetchRealStats(
+    showNotice = false,
+    periodOverride?: AnalyticsPeriod
+  ) {
+    const activePeriod = periodOverride ?? analyticsPeriod;
     setIsRefreshingStats(true);
     try {
-      const res = await fetch("/api/views", { cache: "no-store" });
+      const query =
+        activePeriod === "ALL"
+          ? ""
+          : `?period=${encodeURIComponent(activePeriod.toLowerCase())}`;
+      const res = await fetch(`/api/views${query}`, { cache: "no-store" });
       if (!res.ok) {
         if (showNotice) {
           setNotice(
@@ -641,7 +743,8 @@ export default function AdminPage() {
         if (!res.ok) return;
         const data = await res.json();
         const serverSettings = data?.settings ?? data;
-        if (!active || !serverSettings || typeof serverSettings !== "object") return;
+        if (!active || !serverSettings || typeof serverSettings !== "object")
+          return;
 
         const cleanServer = sanitizeSettings(serverSettings);
         const merged: SiteSettings = {
@@ -681,7 +784,8 @@ export default function AdminPage() {
           )
         );
 
-        const hasSynced = localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
+        const hasSynced =
+          localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
 
         if (cleanServerPosts.length > 0 || hasSynced) {
           setPosts(cleanServerPosts);
@@ -894,11 +998,7 @@ export default function AdminPage() {
       ...settings,
       customAds: settings.customAds.filter((a) => a.id !== id),
     };
-    await syncSettingsToWorld(
-      next,
-      "Tangazo limefutwa.",
-      "Ad deleted."
-    );
+    await syncSettingsToWorld(next, "Tangazo limefutwa.", "Ad deleted.");
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -1300,7 +1400,7 @@ export default function AdminPage() {
 
   const totalStats = posts.reduce(
     (acc, p) => {
-      const s = getPostEngagement(p, realStatsMap);
+      const s = getPostEngagement(p, realStatsMap, analyticsPeriod);
       return {
         views: acc.views + s.views,
         likes: acc.likes + s.likes,
@@ -1309,6 +1409,23 @@ export default function AdminPage() {
     },
     { views: 0, likes: 0, comments: 0 }
   );
+
+  const periodLabel =
+    analyticsPeriod === "DAY"
+      ? isEn
+        ? "Last 24h"
+        : "Siku (24h)"
+      : analyticsPeriod === "WEEK"
+      ? isEn
+        ? "Last 7 days"
+        : "Wiki (Siku 7)"
+      : analyticsPeriod === "MONTH"
+      ? isEn
+        ? "Last 30 days"
+        : "Mwezi (Siku 30)"
+      : isEn
+      ? "All time"
+      : "Muda wote";
 
   const filteredPosts = posts.filter((p) => {
     const matchesSearch =
@@ -1948,6 +2065,38 @@ export default function AdminPage() {
             </form>
           ) : (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 px-3 py-2">
+                <span className="text-[11px] font-bold text-zinc-300">
+                  {isEn ? "Analytics Period:" : "Kipindi cha Analytics:"}
+                </span>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {(
+                    [
+                      { key: "DAY", sw: "Siku (24h)", en: "Day" },
+                      { key: "WEEK", sw: "Wiki (7d)", en: "Week" },
+                      { key: "MONTH", sw: "Mwezi (30d)", en: "Month" },
+                      { key: "ALL", sw: "Yote", en: "All Time" },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => {
+                        setAnalyticsPeriod(p.key);
+                        fetchRealStats(false, p.key);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+                        analyticsPeriod === p.key
+                          ? "bg-amber-500 text-black"
+                          : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-800"
+                      }`}
+                    >
+                      {isEn ? p.en : p.sw}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
@@ -1964,19 +2113,19 @@ export default function AdminPage() {
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Total Real Views" : "Jumla ya Views Halisi"}
+                    {isEn ? "Real Views" : "Views Halisi"} ({periodLabel})
                   </p>
                   <p className="mt-1 text-lg font-black text-amber-400">
                     {formatCompactCount(totalStats.views)}
                   </p>
                   <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Original play counts" : "Halisi tu (si auto)"}
+                    {isEn ? "Period breakdown" : "Kwa kipindi ulichochagua"}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Total Real Likes" : "Jumla ya Likes Halisi"}
+                    {isEn ? "Real Likes" : "Likes Halisi"} ({periodLabel})
                   </p>
                   <p className="mt-1 text-lg font-black text-rose-400">
                     {formatCompactCount(totalStats.likes)}
@@ -2061,7 +2210,11 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   filteredPosts.map((post) => {
-                    const stats = getPostEngagement(post, realStatsMap);
+                    const stats = getPostEngagement(
+                      post,
+                      realStatsMap,
+                      analyticsPeriod
+                    );
                     const hasPlayableVideo = Boolean(
                       post.teaserUrl ||
                         post.videoUrl ||
@@ -2149,10 +2302,12 @@ export default function AdminPage() {
 
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-400">
                                 <span>
-                                  👀 {formatCompactCount(stats.views)} real views
+                                  👀 {formatCompactCount(stats.views)} views (
+                                  {periodLabel})
                                 </span>
                                 <span>
-                                  ❤️ {formatCompactCount(stats.likes)} real likes
+                                  ❤️ {formatCompactCount(stats.likes)} likes (
+                                  {periodLabel})
                                 </span>
                                 <span>
                                   💬 {formatCompactCount(stats.comments)}{" "}
@@ -2731,7 +2886,9 @@ export default function AdminPage() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => handleApplyPackToMatchingEpisodes(ep)}
+                              onClick={() =>
+                                handleApplyPackToMatchingEpisodes(ep)
+                              }
                               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer shrink-0"
                             >
                               {isEn ? "Sync to Group" : "Sawazisha Kundi"}
