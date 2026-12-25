@@ -229,18 +229,23 @@ function sumSeriesForPeriod(
 
   let views = 0;
   let likes = 0;
-  let matched = false;
+  let hasValidDate = false;
 
   for (const row of series) {
-    const t = Date.parse(String(row?.date ?? ""));
-    if (!Number.isNaN(t) && t >= cutoff) {
-      matched = true;
-      views += Math.max(0, Number(row.views) || 0);
-      likes += Math.max(0, Number(row.likes) || 0);
+    const rawDate = String(row?.date ?? "").trim();
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? Date.parse(`${rawDate}T23:59:59.999Z`)
+      : Date.parse(rawDate);
+    if (!Number.isNaN(parsed)) {
+      hasValidDate = true;
+      if (parsed >= cutoff) {
+        views += Math.max(0, Number(row.views) || 0);
+        likes += Math.max(0, Number(row.likes) || 0);
+      }
     }
   }
 
-  return matched ? { views, likes } : null;
+  return hasValidDate ? { views, likes } : null;
 }
 
 function sanitizeComments(raw: unknown): PostCommentItem[] {
@@ -353,56 +358,62 @@ function getPostEngagement(
   const postViews = Math.max(0, Number(post.views) || 0);
   const postLikes = Math.max(0, Number(post.likes) || 0);
 
-  const baseViews = serverViews !== undefined ? Math.max(serverViews, postViews) : postViews;
-  const baseLikes = serverLikes !== undefined ? Math.max(serverLikes, postLikes) : postLikes;
+  const baseViews =
+    serverViews !== undefined ? Math.max(serverViews, postViews) : postViews;
+  const baseLikes =
+    serverLikes !== undefined ? Math.max(serverLikes, postLikes) : postLikes;
 
   const comments = Array.isArray(post.comments)
     ? post.comments.length
     : Math.max(0, Number(post.comments) || 0);
 
-  let views = baseViews;
-  let likes = baseLikes;
-  let source: EngagementSummary["source"] =
-    serverItem ? "server" : "post";
+  if (period === "ALL") {
+    return {
+      views: baseViews,
+      likes: baseLikes,
+      comments,
+      source: serverItem ? "server" : "post",
+    };
+  }
 
-  if (period !== "ALL" && serverItem) {
+  if (serverItem) {
+    if (period === "DAY" && typeof serverItem.dailyViews === "number") {
+      return {
+        views: Math.max(0, Math.floor(serverItem.dailyViews)),
+        likes: Math.max(0, Math.floor(serverItem.dailyLikes ?? 0)),
+        comments,
+        source: "period",
+      };
+    }
+    if (period === "WEEK" && typeof serverItem.weeklyViews === "number") {
+      return {
+        views: Math.max(0, Math.floor(serverItem.weeklyViews)),
+        likes: Math.max(0, Math.floor(serverItem.weeklyLikes ?? 0)),
+        comments,
+        source: "period",
+      };
+    }
+    if (period === "MONTH" && typeof serverItem.monthlyViews === "number") {
+      return {
+        views: Math.max(0, Math.floor(serverItem.monthlyViews)),
+        likes: Math.max(0, Math.floor(serverItem.monthlyLikes ?? 0)),
+        comments,
+        source: "period",
+      };
+    }
+
     const fromSeries = sumSeriesForPeriod(serverItem.daily, period);
     if (fromSeries) {
-      views = fromSeries.views;
-      likes = fromSeries.likes;
-      source = "period";
-    } else if (period === "DAY" && typeof serverItem.dailyViews === "number") {
-      views = Math.max(0, Math.floor(serverItem.dailyViews));
-      likes =
-        typeof serverItem.dailyLikes === "number"
-          ? Math.max(0, Math.floor(serverItem.dailyLikes))
-          : baseLikes;
-      source = "period";
-    } else if (period === "WEEK" && typeof serverItem.weeklyViews === "number") {
-      views = Math.max(0, Math.floor(serverItem.weeklyViews));
-      likes =
-        typeof serverItem.weeklyLikes === "number"
-          ? Math.max(0, Math.floor(serverItem.weeklyLikes))
-          : baseLikes;
-      source = "period";
-    } else if (
-      period === "MONTH" &&
-      typeof serverItem.monthlyViews === "number"
-    ) {
-      views = Math.max(0, Math.floor(serverItem.monthlyViews));
-      likes =
-        typeof serverItem.monthlyLikes === "number"
-          ? Math.max(0, Math.floor(serverItem.monthlyLikes))
-          : baseLikes;
-      source = "period";
-    } else {
-      // Fallback: if API returned aggregate stats without time-bucket fields, show real stats instead of false 0
-      views = baseViews;
-      likes = baseLikes;
+      return {
+        views: fromSeries.views,
+        likes: fromSeries.likes,
+        comments,
+        source: "period",
+      };
     }
   }
 
-  return { views, likes, comments, source };
+  return { views: 0, likes: 0, comments, source: "period" };
 }
 
 function getPlayableTeaserUrl(url?: string): string {
@@ -1521,7 +1532,11 @@ export default function AdminPage() {
       likes += s.likes;
       comments += s.comments;
       if (!topPost || s.views > topPost.views) {
-        topPost = { title: p.title || "Untitled", views: s.views, likes: s.likes };
+        topPost = {
+          title: p.title || "Untitled",
+          views: s.views,
+          likes: s.likes,
+        };
       }
     }
 
@@ -1792,9 +1807,7 @@ export default function AdminPage() {
             </p>
           )}
           {lastStatsSync && (
-            <p className="text-[10px] text-zinc-500">
-              Sync: {lastStatsSync}
-            </p>
+            <p className="text-[10px] text-zinc-500">Sync: {lastStatsSync}</p>
           )}
 
           <button
@@ -2031,7 +2044,7 @@ export default function AdminPage() {
                           hostingProvider: e.target.value,
                         }))
                       }
-                      placeholder="mfano: Vercel, VPS, Namecheap, Truehost..."
+                      placeholder="mfano: Cloudflare, VPS, Namecheap, Truehost..."
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
@@ -2554,11 +2567,7 @@ export default function AdminPage() {
                       cleanCategory,
                       post.season
                     );
-                    const metaLine = [
-                      cleanCategory,
-                      cleanSeasonText,
-                      post.year,
-                    ]
+                    const metaLine = [cleanCategory, cleanSeasonText, post.year]
                       .filter(Boolean)
                       .join(" • ");
 
