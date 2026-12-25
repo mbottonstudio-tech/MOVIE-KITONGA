@@ -316,8 +316,8 @@ function getPostEngagement(
   if (!serverItem) {
     if (period === "ALL") {
       return {
-        views: Math.max(0, Number(post.views) || 0),
-        likes: Math.max(0, Number(post.likes) || 0),
+        views: Math.max(0, Math.floor(Number(post.views) || 0)),
+        likes: Math.max(0, Math.floor(Number(post.likes) || 0)),
         comments,
         source: "post",
       };
