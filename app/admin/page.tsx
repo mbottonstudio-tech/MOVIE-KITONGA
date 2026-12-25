@@ -58,8 +58,6 @@ type DailyStatRow = {
 };
 
 type RealStatsItem = {
-  displayViews?: number;
-  displayLikes?: number;
   realViews?: number;
   realLikes?: number;
   dailyViews?: number;
@@ -219,35 +217,6 @@ function formatCompactCount(num: number): string {
   return String(n);
 }
 
-function sumSeriesForPeriod(
-  series: DailyStatRow[] | undefined,
-  period: Exclude<AnalyticsPeriod, "ALL">
-): { views: number; likes: number } | null {
-  if (!Array.isArray(series) || series.length === 0) return null;
-  const days = period === "DAY" ? 1 : period === "WEEK" ? 7 : 30;
-  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-
-  let views = 0;
-  let likes = 0;
-  let hasValidDate = false;
-
-  for (const row of series) {
-    const rawDate = String(row?.date ?? "").trim();
-    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
-      ? Date.parse(`${rawDate}T23:59:59.999Z`)
-      : Date.parse(rawDate);
-    if (!Number.isNaN(parsed)) {
-      hasValidDate = true;
-      if (parsed >= cutoff) {
-        views += Math.max(0, Number(row.views) || 0);
-        likes += Math.max(0, Number(row.likes) || 0);
-      }
-    }
-  }
-
-  return hasValidDate ? { views, likes } : null;
-}
-
 function sanitizeComments(raw: unknown): PostCommentItem[] {
   if (!Array.isArray(raw)) return [];
   const list: PostCommentItem[] = [];
@@ -340,80 +309,55 @@ function getPostEngagement(
   period: AnalyticsPeriod = "ALL"
 ): EngagementSummary {
   const serverItem = findServerStatForPost(post, realStatsMap);
-
-  const serverViews =
-    serverItem && typeof serverItem.realViews === "number"
-      ? Math.max(0, Math.floor(serverItem.realViews))
-      : serverItem && typeof serverItem.displayViews === "number"
-      ? Math.max(0, Math.floor(serverItem.displayViews))
-      : undefined;
-
-  const serverLikes =
-    serverItem && typeof serverItem.realLikes === "number"
-      ? Math.max(0, Math.floor(serverItem.realLikes))
-      : serverItem && typeof serverItem.displayLikes === "number"
-      ? Math.max(0, Math.floor(serverItem.displayLikes))
-      : undefined;
-
-  const postViews = Math.max(0, Number(post.views) || 0);
-  const postLikes = Math.max(0, Number(post.likes) || 0);
-
-  const baseViews =
-    serverViews !== undefined ? Math.max(serverViews, postViews) : postViews;
-  const baseLikes =
-    serverLikes !== undefined ? Math.max(serverLikes, postLikes) : postLikes;
-
   const comments = Array.isArray(post.comments)
     ? post.comments.length
     : Math.max(0, Number(post.comments) || 0);
 
+  if (!serverItem) {
+    if (period === "ALL") {
+      return {
+        views: Math.max(0, Number(post.views) || 0),
+        likes: Math.max(0, Number(post.likes) || 0),
+        comments,
+        source: "post",
+      };
+    }
+    return { views: 0, likes: 0, comments, source: "period" };
+  }
+
   if (period === "ALL") {
     return {
-      views: baseViews,
-      likes: baseLikes,
+      views: Math.max(0, Math.floor(Number(serverItem.realViews ?? 0) || 0)),
+      likes: Math.max(0, Math.floor(Number(serverItem.realLikes ?? 0) || 0)),
       comments,
-      source: serverItem ? "server" : "post",
+      source: "server",
     };
   }
 
-  if (serverItem) {
-    if (period === "DAY" && typeof serverItem.dailyViews === "number") {
-      return {
-        views: Math.max(0, Math.floor(serverItem.dailyViews)),
-        likes: Math.max(0, Math.floor(serverItem.dailyLikes ?? 0)),
-        comments,
-        source: "period",
-      };
-    }
-    if (period === "WEEK" && typeof serverItem.weeklyViews === "number") {
-      return {
-        views: Math.max(0, Math.floor(serverItem.weeklyViews)),
-        likes: Math.max(0, Math.floor(serverItem.weeklyLikes ?? 0)),
-        comments,
-        source: "period",
-      };
-    }
-    if (period === "MONTH" && typeof serverItem.monthlyViews === "number") {
-      return {
-        views: Math.max(0, Math.floor(serverItem.monthlyViews)),
-        likes: Math.max(0, Math.floor(serverItem.monthlyLikes ?? 0)),
-        comments,
-        source: "period",
-      };
-    }
-
-    const fromSeries = sumSeriesForPeriod(serverItem.daily, period);
-    if (fromSeries) {
-      return {
-        views: fromSeries.views,
-        likes: fromSeries.likes,
-        comments,
-        source: "period",
-      };
-    }
+  if (period === "DAY") {
+    return {
+      views: Math.max(0, Math.floor(Number(serverItem.dailyViews ?? 0) || 0)),
+      likes: Math.max(0, Math.floor(Number(serverItem.dailyLikes ?? 0) || 0)),
+      comments,
+      source: "period",
+    };
   }
 
-  return { views: 0, likes: 0, comments, source: "period" };
+  if (period === "WEEK") {
+    return {
+      views: Math.max(0, Math.floor(Number(serverItem.weeklyViews ?? 0) || 0)),
+      likes: Math.max(0, Math.floor(Number(serverItem.weeklyLikes ?? 0) || 0)),
+      comments,
+      source: "period",
+    };
+  }
+
+  return {
+    views: Math.max(0, Math.floor(Number(serverItem.monthlyViews ?? 0) || 0)),
+    likes: Math.max(0, Math.floor(Number(serverItem.monthlyLikes ?? 0) || 0)),
+    comments,
+    source: "period",
+  };
 }
 
 function getPlayableTeaserUrl(url?: string): string {
@@ -798,8 +742,6 @@ export default function AdminPage() {
       const rawStats =
         data?.stats && typeof data.stats === "object"
           ? (data.stats as Record<string, RealStatsItem>)
-          : data?.views && typeof data.views === "object"
-          ? (data.views as Record<string, RealStatsItem>)
           : {};
 
       const normalized: Record<string, RealStatsItem> = {};
@@ -820,8 +762,8 @@ export default function AdminPage() {
         const count = Object.keys(rawStats).length;
         setNotice(
           isEn
-            ? `Stats refreshed (${data.storage || "api"}, ${count} items).`
-            : `Takwimu zimesasishwa (${data.storage || "api"}, vipengele ${count}).`
+            ? `Real stats refreshed (${data.storage || "api"}, ${count} items).`
+            : `Takwimu halisi zimesasishwa (${data.storage || "api"}, vipengele ${count}).`
         );
       }
     } catch {
@@ -2455,10 +2397,10 @@ export default function AdminPage() {
                     {formatCompactCount(analyticsSummary.views)}
                   </p>
                   <p className="text-[10px] text-zinc-400 truncate">
-                    {analyticsSummary.topPost
+                    {analyticsSummary.topPost && analyticsSummary.topPost.views > 0
                       ? `Top: ${analyticsSummary.topPost.title}`
                       : isEn
-                      ? "No views yet"
+                      ? "No views in period"
                       : "Hakuna views"}
                   </p>
                 </div>
@@ -2652,7 +2594,7 @@ export default function AdminPage() {
                                 </span>
                                 <span>
                                   💬 {formatCompactCount(stats.comments)}{" "}
-                                  {isEn ? "comments" : "comments"}
+                                  comments
                                 </span>
                                 <span>🕒 {post.createdAt}</span>
                               </div>
