@@ -12,6 +12,13 @@ type EpisodeItem = {
   packName?: string;
 };
 
+type ExtraLinkItem = {
+  id: string;
+  label: string;
+  url: string;
+  type?: "WATCH" | "DOWNLOAD" | "TELEGRAM" | "WHATSAPP" | "OTHER";
+};
+
 type PostCommentItem = {
   id: string;
   author: string;
@@ -32,6 +39,7 @@ type AdminPost = {
   poster: string;
   videoUrl: string;
   teaserUrl: string;
+  extraLinks?: ExtraLinkItem[];
   description: string;
   featuredTop: boolean;
   episodes: EpisodeItem[];
@@ -66,10 +74,14 @@ type AnalyticsPeriod = "DAY" | "WEEK" | "MONTH" | "ALL";
 type CustomAdItem = {
   id: string;
   title: string;
+  description?: string;
+  badge?: string;
+  buttonText?: string;
   imageUrl: string;
   clickUrl: string;
   placement: "HEADER" | "BELOW_PLAYER" | "FOOTER";
   active: boolean;
+  clicks?: number;
 };
 
 type SiteSettings = {
@@ -126,6 +138,29 @@ const DEFAULT_SETTINGS: SiteSettings = {
 
 function normalizeStatKey(raw: unknown): string {
   return String(raw ?? "").trim().toLowerCase();
+}
+
+function normalizeFlexibleUrl(raw: unknown): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("blob:") || trimmed.startsWith("data:")) return "";
+  if (trimmed.startsWith("/")) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(mailto:|tel:|tg:|intent:)/i.test(trimmed)) return trimmed;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+function isEmbeddableIframeUrl(url: string): boolean {
+  return (
+    url.includes("drive.google.com") ||
+    url.includes("youtube.com") ||
+    url.includes("youtu.be") ||
+    url.includes("player.mediadelivery.net") ||
+    url.includes("vimeo.com")
+  );
 }
 
 function setPageMeta(siteName: string, description: string) {
@@ -310,23 +345,53 @@ function getPostEngagement(
 }
 
 function getPlayableTeaserUrl(url?: string): string {
-  if (!url) return "";
-  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  const clean = normalizeFlexibleUrl(url);
+  if (!clean) return "";
+  const match = clean.match(/\/d\/([a-zA-Z0-9_-]+)/);
   if (match && match[1]) {
     return `https://drive.google.com/file/d/${match[1]}/preview`;
   }
-  return url;
+  return clean;
 }
 
 function isBlobUrl(url: string): boolean {
   return url.trim().startsWith("blob:");
 }
 
+function sanitizeExtraLinks(raw: unknown): ExtraLinkItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item, idx) => {
+      const obj = (item && typeof item === "object" ? item : {}) as Record<
+        string,
+        unknown
+      >;
+      const url = normalizeFlexibleUrl(obj.url);
+      const label = String(obj.label ?? obj.title ?? "").trim();
+      if (!url && !label) return null;
+      const rawType = String(obj.type ?? "OTHER").toUpperCase();
+      const type: ExtraLinkItem["type"] =
+        rawType === "WATCH" ||
+        rawType === "DOWNLOAD" ||
+        rawType === "TELEGRAM" ||
+        rawType === "WHATSAPP"
+          ? rawType
+          : "OTHER";
+      return {
+        id: String(obj.id ?? `lnk_${idx}`),
+        label: label || `Link ${idx + 1}`,
+        url,
+        type,
+      };
+    })
+    .filter((x): x is ExtraLinkItem => Boolean(x));
+}
+
 function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
   const postAccess: "Free" | "VIP" = item.access === "VIP" ? "VIP" : "Free";
   const postPrice = String(item.price ?? "TZS 2,000");
-  const postPaymentLink = String(item.paymentLink ?? "");
+  const postPaymentLink = normalizeFlexibleUrl(item.paymentLink ?? "");
 
   const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
   const cleanEpisodes: EpisodeItem[] = rawEpisodes
@@ -335,7 +400,7 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
         string,
         unknown
       >;
-      const rawUrl = String(e.url ?? "");
+      const rawUrl = normalizeFlexibleUrl(e.url ?? "");
       const epAccess: "Free" | "VIP" =
         e.access === "VIP"
           ? "VIP"
@@ -344,13 +409,15 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
           : postAccess;
       const epPrice = epAccess === "VIP" ? String(e.price ?? postPrice) : "";
       const epPaymentLink =
-        epAccess === "VIP" ? String(e.paymentLink ?? postPaymentLink) : "";
+        epAccess === "VIP"
+          ? normalizeFlexibleUrl(e.paymentLink ?? postPaymentLink)
+          : "";
       const epPackName = epAccess === "VIP" ? String(e.packName ?? "") : "";
 
       return {
         id: String(e.id ?? `ep_${idx}_${epIdx}`),
         title: String(e.title ?? `Episode ${epIdx + 1}`),
-        url: isBlobUrl(rawUrl) ? "" : rawUrl,
+        url: rawUrl,
         access: epAccess,
         price: epPrice,
         paymentLink: epPaymentLink,
@@ -360,8 +427,8 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
     .filter((ep) => ep.title.trim() || ep.url.trim());
 
   const rawPoster = String(item.poster ?? item.thumbnail ?? "");
-  const rawVideo = String(item.videoUrl ?? item.url ?? "");
-  const rawTeaser = String(item.teaserUrl ?? "");
+  const rawVideo = normalizeFlexibleUrl(item.videoUrl ?? item.url ?? "");
+  const rawTeaser = normalizeFlexibleUrl(item.teaserUrl ?? "");
   const cleanViews = Math.max(0, Number(item.views) || 0);
   const cleanLikes = Math.max(0, Number(item.likes) || 0);
   const cleanComments = sanitizeComments(item.comments);
@@ -380,8 +447,9 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
     paymentLink: postPaymentLink,
     price: postPrice,
     poster: isBlobUrl(rawPoster) ? "" : rawPoster,
-    videoUrl: isBlobUrl(rawVideo) ? "" : rawVideo,
-    teaserUrl: isBlobUrl(rawTeaser) ? "" : rawTeaser,
+    videoUrl: rawVideo,
+    teaserUrl: rawTeaser,
+    extraLinks: sanitizeExtraLinks(item.extraLinks),
     description: String(item.description ?? ""),
     featuredTop: Boolean(item.featuredTop),
     episodes: cleanEpisodes,
@@ -419,6 +487,10 @@ function mergeAdminPosts(
         poster: item.poster || existing.poster,
         videoUrl: item.videoUrl || existing.videoUrl,
         teaserUrl: item.teaserUrl || existing.teaserUrl,
+        extraLinks:
+          item.extraLinks && item.extraLinks.length > 0
+            ? item.extraLinks
+            : existing.extraLinks,
         description: item.description || existing.description,
         episodes:
           item.episodes && item.episodes.length > 0
@@ -500,10 +572,14 @@ function sanitizeSettings(raw: unknown): SiteSettings {
           return {
             id: String(item.id || `ad_${i}`),
             title: String(item.title || "").trim(),
+            description: String(item.description || "").trim(),
+            badge: String(item.badge || "SPONSOR").trim() || "SPONSOR",
+            buttonText: String(item.buttonText || "Fungua").trim() || "Fungua",
             imageUrl: isBlobUrl(img) ? "" : img,
-            clickUrl: String(item.clickUrl || "").trim(),
+            clickUrl: normalizeFlexibleUrl(item.clickUrl || ""),
             placement,
             active: item.active !== false,
+            clicks: Math.max(0, Number(item.clicks) || 0),
           };
         })
         .filter((a) => a.title)
@@ -587,12 +663,17 @@ export default function AdminPage() {
   const [teaserUrl, setTeaserUrl] = useState("");
   const [teaserFileName, setTeaserFileName] = useState("");
 
+  const [extraLinks, setExtraLinks] = useState<ExtraLinkItem[]>([]);
+
   const [description, setDescription] = useState("");
   const [featuredTop, setFeaturedTop] = useState(false);
 
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
 
   const [newAdTitle, setNewAdTitle] = useState("");
+  const [newAdDescription, setNewAdDescription] = useState("");
+  const [newAdBadge, setNewAdBadge] = useState("SPONSOR");
+  const [newAdButtonText, setNewAdButtonText] = useState("Fungua Tangazo");
   const [newAdImageUrl, setNewAdImageUrl] = useState("");
   const [newAdClickUrl, setNewAdClickUrl] = useState("");
   const [newAdPlacement, setNewAdPlacement] = useState<
@@ -957,19 +1038,29 @@ export default function AdminPage() {
       );
       return;
     }
+    const cleanClickUrl = normalizeFlexibleUrl(newAdClickUrl);
+    const cleanImgUrl = isBlobUrl(newAdImageUrl) ? "" : newAdImageUrl.trim();
     const item: CustomAdItem = {
       id: `ad_${Date.now()}`,
       title: newAdTitle.trim(),
-      imageUrl: isBlobUrl(newAdImageUrl) ? "" : newAdImageUrl.trim(),
-      clickUrl: newAdClickUrl.trim(),
+      description: newAdDescription.trim(),
+      badge: newAdBadge.trim() || "SPONSOR",
+      buttonText: newAdButtonText.trim() || (isEn ? "Open Ad" : "Fungua Tangazo"),
+      imageUrl: cleanImgUrl,
+      clickUrl: cleanClickUrl,
       placement: newAdPlacement,
       active: true,
+      clicks: 0,
     };
     const next = {
       ...settings,
+      customAdsEnabled: true,
       customAds: [item, ...settings.customAds],
     };
     setNewAdTitle("");
+    setNewAdDescription("");
+    setNewAdBadge("SPONSOR");
+    setNewAdButtonText("Fungua Tangazo");
     setNewAdImageUrl("");
     setNewAdClickUrl("");
     await syncSettingsToWorld(
@@ -977,6 +1068,30 @@ export default function AdminPage() {
       "Tangazo binafsi limeongezwa na kusawazishwa dunia nzima.",
       "Custom ad added and synced worldwide."
     );
+  };
+
+  const handleTestAndTrackAdClick = async (ad: CustomAdItem) => {
+    const targetUrl = normalizeFlexibleUrl(ad.clickUrl);
+    const next = {
+      ...settings,
+      customAds: settings.customAds.map((a) =>
+        a.id === ad.id ? { ...a, clicks: (a.clicks || 0) + 1 } : a
+      ),
+    };
+    setSettings(next);
+    saveSettings(next);
+
+    if (targetUrl && typeof window !== "undefined") {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    }
+
+    try {
+      await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: { ...next, updatedAt: Date.now() } }),
+      });
+    } catch {}
   };
 
   const handleToggleAdActive = async (id: string) => {
@@ -1037,8 +1152,8 @@ export default function AdminPage() {
     setVideoUrl(URL.createObjectURL(file));
     setNotice(
       isEn
-        ? "Local video preview loaded; paste a permanent URL (e.g. R2) before publishing."
-        : "Video ya kwenye kifaa imefunguliwa kwa preview tu; weka link ya kudumu (mfano R2) kabla ya kuchapisha."
+        ? "Local video preview loaded; paste any permanent link before publishing."
+        : "Video ya kwenye kifaa imefunguliwa kwa preview tu; weka link yoyote ya kudumu kabla ya kuchapisha."
     );
   };
 
@@ -1049,9 +1164,35 @@ export default function AdminPage() {
     setTeaserUrl(URL.createObjectURL(file));
     setNotice(
       isEn
-        ? "Local teaser preview loaded; paste a permanent URL before publishing."
-        : "Kionjo cha kwenye kifaa kimefunguliwa kwa preview tu; weka link ya kudumu kabla ya kuchapisha."
+        ? "Local teaser preview loaded; paste any permanent link before publishing."
+        : "Kionjo cha kwenye kifaa kimefunguliwa kwa preview tu; weka link yoyote ya kudumu kabla ya kuchapisha."
     );
+  };
+
+  const handleAddExtraLink = () => {
+    setExtraLinks((prev) => [
+      ...prev,
+      {
+        id: `lnk_${Date.now()}_${prev.length + 1}`,
+        label: isEn ? "External Link" : "Link ya Ziada",
+        url: "",
+        type: "OTHER",
+      },
+    ]);
+  };
+
+  const handleExtraLinkChange = (
+    id: string,
+    field: "label" | "url" | "type",
+    value: string
+  ) => {
+    setExtraLinks((prev) =>
+      prev.map((lnk) => (lnk.id === id ? { ...lnk, [field]: value } : lnk))
+    );
+  };
+
+  const handleRemoveExtraLink = (id: string) => {
+    setExtraLinks((prev) => prev.filter((lnk) => lnk.id !== id));
   };
 
   const handleAddEpisode = () => {
@@ -1150,6 +1291,7 @@ export default function AdminPage() {
     setVideoFileName("");
     setTeaserUrl("");
     setTeaserFileName("");
+    setExtraLinks([]);
     setDescription("");
     setFeaturedTop(false);
     setEpisodes([]);
@@ -1181,6 +1323,7 @@ export default function AdminPage() {
     setVideoFileName("");
     setTeaserUrl(post.teaserUrl || "");
     setTeaserFileName("");
+    setExtraLinks(sanitizeExtraLinks(post.extraLinks));
     setDescription(post.description || "");
     setFeaturedTop(Boolean(post.featuredTop));
     setEpisodes(
@@ -1215,11 +1358,14 @@ export default function AdminPage() {
 
     const cleanCat = normalizeCategoryName(category);
     const cleanSeason = normalizeSeason(cleanCat, season);
-    const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
-    const cleanTeaserUrl = isBlobUrl(teaserUrl) ? "" : teaserUrl.trim();
+    const cleanVideoUrl = normalizeFlexibleUrl(videoUrl);
+    const cleanTeaserUrl = normalizeFlexibleUrl(teaserUrl);
     const cleanPosterUrl = isBlobUrl(poster) ? "" : poster.trim();
     const cleanPrice = price.trim() || "TZS 2,000";
-    const cleanPaymentLink = paymentLink.trim();
+    const cleanPaymentLink = normalizeFlexibleUrl(paymentLink);
+    const cleanExtraLinks = sanitizeExtraLinks(extraLinks).filter(
+      (lnk) => lnk.url.trim() !== ""
+    );
 
     const cleanEpisodes: EpisodeItem[] = episodes
       .map((ep) => {
@@ -1227,13 +1373,13 @@ export default function AdminPage() {
         return {
           ...ep,
           title: ep.title.trim(),
-          url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
+          url: normalizeFlexibleUrl(ep.url),
           access: epAccess,
           price:
             epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "",
           paymentLink:
             epAccess === "VIP"
-              ? (ep.paymentLink || "").trim() || cleanPaymentLink
+              ? normalizeFlexibleUrl(ep.paymentLink) || cleanPaymentLink
               : "",
           packName: epAccess === "VIP" ? (ep.packName || "").trim() : "",
         };
@@ -1256,6 +1402,7 @@ export default function AdminPage() {
           poster: cleanPosterUrl,
           videoUrl: cleanVideoUrl,
           teaserUrl: cleanTeaserUrl,
+          extraLinks: cleanExtraLinks,
           description: description.trim(),
           featuredTop,
           episodes: cleanEpisodes,
@@ -1290,6 +1437,7 @@ export default function AdminPage() {
       poster: cleanPosterUrl,
       videoUrl: cleanVideoUrl,
       teaserUrl: cleanTeaserUrl,
+      extraLinks: cleanExtraLinks,
       description: description.trim(),
       featuredTop,
       episodes: cleanEpisodes,
@@ -1445,9 +1593,15 @@ export default function AdminPage() {
         teaserPost.teaserUrl ||
           teaserPost.videoUrl ||
           teaserPost.episodes?.[0]?.url ||
+          teaserPost.extraLinks?.[0]?.url ||
           ""
       )
     : "";
+
+  const activeHeaderAds =
+    settings.customAdsEnabled !== false
+      ? settings.customAds.filter((a) => a.active && a.placement === "HEADER")
+      : [];
 
   return (
     <div
@@ -1538,6 +1692,44 @@ export default function AdminPage() {
           </div>
         </div>
       </header>
+
+      {activeHeaderAds.length > 0 && (
+        <div className="mx-auto max-w-6xl px-3 pt-3">
+          <div className="rounded-xl border border-amber-500/30 bg-zinc-900/90 p-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {activeHeaderAds[0].imageUrl && (
+                <img
+                  src={activeHeaderAds[0].imageUrl}
+                  alt={activeHeaderAds[0].title}
+                  className="h-11 w-16 rounded-lg object-cover border border-zinc-700 shrink-0"
+                />
+              )}
+              <div className="min-w-0">
+                <span className="inline-block rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300 uppercase">
+                  {activeHeaderAds[0].badge || "SPONSOR"}
+                </span>
+                <p className="text-xs font-bold text-white truncate">
+                  {activeHeaderAds[0].title}
+                </p>
+                {activeHeaderAds[0].description && (
+                  <p className="text-[11px] text-zinc-400 truncate">
+                    {activeHeaderAds[0].description}
+                  </p>
+                )}
+              </div>
+            </div>
+            {activeHeaderAds[0].clickUrl && (
+              <button
+                type="button"
+                onClick={() => handleTestAndTrackAdClick(activeHeaderAds[0])}
+                className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer shrink-0"
+              >
+                {activeHeaderAds[0].buttonText || "Fungua"} ↗
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="mx-auto flex max-w-6xl flex-col md:flex-row gap-4 px-3 py-4">
         <aside className="w-full md:w-56 shrink-0 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 space-y-2 h-fit">
@@ -1941,6 +2133,42 @@ export default function AdminPage() {
 
                     <input
                       type="text"
+                      value={newAdBadge}
+                      onChange={(e) => setNewAdBadge(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Badge (e.g. SPONSOR, VIP, NEW)"
+                          : "Lebo (mfano: SPONSOR, OFA, MPYA)"
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+
+                    <input
+                      type="text"
+                      value={newAdButtonText}
+                      onChange={(e) => setNewAdButtonText(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Button text (e.g. Visit Now)"
+                          : "Maneno ya kitufe (mfano: Tazama / Lipia)"
+                      }
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+
+                    <input
+                      type="text"
+                      value={newAdDescription}
+                      onChange={(e) => setNewAdDescription(e.target.value)}
+                      placeholder={
+                        isEn
+                          ? "Short ad description..."
+                          : "Maelezo mafupi ya tangazo..."
+                      }
+                      className="sm:col-span-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+
+                    <input
+                      type="text"
                       value={newAdImageUrl}
                       onChange={(e) => setNewAdImageUrl(e.target.value)}
                       placeholder={
@@ -1958,8 +2186,8 @@ export default function AdminPage() {
                         onChange={(e) => setNewAdClickUrl(e.target.value)}
                         placeholder={
                           isEn
-                            ? "Target link (https://...)"
-                            : "Link ya tangazo (https://...)"
+                            ? "Any link (https://..., t.me/..., wa.me/...)"
+                            : "Link yoyote (https://..., t.me/..., wa.me/...)"
                         }
                         className="flex-1 min-w-0 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
@@ -1973,6 +2201,36 @@ export default function AdminPage() {
                         />
                       </label>
                     </div>
+
+                    {(newAdTitle || newAdImageUrl || newAdClickUrl) && (
+                      <div className="sm:col-span-2 rounded-xl border border-amber-500/30 bg-zinc-950 p-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {newAdImageUrl && (
+                            <img
+                              src={newAdImageUrl}
+                              alt="Ad preview"
+                              className="h-12 w-20 rounded object-cover border border-zinc-700 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <span className="inline-block rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300">
+                              {newAdBadge || "SPONSOR"} • {newAdPlacement}
+                            </span>
+                            <p className="text-xs font-bold text-white truncate">
+                              {newAdTitle || "Jina la Tangazo"}
+                            </p>
+                            {newAdDescription && (
+                              <p className="text-[11px] text-zinc-400 truncate">
+                                {newAdDescription}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black">
+                          {newAdButtonText || "Fungua"} ↗
+                        </span>
+                      </div>
+                    )}
 
                     <div className="sm:col-span-2 flex justify-end">
                       <button
@@ -2002,9 +2260,12 @@ export default function AdminPage() {
                             )}
                             <div className="min-w-0">
                               <p className="font-bold text-white truncate">
+                                <span className="mr-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] text-amber-300">
+                                  {ad.badge || "SPONSOR"}
+                                </span>
                                 {ad.title}
                               </p>
-                              <p className="text-[10px] text-zinc-400">
+                              <p className="text-[10px] text-zinc-400 truncate">
                                 {ad.placement} •{" "}
                                 <span
                                   className={
@@ -2020,12 +2281,23 @@ export default function AdminPage() {
                                     : isEn
                                     ? "Paused"
                                     : "Limezimwa"}
-                                </span>
+                                </span>{" "}
+                                • 🖱️ {ad.clicks || 0} clicks
+                                {ad.clickUrl ? ` • ${ad.clickUrl}` : ""}
                               </p>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ad.clickUrl && (
+                              <button
+                                type="button"
+                                onClick={() => handleTestAndTrackAdClick(ad)}
+                                className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                              >
+                                {ad.buttonText || "Fungua"} ↗
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleToggleAdActive(ad.id)}
@@ -2218,7 +2490,8 @@ export default function AdminPage() {
                     const hasPlayableVideo = Boolean(
                       post.teaserUrl ||
                         post.videoUrl ||
-                        post.episodes?.[0]?.url
+                        post.episodes?.[0]?.url ||
+                        post.extraLinks?.[0]?.url
                     );
                     const cleanCategory = normalizeCategoryName(post.category);
                     const cleanSeasonText = normalizeSeason(
@@ -2291,6 +2564,9 @@ export default function AdminPage() {
                                   ? ` • ${
                                       isEn ? "Episodes" : "Vipande"
                                     }: ${post.episodes.length}`
+                                  : ""}
+                                {post.extraLinks && post.extraLinks.length > 0
+                                  ? ` • Links: ${post.extraLinks.length}`
                                   : ""}
                               </p>
 
@@ -2382,9 +2658,7 @@ export default function AdminPage() {
 
             <div className="aspect-video w-full overflow-hidden rounded-xl bg-black border border-zinc-800">
               {activeTeaserSource ? (
-                activeTeaserSource.includes("drive.google.com") ||
-                activeTeaserSource.includes("youtube.com") ||
-                activeTeaserSource.includes("youtu.be") ? (
+                isEmbeddableIframeUrl(activeTeaserSource) ? (
                   <iframe
                     src={activeTeaserSource}
                     title={teaserPost.title}
@@ -2560,7 +2834,7 @@ export default function AdminPage() {
                   type="text"
                   value={paymentLink}
                   onChange={(e) => setPaymentLink(e.target.value)}
-                  placeholder="https://..."
+                  placeholder="https://... au link yoyote"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
               </div>
@@ -2603,8 +2877,8 @@ export default function AdminPage() {
                 onChange={(e) => setPoster(e.target.value)}
                 placeholder={
                   isEn
-                    ? "Paste image URL or choose a file from device"
-                    : "Weka link ya picha au bonyeza Chagua Picha kwenye kifaa chako"
+                    ? "Paste any image URL or choose a file"
+                    : "Weka link yoyote ya picha au bonyeza Chagua Picha"
                 }
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
               />
@@ -2630,8 +2904,8 @@ export default function AdminPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[11px] font-bold text-zinc-200">
                     {isEn
-                      ? "Full Video (File or Link)"
-                      : "Video Kamili (Faili au Link)"}
+                      ? "Full Video / Any Link"
+                      : "Video Kamili / Link Yoyote"}
                   </label>
                   <label className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 border border-zinc-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-zinc-700 cursor-pointer">
                     <span>🎬 {isEn ? "Choose Video" : "Chagua Video"}</span>
@@ -2650,8 +2924,8 @@ export default function AdminPage() {
                   onChange={(e) => setVideoUrl(e.target.value)}
                   placeholder={
                     isEn
-                      ? "Video URL or choose video file"
-                      : "Link ya video au chagua faili la video"
+                      ? "Any URL (Drive, R2, Bunny, YouTube, t.me, etc.)"
+                      : "Link yoyote (Drive, R2, Bunny, YouTube, Telegram, n.k.)"
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
@@ -2662,21 +2936,23 @@ export default function AdminPage() {
                   </p>
                 )}
 
-                {videoUrl && !videoUrl.includes("drive.google.com") && (
-                  <video
-                    src={videoUrl}
-                    controls
-                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
-                  />
-                )}
+                {videoUrl &&
+                  !isBlobUrl(videoUrl) &&
+                  !isEmbeddableIframeUrl(videoUrl) && (
+                    <video
+                      src={normalizeFlexibleUrl(videoUrl)}
+                      controls
+                      className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                    />
+                  )}
               </div>
 
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[11px] font-bold text-amber-300">
                     {isEn
-                      ? "Video Clip / Teaser"
-                      : "Kipande cha Video / Kionjo (Teaser)"}
+                      ? "Clip / Teaser / Any Link"
+                      : "Kipande / Kionjo / Link Yoyote"}
                   </label>
                   <label className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-black hover:bg-amber-400 cursor-pointer">
                     <span>🎞️ {isEn ? "Choose Teaser" : "Chagua Kionjo"}</span>
@@ -2695,8 +2971,8 @@ export default function AdminPage() {
                   onChange={(e) => setTeaserUrl(e.target.value)}
                   placeholder={
                     isEn
-                      ? "Teaser URL or choose file"
-                      : "Link ya kionjo au chagua faili la kionjo"
+                      ? "Any teaser or external link"
+                      : "Link yoyote ya kionjo au ukurasa"
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
@@ -2707,14 +2983,79 @@ export default function AdminPage() {
                   </p>
                 )}
 
-                {teaserUrl && !teaserUrl.includes("drive.google.com") && (
-                  <video
-                    src={teaserUrl}
-                    controls
-                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
-                  />
-                )}
+                {teaserUrl &&
+                  !isBlobUrl(teaserUrl) &&
+                  !isEmbeddableIframeUrl(teaserUrl) && (
+                    <video
+                      src={normalizeFlexibleUrl(teaserUrl)}
+                      controls
+                      className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                    />
+                  )}
               </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-amber-300">
+                  {isEn
+                    ? "EXTRA LINKS (Telegram, WhatsApp, Download, Mirror, etc.)"
+                    : "LINK ZA ZIADA (Telegram, WhatsApp, Download, Mirror, n.k.)"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddExtraLink}
+                  className="rounded-lg bg-zinc-800 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-zinc-700 cursor-pointer"
+                >
+                  + {isEn ? "Add Link" : "Ongeza Link"}
+                </button>
+              </div>
+
+              {extraLinks.map((lnk, idx) => (
+                <div
+                  key={lnk.id}
+                  className="grid grid-cols-1 sm:grid-cols-[0.9fr_1fr_1.5fr_auto] gap-2 items-center"
+                >
+                  <select
+                    value={lnk.type || "OTHER"}
+                    onChange={(e) =>
+                      handleExtraLinkChange(lnk.id, "type", e.target.value)
+                    }
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="WATCH">Watch</option>
+                    <option value="DOWNLOAD">Download</option>
+                    <option value="TELEGRAM">Telegram</option>
+                    <option value="WHATSAPP">WhatsApp</option>
+                    <option value="OTHER">Other</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={lnk.label}
+                    onChange={(e) =>
+                      handleExtraLinkChange(lnk.id, "label", e.target.value)
+                    }
+                    placeholder={`Link ${idx + 1} label`}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={lnk.url}
+                    onChange={(e) =>
+                      handleExtraLinkChange(lnk.id, "url", e.target.value)
+                    }
+                    placeholder="https://... / t.me/... / wa.me/..."
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveExtraLink(lnk.id)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-400 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
             </div>
 
             <div>
@@ -2787,7 +3128,7 @@ export default function AdminPage() {
                           onChange={(e) =>
                             handleEpisodeChange(ep.id, "url", e.target.value)
                           }
-                          placeholder="https://..."
+                          placeholder="https://... au link yoyote"
                           className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                         <select
