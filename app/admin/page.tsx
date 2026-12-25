@@ -51,25 +51,10 @@ type AdminPost = {
   comments?: PostCommentItem[];
 };
 
-type DailyStatRow = {
-  date: string;
-  views: number;
-  likes?: number;
-};
-
 type RealStatsItem = {
   realViews?: number;
   realLikes?: number;
-  dailyViews?: number;
-  weeklyViews?: number;
-  monthlyViews?: number;
-  dailyLikes?: number;
-  weeklyLikes?: number;
-  monthlyLikes?: number;
-  daily?: DailyStatRow[];
 };
-
-type AnalyticsPeriod = "DAY" | "WEEK" | "MONTH" | "ALL";
 
 type CustomAdItem = {
   id: string;
@@ -104,7 +89,7 @@ type EngagementSummary = {
   views: number;
   likes: number;
   comments: number;
-  source: "server" | "post" | "period";
+  source: "server" | "post";
 };
 
 const ADMIN_PASSCODE = "20031120";
@@ -300,32 +285,18 @@ function getPostEngagement(
   post: {
     id?: string;
     title?: string;
-    createdAt?: string;
     views?: number;
     likes?: number;
     comments?: PostCommentItem[] | number;
   },
-  realStatsMap?: Record<string, RealStatsItem>,
-  period: AnalyticsPeriod = "ALL"
+  realStatsMap?: Record<string, RealStatsItem>
 ): EngagementSummary {
   const serverItem = findServerStatForPost(post, realStatsMap);
   const comments = Array.isArray(post.comments)
     ? post.comments.length
     : Math.max(0, Number(post.comments) || 0);
 
-  if (!serverItem) {
-    if (period === "ALL") {
-      return {
-        views: Math.max(0, Math.floor(Number(post.views) || 0)),
-        likes: Math.max(0, Math.floor(Number(post.likes) || 0)),
-        comments,
-        source: "post",
-      };
-    }
-    return { views: 0, likes: 0, comments, source: "period" };
-  }
-
-  if (period === "ALL") {
+  if (serverItem) {
     return {
       views: Math.max(0, Math.floor(Number(serverItem.realViews ?? 0) || 0)),
       likes: Math.max(0, Math.floor(Number(serverItem.realLikes ?? 0) || 0)),
@@ -334,29 +305,11 @@ function getPostEngagement(
     };
   }
 
-  if (period === "DAY") {
-    return {
-      views: Math.max(0, Math.floor(Number(serverItem.dailyViews ?? 0) || 0)),
-      likes: Math.max(0, Math.floor(Number(serverItem.dailyLikes ?? 0) || 0)),
-      comments,
-      source: "period",
-    };
-  }
-
-  if (period === "WEEK") {
-    return {
-      views: Math.max(0, Math.floor(Number(serverItem.weeklyViews ?? 0) || 0)),
-      likes: Math.max(0, Math.floor(Number(serverItem.weeklyLikes ?? 0) || 0)),
-      comments,
-      source: "period",
-    };
-  }
-
   return {
-    views: Math.max(0, Math.floor(Number(serverItem.monthlyViews ?? 0) || 0)),
-    likes: Math.max(0, Math.floor(Number(serverItem.monthlyLikes ?? 0) || 0)),
+    views: Math.max(0, Math.floor(Number(post.views) || 0)),
+    likes: Math.max(0, Math.floor(Number(post.likes) || 0)),
     comments,
-    source: "period",
+    source: "post",
   };
 }
 
@@ -610,7 +563,6 @@ export default function AdminPage() {
   const [realStatsMap, setRealStatsMap] = useState<
     Record<string, RealStatsItem>
   >({});
-  const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>("ALL");
   const [statsStorage, setStatsStorage] = useState<string>("");
   const [lastStatsSync, setLastStatsSync] = useState<string>("");
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
@@ -715,18 +667,10 @@ export default function AdminPage() {
     }
   }
 
-  async function fetchRealStats(
-    showNotice = false,
-    periodOverride?: AnalyticsPeriod
-  ) {
-    const activePeriod = periodOverride ?? analyticsPeriod;
+  async function fetchRealStats(showNotice = false) {
     setIsRefreshingStats(true);
     try {
-      const query =
-        activePeriod === "ALL"
-          ? ""
-          : `?period=${encodeURIComponent(activePeriod.toLowerCase())}`;
-      const res = await fetch(`/api/views${query}`, { cache: "no-store" });
+      const res = await fetch("/api/views", { cache: "no-store" });
       if (!res.ok) {
         if (showNotice) {
           setNotice(
@@ -1469,7 +1413,7 @@ export default function AdminPage() {
     let topPost: { title: string; views: number; likes: number } | null = null;
 
     for (const p of posts) {
-      const s = getPostEngagement(p, realStatsMap, analyticsPeriod);
+      const s = getPostEngagement(p, realStatsMap);
       views += s.views;
       likes += s.likes;
       comments += s.comments;
@@ -1490,7 +1434,7 @@ export default function AdminPage() {
       views > 0 ? (((likes + comments) / views) * 100).toFixed(1) : "0.0";
 
     return { views, likes, comments, adClicks, engagementRate, topPost };
-  }, [posts, realStatsMap, analyticsPeriod, settings.customAds]);
+  }, [posts, realStatsMap, settings.customAds]);
 
   if (!authChecked) {
     return (
@@ -1560,23 +1504,6 @@ export default function AdminPage() {
       </main>
     );
   }
-
-  const periodLabel =
-    analyticsPeriod === "DAY"
-      ? isEn
-        ? "Last 24h"
-        : "Siku (24h)"
-      : analyticsPeriod === "WEEK"
-      ? isEn
-        ? "Last 7 days"
-        : "Wiki (Siku 7)"
-      : analyticsPeriod === "MONTH"
-      ? isEn
-        ? "Last 30 days"
-        : "Mwezi (Siku 30)"
-      : isEn
-      ? "All time"
-      : "Muda wote";
 
   const filteredPosts = posts.filter((p) => {
     const matchesSearch =
@@ -2343,38 +2270,6 @@ export default function AdminPage() {
             </form>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/50 px-3 py-2">
-                <span className="text-[11px] font-bold text-zinc-300">
-                  {isEn ? "Analytics Period:" : "Kipindi cha Analytics:"}
-                </span>
-                <div className="flex flex-wrap gap-1.5 text-xs">
-                  {(
-                    [
-                      { key: "DAY", sw: "Siku (24h)", en: "Day" },
-                      { key: "WEEK", sw: "Wiki (7d)", en: "Week" },
-                      { key: "MONTH", sw: "Mwezi (30d)", en: "Month" },
-                      { key: "ALL", sw: "Yote", en: "All Time" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.key}
-                      type="button"
-                      onClick={() => {
-                        setAnalyticsPeriod(p.key);
-                        fetchRealStats(false, p.key);
-                      }}
-                      className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
-                        analyticsPeriod === p.key
-                          ? "bg-amber-500 text-black"
-                          : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-800"
-                      }`}
-                    >
-                      {isEn ? p.en : p.sw}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
@@ -2391,7 +2286,7 @@ export default function AdminPage() {
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Real Views" : "Views Halisi"} ({periodLabel})
+                    {isEn ? "Total Real Views" : "Views Halisi (Yote)"}
                   </p>
                   <p className="mt-1 text-lg font-black text-amber-400">
                     {formatCompactCount(analyticsSummary.views)}
@@ -2400,14 +2295,14 @@ export default function AdminPage() {
                     {analyticsSummary.topPost && analyticsSummary.topPost.views > 0
                       ? `Top: ${analyticsSummary.topPost.title}`
                       : isEn
-                      ? "No views in period"
+                      ? "No views yet"
                       : "Hakuna views"}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "Real Likes" : "Likes Halisi"} ({periodLabel})
+                    {isEn ? "Total Real Likes" : "Likes Halisi (Yote)"}
                   </p>
                   <p className="mt-1 text-lg font-black text-rose-400">
                     {formatCompactCount(analyticsSummary.likes)}
@@ -2493,11 +2388,7 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   filteredPosts.map((post) => {
-                    const stats = getPostEngagement(
-                      post,
-                      realStatsMap,
-                      analyticsPeriod
-                    );
+                    const stats = getPostEngagement(post, realStatsMap);
                     const hasPlayableVideo = Boolean(
                       post.teaserUrl ||
                         post.videoUrl ||
@@ -2585,12 +2476,10 @@ export default function AdminPage() {
 
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-zinc-400">
                                 <span>
-                                  👀 {formatCompactCount(stats.views)} views (
-                                  {periodLabel})
+                                  👀 {formatCompactCount(stats.views)} views
                                 </span>
                                 <span>
-                                  ❤️ {formatCompactCount(stats.likes)} likes (
-                                  {periodLabel})
+                                  ❤️ {formatCompactCount(stats.likes)} likes
                                 </span>
                                 <span>
                                   💬 {formatCompactCount(stats.comments)}{" "}
