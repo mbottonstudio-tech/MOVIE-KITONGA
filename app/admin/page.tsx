@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 
 type EpisodeItem = {
   id: string;
@@ -12,11 +12,13 @@ type EpisodeItem = {
   packName?: string;
 };
 
+type ExtraLinkType = "WATCH" | "DOWNLOAD" | "TELEGRAM" | "WHATSAPP" | "OTHER";
+
 type ExtraLinkItem = {
   id: string;
   label: string;
   url: string;
-  type?: "WATCH" | "DOWNLOAD" | "TELEGRAM" | "WHATSAPP" | "OTHER";
+  type: ExtraLinkType;
 };
 
 type PostCommentItem = {
@@ -39,7 +41,7 @@ type AdminPost = {
   poster: string;
   videoUrl: string;
   teaserUrl: string;
-  extraLinks?: ExtraLinkItem[];
+  extraLinks: ExtraLinkItem[];
   description: string;
   featuredTop: boolean;
   episodes: EpisodeItem[];
@@ -104,6 +106,7 @@ type EngagementSummary = {
   views: number;
   likes: number;
   comments: number;
+  source: "server" | "post" | "period";
 };
 
 const ADMIN_PASSCODE = "20031120";
@@ -161,6 +164,10 @@ function isEmbeddableIframeUrl(url: string): boolean {
     url.includes("player.mediadelivery.net") ||
     url.includes("vimeo.com")
   );
+}
+
+function isBlobUrl(url: string): boolean {
+  return url.trim().startsWith("blob:");
 }
 
 function setPageMeta(siteName: string, description: string) {
@@ -233,33 +240,92 @@ function sumSeriesForPeriod(
     }
   }
 
-  return matched ? { views, likes } : { views: 0, likes: 0 };
+  return matched ? { views, likes } : null;
 }
 
 function sanitizeComments(raw: unknown): PostCommentItem[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .map((c, idx) => {
-      const item = (c && typeof c === "object" ? c : {}) as Record<
-        string,
-        unknown
-      >;
-      const text = String(item.text ?? item.comment ?? "").trim();
-      if (!text) return null;
-      return {
-        id: String(item.id ?? `cmt_${idx}`),
-        author:
-          String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
-        text,
-        createdAt: String(item.createdAt ?? ""),
-      };
-    })
-    .filter((c): c is PostCommentItem => Boolean(c));
+  const list: PostCommentItem[] = [];
+  for (let idx = 0; idx < raw.length; idx++) {
+    const c = raw[idx];
+    const item = (c && typeof c === "object" ? c : {}) as Record<
+      string,
+      unknown
+    >;
+    const text = String(item.text ?? item.comment ?? "").trim();
+    if (!text) continue;
+    list.push({
+      id: String(item.id ?? `cmt_${idx}`),
+      author:
+        String(item.author ?? item.name ?? "Mtazamaji").trim() || "Mtazamaji",
+      text,
+      createdAt: String(item.createdAt ?? ""),
+    });
+  }
+  return list;
+}
+
+function sanitizeExtraLinks(raw: unknown): ExtraLinkItem[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ExtraLinkItem[] = [];
+
+  for (let idx = 0; idx < raw.length; idx++) {
+    const item = raw[idx];
+    const obj = (item && typeof item === "object" ? item : {}) as Record<
+      string,
+      unknown
+    >;
+    const url = normalizeFlexibleUrl(obj.url);
+    const label = String(obj.label ?? obj.title ?? "").trim();
+    if (!url && !label) continue;
+
+    const rawType = String(obj.type ?? "OTHER").toUpperCase();
+    const type: ExtraLinkType =
+      rawType === "WATCH" ||
+      rawType === "DOWNLOAD" ||
+      rawType === "TELEGRAM" ||
+      rawType === "WHATSAPP"
+        ? rawType
+        : "OTHER";
+
+    result.push({
+      id: String(obj.id ?? `lnk_${idx}`),
+      label: label || `Link ${idx + 1}`,
+      url,
+      type,
+    });
+  }
+
+  return result;
+}
+
+function findServerStatForPost(
+  post: { id?: string; title?: string },
+  realStatsMap?: Record<string, RealStatsItem>
+): RealStatsItem | undefined {
+  if (!realStatsMap) return undefined;
+  const rawId = String(post.id ?? "").trim();
+  const normId = normalizeStatKey(rawId);
+  const titleKey = normalizeStatKey(post.title);
+
+  if (rawId && realStatsMap[rawId]) return realStatsMap[rawId];
+  if (normId && realStatsMap[normId]) return realStatsMap[normId];
+  if (titleKey && realStatsMap[`title:${titleKey}`]) {
+    return realStatsMap[`title:${titleKey}`];
+  }
+
+  for (const [k, v] of Object.entries(realStatsMap)) {
+    const nk = normalizeStatKey(k);
+    if (normId && (nk === normId || nk === `post:${normId}`)) return v;
+    if (titleKey && nk === `title:${titleKey}`) return v;
+  }
+  return undefined;
 }
 
 function getPostEngagement(
   post: {
     id?: string;
+    title?: string;
     createdAt?: string;
     views?: number;
     likes?: number;
@@ -268,28 +334,27 @@ function getPostEngagement(
   realStatsMap?: Record<string, RealStatsItem>,
   period: AnalyticsPeriod = "ALL"
 ): EngagementSummary {
-  const rawId = String(post.id ?? "").trim();
-  const normId = normalizeStatKey(rawId);
+  const serverItem = findServerStatForPost(post, realStatsMap);
 
-  let serverItem: RealStatsItem | undefined;
-  if (realStatsMap) {
-    serverItem =
-      realStatsMap[rawId] ??
-      realStatsMap[normId] ??
-      Object.entries(realStatsMap).find(
-        ([k]) => normalizeStatKey(k) === normId
-      )?.[1];
-  }
-
-  const baseViews =
+  const serverViews =
     serverItem && typeof serverItem.realViews === "number"
       ? Math.max(0, Math.floor(serverItem.realViews))
-      : Math.max(0, Number(post.views) || 0);
+      : serverItem && typeof serverItem.displayViews === "number"
+      ? Math.max(0, Math.floor(serverItem.displayViews))
+      : undefined;
 
-  const baseLikes =
+  const serverLikes =
     serverItem && typeof serverItem.realLikes === "number"
       ? Math.max(0, Math.floor(serverItem.realLikes))
-      : Math.max(0, Number(post.likes) || 0);
+      : serverItem && typeof serverItem.displayLikes === "number"
+      ? Math.max(0, Math.floor(serverItem.displayLikes))
+      : undefined;
+
+  const postViews = Math.max(0, Number(post.views) || 0);
+  const postLikes = Math.max(0, Number(post.likes) || 0);
+
+  const baseViews = serverViews !== undefined ? Math.max(serverViews, postViews) : postViews;
+  const baseLikes = serverLikes !== undefined ? Math.max(serverLikes, postLikes) : postLikes;
 
   const comments = Array.isArray(post.comments)
     ? post.comments.length
@@ -297,51 +362,47 @@ function getPostEngagement(
 
   let views = baseViews;
   let likes = baseLikes;
+  let source: EngagementSummary["source"] =
+    serverItem ? "server" : "post";
 
   if (period !== "ALL" && serverItem) {
     const fromSeries = sumSeriesForPeriod(serverItem.daily, period);
     if (fromSeries) {
       views = fromSeries.views;
       likes = fromSeries.likes;
-    } else if (period === "DAY") {
-      views =
-        typeof serverItem.dailyViews === "number"
-          ? Math.max(0, Math.floor(serverItem.dailyViews))
-          : 0;
+      source = "period";
+    } else if (period === "DAY" && typeof serverItem.dailyViews === "number") {
+      views = Math.max(0, Math.floor(serverItem.dailyViews));
       likes =
         typeof serverItem.dailyLikes === "number"
           ? Math.max(0, Math.floor(serverItem.dailyLikes))
-          : 0;
-    } else if (period === "WEEK") {
-      views =
-        typeof serverItem.weeklyViews === "number"
-          ? Math.max(0, Math.floor(serverItem.weeklyViews))
-          : 0;
+          : baseLikes;
+      source = "period";
+    } else if (period === "WEEK" && typeof serverItem.weeklyViews === "number") {
+      views = Math.max(0, Math.floor(serverItem.weeklyViews));
       likes =
         typeof serverItem.weeklyLikes === "number"
           ? Math.max(0, Math.floor(serverItem.weeklyLikes))
-          : 0;
-    } else if (period === "MONTH") {
-      views =
-        typeof serverItem.monthlyViews === "number"
-          ? Math.max(0, Math.floor(serverItem.monthlyViews))
-          : 0;
+          : baseLikes;
+      source = "period";
+    } else if (
+      period === "MONTH" &&
+      typeof serverItem.monthlyViews === "number"
+    ) {
+      views = Math.max(0, Math.floor(serverItem.monthlyViews));
       likes =
         typeof serverItem.monthlyLikes === "number"
           ? Math.max(0, Math.floor(serverItem.monthlyLikes))
-          : 0;
+          : baseLikes;
+      source = "period";
+    } else {
+      // Fallback: if API returned aggregate stats without time-bucket fields, show real stats instead of false 0
+      views = baseViews;
+      likes = baseLikes;
     }
-  } else if (period !== "ALL" && !serverItem) {
-    const createdMs = Date.parse(String(post.createdAt ?? ""));
-    const days = period === "DAY" ? 1 : period === "WEEK" ? 7 : 30;
-    const within =
-      !Number.isNaN(createdMs) &&
-      Date.now() - createdMs <= days * 24 * 60 * 60 * 1000;
-    views = within ? baseViews : 0;
-    likes = within ? baseLikes : 0;
   }
 
-  return { views, likes, comments };
+  return { views, likes, comments, source };
 }
 
 function getPlayableTeaserUrl(url?: string): string {
@@ -352,39 +413,6 @@ function getPlayableTeaserUrl(url?: string): string {
     return `https://drive.google.com/file/d/${match[1]}/preview`;
   }
   return clean;
-}
-
-function isBlobUrl(url: string): boolean {
-  return url.trim().startsWith("blob:");
-}
-
-function sanitizeExtraLinks(raw: unknown): ExtraLinkItem[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item, idx) => {
-      const obj = (item && typeof item === "object" ? item : {}) as Record<
-        string,
-        unknown
-      >;
-      const url = normalizeFlexibleUrl(obj.url);
-      const label = String(obj.label ?? obj.title ?? "").trim();
-      if (!url && !label) return null;
-      const rawType = String(obj.type ?? "OTHER").toUpperCase();
-      const type: ExtraLinkItem["type"] =
-        rawType === "WATCH" ||
-        rawType === "DOWNLOAD" ||
-        rawType === "TELEGRAM" ||
-        rawType === "WHATSAPP"
-          ? rawType
-          : "OTHER";
-      return {
-        id: String(obj.id ?? `lnk_${idx}`),
-        label: label || `Link ${idx + 1}`,
-        url,
-        type,
-      };
-    })
-    .filter((x): x is ExtraLinkItem => Boolean(x));
 }
 
 function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
@@ -558,7 +586,7 @@ function sanitizeSettings(raw: unknown): SiteSettings {
   const parsed = (raw && typeof raw === "object"
     ? raw
     : {}) as Partial<SiteSettings>;
-  const ads = Array.isArray(parsed.customAds)
+  const ads: CustomAdItem[] = Array.isArray(parsed.customAds)
     ? parsed.customAds
         .map((a, i) => {
           const item = (a && typeof a === "object"
@@ -629,6 +657,7 @@ export default function AdminPage() {
   >({});
   const [analyticsPeriod, setAnalyticsPeriod] = useState<AnalyticsPeriod>("ALL");
   const [statsStorage, setStatsStorage] = useState<string>("");
+  const [lastStatsSync, setLastStatsSync] = useState<string>("");
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
   const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
@@ -758,6 +787,8 @@ export default function AdminPage() {
       const rawStats =
         data?.stats && typeof data.stats === "object"
           ? (data.stats as Record<string, RealStatsItem>)
+          : data?.views && typeof data.views === "object"
+          ? (data.views as Record<string, RealStatsItem>)
           : {};
 
       const normalized: Record<string, RealStatsItem> = {};
@@ -769,6 +800,7 @@ export default function AdminPage() {
       }
 
       setRealStatsMap(normalized);
+      setLastStatsSync(new Date().toLocaleTimeString());
       if (typeof data.storage === "string") {
         setStatsStorage(data.storage);
       }
@@ -1469,6 +1501,40 @@ export default function AdminPage() {
     await syncPostsToServer(updated, "Chapisho limefutwa!", "Post deleted!");
   };
 
+  const totalFree = posts.filter(
+    (p) => p.access === "Free" && p.status !== "DRAFT"
+  ).length;
+  const totalVip = posts.filter(
+    (p) => p.access === "VIP" && p.status !== "DRAFT"
+  ).length;
+  const totalDrafts = posts.filter((p) => p.status === "DRAFT").length;
+
+  const analyticsSummary = useMemo(() => {
+    let views = 0;
+    let likes = 0;
+    let comments = 0;
+    let topPost: { title: string; views: number; likes: number } | null = null;
+
+    for (const p of posts) {
+      const s = getPostEngagement(p, realStatsMap, analyticsPeriod);
+      views += s.views;
+      likes += s.likes;
+      comments += s.comments;
+      if (!topPost || s.views > topPost.views) {
+        topPost = { title: p.title || "Untitled", views: s.views, likes: s.likes };
+      }
+    }
+
+    const adClicks = settings.customAds.reduce(
+      (sum, ad) => sum + (Number(ad.clicks) || 0),
+      0
+    );
+    const engagementRate =
+      views > 0 ? (((likes + comments) / views) * 100).toFixed(1) : "0.0";
+
+    return { views, likes, comments, adClicks, engagementRate, topPost };
+  }, [posts, realStatsMap, analyticsPeriod, settings.customAds]);
+
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-400 text-xs">
@@ -1537,26 +1603,6 @@ export default function AdminPage() {
       </main>
     );
   }
-
-  const totalFree = posts.filter(
-    (p) => p.access === "Free" && p.status !== "DRAFT"
-  ).length;
-  const totalVip = posts.filter(
-    (p) => p.access === "VIP" && p.status !== "DRAFT"
-  ).length;
-  const totalDrafts = posts.filter((p) => p.status === "DRAFT").length;
-
-  const totalStats = posts.reduce(
-    (acc, p) => {
-      const s = getPostEngagement(p, realStatsMap, analyticsPeriod);
-      return {
-        views: acc.views + s.views,
-        likes: acc.likes + s.likes,
-        comments: acc.comments + s.comments,
-      };
-    },
-    { views: 0, likes: 0, comments: 0 }
-  );
 
   const periodLabel =
     analyticsPeriod === "DAY"
@@ -1743,6 +1789,11 @@ export default function AdminPage() {
             <p className="text-[10px] text-zinc-400">
               Stats storage:{" "}
               <span className="text-emerald-400 font-bold">{statsStorage}</span>
+            </p>
+          )}
+          {lastStatsSync && (
+            <p className="text-[10px] text-zinc-500">
+              Sync: {lastStatsSync}
             </p>
           )}
 
@@ -2388,10 +2439,14 @@ export default function AdminPage() {
                     {isEn ? "Real Views" : "Views Halisi"} ({periodLabel})
                   </p>
                   <p className="mt-1 text-lg font-black text-amber-400">
-                    {formatCompactCount(totalStats.views)}
+                    {formatCompactCount(analyticsSummary.views)}
                   </p>
-                  <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Period breakdown" : "Kwa kipindi ulichochagua"}
+                  <p className="text-[10px] text-zinc-400 truncate">
+                    {analyticsSummary.topPost
+                      ? `Top: ${analyticsSummary.topPost.title}`
+                      : isEn
+                      ? "No views yet"
+                      : "Hakuna views"}
                   </p>
                 </div>
 
@@ -2400,22 +2455,23 @@ export default function AdminPage() {
                     {isEn ? "Real Likes" : "Likes Halisi"} ({periodLabel})
                   </p>
                   <p className="mt-1 text-lg font-black text-rose-400">
-                    {formatCompactCount(totalStats.likes)}
+                    {formatCompactCount(analyticsSummary.likes)}
                   </p>
                   <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Comments" : "Maoni"}: {totalStats.comments}
+                    {isEn ? "Comments" : "Maoni"}: {analyticsSummary.comments} •{" "}
+                    {analyticsSummary.engagementRate}%
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
                   <p className="text-[11px] text-zinc-400">
-                    {isEn ? "VIP Content" : "Maudhui ya VIP"}
+                    {isEn ? "Ad Clicks" : "Clicks za Matangazo"}
                   </p>
                   <p className="mt-1 text-lg font-black text-sky-400">
-                    {totalVip}
+                    {formatCompactCount(analyticsSummary.adClicks)}
                   </p>
                   <p className="text-[10px] text-zinc-400">
-                    {isEn ? "Free" : "Bure"}: {totalFree}
+                    VIP: {totalVip} • {isEn ? "Free" : "Bure"}: {totalFree}
                   </p>
                 </div>
               </div>
@@ -3017,7 +3073,7 @@ export default function AdminPage() {
                   className="grid grid-cols-1 sm:grid-cols-[0.9fr_1fr_1.5fr_auto] gap-2 items-center"
                 >
                   <select
-                    value={lnk.type || "OTHER"}
+                    value={lnk.type}
                     onChange={(e) =>
                       handleExtraLinkChange(lnk.id, "type", e.target.value)
                     }
