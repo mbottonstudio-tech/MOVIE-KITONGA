@@ -77,12 +77,32 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
+function extractSecret(req: NextRequest): string {
+  const headerSecret = String(req.headers.get("x-webhook-secret") || "").trim();
+  if (headerSecret) return headerSecret;
+
+  const auth = String(req.headers.get("authorization") || "").trim();
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    return auth.slice(7).trim();
+  }
+  return "";
+}
+
+export async function GET() {
+  return NextResponse.json({
+    ok: true,
+    route: "/api/payments/webhook",
+    methods: ["POST"],
+  });
+}
+
 export async function POST(req: NextRequest) {
   const env = await getEnv();
   const expectedSecret = String(env.PAYMENT_WEBHOOK_SECRET || "").trim();
-  const secret = String(req.headers.get("x-webhook-secret") || "").trim();
+  const secret = extractSecret(req);
 
   if (expectedSecret && secret !== expectedSecret) {
+    console.warn("[webhook] Unauthorized callback attempt");
     return NextResponse.json(
       { ok: false, error: "Unauthorized" },
       { status: 401 }
@@ -95,6 +115,7 @@ export async function POST(req: NextRequest) {
     null;
 
   if (!kv) {
+    console.error("[webhook] MOVIE_KITONGA_KV binding missing");
     return NextResponse.json(
       { ok: false, error: "MOVIE_KITONGA_KV binding missing" },
       { status: 500 }
@@ -102,7 +123,9 @@ export async function POST(req: NextRequest) {
   }
 
   const body = (await req.json().catch(() => ({}))) as WebhookPayload;
-  const orderId = String(body.orderId || body.order_id || "").trim();
+  const orderId = String(
+    body.orderId || body.order_id || body.transaction_id || ""
+  ).trim();
   const status = String(body.status || "").toUpperCase();
   const eventId = String(body.event_id || body.transaction_id || "").trim();
 
@@ -131,6 +154,10 @@ export async function POST(req: NextRequest) {
   const existingOrder: OrderRecord | null = existingOrderRaw
     ? (JSON.parse(existingOrderRaw) as OrderRecord)
     : null;
+
+  if (!existingOrder) {
+    console.warn("[webhook] MK_ORDER not found for orderId:", orderId);
+  }
 
   const incomingAmount = Number(body.amount ?? existingOrder?.amount ?? 0);
   if (
