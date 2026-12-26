@@ -845,7 +845,6 @@ export default function HomePage() {
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
-  // Admin Studio State (Post + Episodes Free/VIP + Analytics)
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminTab, setAdminTab] = useState<"POST" | "ANALYTICS">("POST");
   const [editingMovieId, setEditingMovieId] = useState<string>("");
