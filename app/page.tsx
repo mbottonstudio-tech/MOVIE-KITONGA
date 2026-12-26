@@ -278,6 +278,25 @@ const DEFAULT_SETTINGS: SiteSettings = {
   customAds: [],
 };
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 10_000
+): Promise<Response | null> {
+  if (typeof AbortController === "undefined") {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 function safeEncodeUrl(raw: string): string {
   try {
     return encodeURI(decodeURI(raw)).replace(/#/g, "%23");
@@ -330,8 +349,9 @@ async function postEngagementToApi(
   visitorKey?: string,
   delta = 1
 ): Promise<RemoteStatEntry | null> {
-  try {
-    const res = await fetch("/api/views", {
+  const res = await fetchWithTimeout(
+    "/api/views",
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -341,8 +361,11 @@ async function postEngagementToApi(
         visitorKey,
       }),
       cache: "no-store",
-    });
-    if (!res.ok) return null;
+    },
+    8_000
+  );
+  if (!res || !res.ok) return null;
+  try {
     return (await res.json()) as RemoteStatEntry;
   } catch {
     return null;
@@ -350,9 +373,9 @@ async function postEngagementToApi(
 }
 
 async function fetchRemoteStatsMap(): Promise<Record<string, RemoteStatEntry>> {
+  const res = await fetchWithTimeout("/api/views", { cache: "no-store" }, 8_000);
+  if (!res || !res.ok) return {};
   try {
-    const res = await fetch("/api/views", { cache: "no-store" });
-    if (!res.ok) return {};
     const data = (await res.json()) as {
       stats?: Record<string, RemoteStatEntry>;
     };
@@ -412,11 +435,9 @@ function readEngagementStorage(movie: MovieItem): EngagementRecord {
   const idStr = String(movie.id);
   const baseViews = getBaseMovieViews();
   const baseLikes = getBaseMovieLikes();
-
   if (typeof window === "undefined") {
     return { views: baseViews, likes: baseLikes, liked: false };
   }
-
   try {
     const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
     if (!raw) return { views: baseViews, likes: baseLikes, liked: false };
@@ -490,46 +511,22 @@ function getSyncedMovieViews(movie: MovieItem): number {
 function getMajiraSmoke(hour: number, isDark: boolean): MajiraSmoke {
   if (hour >= 5 && hour < 12) {
     return isDark
-      ? {
-          primarySmoke: "rgba(228, 228, 231, 0.22)",
-          midSmoke: "rgba(212, 212, 216, 0.14)",
-        }
-      : {
-          primarySmoke: "rgba(180, 140, 80, 0.20)",
-          midSmoke: "rgba(161, 136, 102, 0.12)",
-        };
+      ? { primarySmoke: "rgba(228, 228, 231, 0.22)", midSmoke: "rgba(212, 212, 216, 0.14)" }
+      : { primarySmoke: "rgba(180, 140, 80, 0.20)", midSmoke: "rgba(161, 136, 102, 0.12)" };
   }
   if (hour >= 12 && hour < 17) {
     return isDark
-      ? {
-          primarySmoke: "rgba(245, 158, 11, 0.22)",
-          midSmoke: "rgba(217, 119, 6, 0.14)",
-        }
-      : {
-          primarySmoke: "rgba(180, 120, 45, 0.20)",
-          midSmoke: "rgba(150, 115, 70, 0.12)",
-        };
+      ? { primarySmoke: "rgba(245, 158, 11, 0.22)", midSmoke: "rgba(217, 119, 6, 0.14)" }
+      : { primarySmoke: "rgba(180, 120, 45, 0.20)", midSmoke: "rgba(150, 115, 70, 0.12)" };
   }
   if (hour >= 17 && hour < 20) {
     return isDark
-      ? {
-          primarySmoke: "rgba(234, 88, 12, 0.24)",
-          midSmoke: "rgba(194, 65, 12, 0.15)",
-        }
-      : {
-          primarySmoke: "rgba(194, 95, 45, 0.20)",
-          midSmoke: "rgba(155, 95, 60, 0.12)",
-        };
+      ? { primarySmoke: "rgba(234, 88, 12, 0.24)", midSmoke: "rgba(194, 65, 12, 0.15)" }
+      : { primarySmoke: "rgba(194, 95, 45, 0.20)", midSmoke: "rgba(155, 95, 60, 0.12)" };
   }
   return isDark
-    ? {
-        primarySmoke: "rgba(129, 140, 248, 0.22)",
-        midSmoke: "rgba(99, 102, 241, 0.14)",
-      }
-    : {
-        primarySmoke: "rgba(90, 105, 165, 0.18)",
-        midSmoke: "rgba(110, 120, 155, 0.12)",
-      };
+    ? { primarySmoke: "rgba(129, 140, 248, 0.22)", midSmoke: "rgba(99, 102, 241, 0.14)" }
+    : { primarySmoke: "rgba(90, 105, 165, 0.18)", midSmoke: "rgba(110, 120, 155, 0.12)" };
 }
 
 function extractMovieArray(payload: unknown): Record<string, unknown>[] {
@@ -606,13 +603,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
           : primaryVideo &&
             (String(item.category || "").toLowerCase() === "season" ||
               /episode|ep\s*\d+/i.test(String(item.title || "")))
-          ? [
-              {
-                id: `ep_main_${idx + 1}`,
-                title: String(item.title || "Episode 1"),
-                url: primaryVideo,
-              },
-            ]
+          ? [{ id: `ep_main_${idx + 1}`, title: String(item.title || "Episode 1"), url: primaryVideo }]
           : [];
 
       return {
@@ -630,12 +621,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
         embedUrl: String(item.embedUrl || item.embed_url || ""),
         downloadUrl: String(
-          item.downloadUrl ||
-            item.download_url ||
-            item.video_url ||
-            item.videoUrl ||
-            item.url ||
-            ""
+          item.downloadUrl || item.download_url || item.video_url || item.videoUrl || item.url || ""
         ),
         fileName: String(item.fileName || item.file_name || ""),
         poster: String(
@@ -647,10 +633,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     });
 }
 
-function mergeMovieLists(
-  primary: MovieItem[],
-  secondary: MovieItem[]
-): MovieItem[] {
+function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieItem[] {
   const map = new Map<string, MovieItem>();
   const order: string[] = [];
 
@@ -673,17 +656,13 @@ function mergeMovieLists(
         downloadUrl: item.downloadUrl || prev.downloadUrl,
         poster: item.poster || prev.poster,
         description: item.description || prev.description,
-        episodes:
-          item.episodes && item.episodes.length > 0
-            ? item.episodes
-            : prev.episodes,
+        episodes: item.episodes && item.episodes.length > 0 ? item.episodes : prev.episodes,
       });
     }
   };
 
   for (const item of primary) add(item);
   for (const item of secondary) add(item);
-
   return order.map((k) => map.get(k)!).filter(Boolean);
 }
 
@@ -695,9 +674,7 @@ function loadAdminLocalMovies(): MovieItem[] {
       const raw = localStorage.getItem(key);
       if (!raw) continue;
       const normalized = normalizeMovies(JSON.parse(raw));
-      if (normalized.length > 0) {
-        combined = mergeMovieLists(combined, normalized);
-      }
+      if (normalized.length > 0) combined = mergeMovieLists(combined, normalized);
     } catch {}
   }
   return combined;
@@ -717,8 +694,7 @@ function loadCachedMovies(): MovieItem[] {
 }
 
 function saveCachedMovies(list: MovieItem[]) {
-  if (typeof window === "undefined" || !Array.isArray(list) || list.length === 0)
-    return;
+  if (typeof window === "undefined" || !Array.isArray(list) || list.length === 0) return;
   try {
     localStorage.setItem(POSTS_CACHE_STORAGE_KEY, JSON.stringify(list));
   } catch {}
@@ -727,21 +703,17 @@ function saveCachedMovies(list: MovieItem[]) {
 async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
   let collected: MovieItem[] = [];
   for (const endpoint of HOSTING_POSTS_ENDPOINTS) {
+    const res = await fetchWithTimeout(endpoint, { cache: "no-store" }, 9_000);
+    if (!res || !res.ok) continue;
     try {
-      const res = await fetch(endpoint, { cache: "no-store" });
-      if (!res.ok) continue;
       const parsed = normalizeMovies(await res.json());
-      if (parsed.length > 0) {
-        collected = mergeMovieLists(collected, parsed);
-      }
+      if (parsed.length > 0) collected = mergeMovieLists(collected, parsed);
     } catch {}
   }
-
   if (collected.length > 0) {
     saveCachedMovies(collected);
     return collected;
   }
-
   const adminLocal = loadAdminLocalMovies();
   return adminLocal.length > 0 ? adminLocal : null;
 }
@@ -753,8 +725,7 @@ function loadSiteSettings(): SiteSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<SiteSettings>;
     const savedLogo = String(parsed.siteLogo || "").trim();
-    const safeLogo =
-      savedLogo && !savedLogo.startsWith("data:") ? savedLogo : DEFAULT_LOGO_PATH;
+    const safeLogo = savedLogo && !savedLogo.startsWith("data:") ? savedLogo : DEFAULT_LOGO_PATH;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
@@ -809,18 +780,12 @@ function savePaidVideos(ids: string[]) {
   } catch {}
 }
 
-function loadStoredVipPass(): {
-  expiresAt?: number;
-  plan?: Exclude<VipPlanType, "MOVIE">;
-} {
+function loadStoredVipPass(): { expiresAt?: number; plan?: Exclude<VipPlanType, "MOVIE"> } {
   if (typeof window === "undefined") return {};
   try {
     const raw = localStorage.getItem(VIP_PASS_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as {
-      expiresAt?: number;
-      plan?: Exclude<VipPlanType, "MOVIE">;
-    };
+    const parsed = JSON.parse(raw) as { expiresAt?: number; plan?: Exclude<VipPlanType, "MOVIE"> };
     return {
       expiresAt: Number(parsed?.expiresAt || 0) || undefined,
       plan: parsed?.plan,
@@ -830,16 +795,10 @@ function loadStoredVipPass(): {
   }
 }
 
-function saveStoredVipPass(
-  expiresAt: number,
-  plan: Exclude<VipPlanType, "MOVIE">
-) {
+function saveStoredVipPass(expiresAt: number, plan: Exclude<VipPlanType, "MOVIE">) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(
-      VIP_PASS_STORAGE_KEY,
-      JSON.stringify({ expiresAt, plan })
-    );
+    localStorage.setItem(VIP_PASS_STORAGE_KEY, JSON.stringify({ expiresAt, plan }));
   } catch {}
 }
 
@@ -853,9 +812,7 @@ function loadMemberVaults(): Record<string, string[]> {
     const raw = localStorage.getItem(MEMBER_VAULTS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, string[]>)
-      : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
   } catch {
     return {};
   }
@@ -886,10 +843,7 @@ function loadMemberAccount(): MemberAccount | null {
     }
     const parsed = JSON.parse(raw) as Partial<MemberAccount>;
     if (!parsed || typeof parsed !== "object" || !parsed.memberKey) return null;
-    const expiresAt = Math.max(
-      Number(parsed.vipPassExpiresAt || 0),
-      Number(storedPass.expiresAt || 0)
-    );
+    const expiresAt = Math.max(Number(parsed.vipPassExpiresAt || 0), Number(storedPass.expiresAt || 0));
     return {
       identifier: String(parsed.identifier || ""),
       memberKey: String(parsed.memberKey),
@@ -920,9 +874,7 @@ function loadPaymentOrders(): Record<string, PendingPaymentOrder> {
     const raw = localStorage.getItem(PAYMENT_ORDERS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, PendingPaymentOrder>)
-      : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, PendingPaymentOrder>) : {};
   } catch {
     return {};
   }
@@ -938,49 +890,31 @@ function savePaymentOrders(orders: Record<string, PendingPaymentOrder>) {
 function resolveR2VideoUrl(rawUrl?: string, fallbackFile?: string): string {
   const candidate = (rawUrl || fallbackFile || "").trim();
   if (!candidate) return "";
-  if (
-    candidate.startsWith("/") ||
-    candidate.startsWith("http://") ||
-    candidate.startsWith("https://")
-  ) {
+  if (candidate.startsWith("/") || candidate.startsWith("http://") || candidate.startsWith("https://")) {
     return safeEncodeUrl(candidate);
   }
-  const cleanKey = candidate.replace(/^\/+/, "");
-  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(cleanKey)}`;
+  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(candidate.replace(/^\/+/, ""))}`;
 }
 
 function resolveImageUrl(rawPoster?: string): string {
   const candidate = (rawPoster || "").trim();
   if (!candidate) return "";
-  if (
-    candidate.startsWith("/") ||
-    candidate.startsWith("http://") ||
-    candidate.startsWith("https://")
-  ) {
+  if (candidate.startsWith("/") || candidate.startsWith("http://") || candidate.startsWith("https://")) {
     return candidate;
   }
-  const cleanKey = candidate.replace(/^\/+/, "");
-  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(cleanKey)}`;
+  return `${R2_PUBLIC_BASE}/${safeEncodeUrl(candidate.replace(/^\/+/, ""))}`;
 }
 
 function buildMailtoHref(toEmail: string, subject: string, body: string): string {
   const cleanEmail = toEmail.trim();
   if (!cleanEmail) return "";
-  return `mailto:${cleanEmail}?subject=${encodeURIComponent(
-    subject
-  )}&body=${encodeURIComponent(body)}`;
+  return `mailto:${cleanEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
-function buildGmailComposeHref(
-  toEmail: string,
-  subject: string,
-  body: string
-): string {
+function buildGmailComposeHref(toEmail: string, subject: string, body: string): string {
   const cleanEmail = toEmail.trim();
   if (!cleanEmail) return "";
-  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-    cleanEmail
-  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(cleanEmail)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 function bumpRotationStep(add = 1): number {
@@ -1000,8 +934,7 @@ function buildQuestionSet(step: number) {
   const sec = Math.floor(Date.now() / 1000);
   const seed = Math.abs(step + sec);
   const math = MATH_QUESTIONS[seed % MATH_QUESTIONS.length];
-  const community =
-    COMMUNITY_QUESTIONS[(seed + step) % COMMUNITY_QUESTIONS.length];
+  const community = COMMUNITY_QUESTIONS[(seed + step) % COMMUNITY_QUESTIONS.length];
   const swapChoices = (seed + step) % 2 === 1;
   return { math, community, swapChoices };
 }
@@ -1010,9 +943,7 @@ function formatRemainingPass(expiresAt: number | undefined, isEn: boolean): stri
   if (!expiresAt || expiresAt <= Date.now()) return "";
   const diffMs = expiresAt - Date.now();
   const totalHours = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60)));
-  if (totalHours < 48) {
-    return isEn ? `${totalHours}h left` : `Saa ${totalHours} zimebaki`;
-  }
+  if (totalHours < 48) return isEn ? `${totalHours}h left` : `Saa ${totalHours} zimebaki`;
   const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
   return isEn ? `${days}d left` : `Siku ${days} zimebaki`;
 }
@@ -1028,9 +959,7 @@ export default function HomePage() {
   const [darkMode, setDarkMode] = useState(true);
   const [playTick, setPlayTick] = useState(0);
   const [autoPlayRequested, setAutoPlayRequested] = useState(false);
-  const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">(
-    "MAIN"
-  );
+  const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">("MAIN");
   const [activeEpisodeUrl, setActiveEpisodeUrl] = useState("");
   const [bannerIndex, setBannerIndex] = useState(0);
   const [emailCopied, setEmailCopied] = useState(false);
@@ -1043,12 +972,8 @@ export default function HomePage() {
   const [likesMap, setLikesMap] = useState<Record<string, number>>({});
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
-  const [verifiedStreamUrls, setVerifiedStreamUrls] = useState<
-    Record<string, string>
-  >({});
-  const [paymentOrders, setPaymentOrders] = useState<
-    Record<string, PendingPaymentOrder>
-  >({});
+  const [verifiedStreamUrls, setVerifiedStreamUrls] = useState<Record<string, string>>({});
+  const [paymentOrders, setPaymentOrders] = useState<Record<string, PendingPaymentOrder>>({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
@@ -1059,9 +984,7 @@ export default function HomePage() {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutMovie, setCheckoutMovie] = useState<MovieItem | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<VipPlanType>("WEEK");
-  const [selectedPassPlan, setSelectedPassPlan] = useState<VipPassPlan>(
-    VIP_PASS_PLANS[1]
-  );
+  const [selectedPassPlan, setSelectedPassPlan] = useState<VipPassPlan>(VIP_PASS_PLANS[1]);
   const [checkoutPhone, setCheckoutPhone] = useState("");
   const [checkoutOrderId, setCheckoutOrderId] = useState("");
   const [checkoutUrl, setCheckoutUrl] = useState("");
@@ -1076,12 +999,9 @@ export default function HomePage() {
   const isFetchingMoviesRef = useRef<boolean>(false);
   const countedViewIdsRef = useRef<Set<string>>(new Set());
 
-  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
-    FALLBACK_QUALITY_BUTTONS
-  );
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(FALLBACK_QUALITY_BUTTONS);
   const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-1);
-  const [selectedQualityLabel, setSelectedQualityLabel] =
-    useState<string>("Auto");
+  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("Auto");
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -1089,20 +1009,12 @@ export default function HomePage() {
   const [memberStatusMsg, setMemberStatusMsg] = useState("");
 
   const [adultUnlocked, setAdultUnlocked] = useState(false);
-  const [pendingAdultMovie, setPendingAdultMovie] = useState<MovieItem | null>(
-    null
-  );
+  const [pendingAdultMovie, setPendingAdultMovie] = useState<MovieItem | null>(null);
   const [ageInput, setAgeInput] = useState("");
   const [mathInput, setMathInput] = useState("");
-  const [communityAnswer, setCommunityAnswer] = useState<"" | "RIGHT" | "WRONG">(
-    ""
-  );
-  const [mathQuestion, setMathQuestion] = useState<MathChallenge>(
-    MATH_QUESTIONS[0]
-  );
-  const [communityQuestion, setCommunityQuestion] = useState<CommunityQuestion>(
-    COMMUNITY_QUESTIONS[0]
-  );
+  const [communityAnswer, setCommunityAnswer] = useState<"" | "RIGHT" | "WRONG">("");
+  const [mathQuestion, setMathQuestion] = useState<MathChallenge>(MATH_QUESTIONS[0]);
+  const [communityQuestion, setCommunityQuestion] = useState<CommunityQuestion>(COMMUNITY_QUESTIONS[0]);
   const [swapChoices, setSwapChoices] = useState(false);
   const [adultGuardError, setAdultGuardError] = useState("");
   const [isUnderAgeBlocked, setIsUnderAgeBlocked] = useState(false);
@@ -1119,14 +1031,20 @@ export default function HomePage() {
   const hasActiveVipPass = Boolean(
     memberAccount?.vipPassExpiresAt && memberAccount.vipPassExpiresAt > Date.now()
   );
-  const remainingPassLabel = formatRemainingPass(
-    memberAccount?.vipPassExpiresAt,
-    isEn
-  );
+  const remainingPassLabel = formatRemainingPass(memberAccount?.vipPassExpiresAt, isEn);
 
   const stopPaymentVerification = useCallback(() => {
     setVerifyingMovieId("");
   }, []);
+
+  const closeCheckoutModal = useCallback(() => {
+    stopPaymentVerification();
+    setCheckoutSubmitting(false);
+    setCheckoutOrderId("");
+    setCheckoutError("");
+    setCheckoutStatus("");
+    setCheckoutModalOpen(false);
+  }, [stopPaymentVerification]);
 
   useEffect(() => {
     return () => {
@@ -1149,12 +1067,10 @@ export default function HomePage() {
   const syncFromPermanentHost = useCallback(async () => {
     if (isFetchingMoviesRef.current) return;
     isFetchingMoviesRef.current = true;
-
     try {
       const loadedSettings = loadSiteSettings();
       setSettings(loadedSettings);
-      const resolvedLogo =
-        resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+      const resolvedLogo = resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
       setLogoSrc(resolvedLogo);
       document.documentElement.lang = loadedSettings.language;
 
@@ -1170,8 +1086,7 @@ export default function HomePage() {
       let activePaidIds = loadPaidVideos();
       if (savedMember) {
         const vaults = loadMemberVaults();
-        const memberSavedIds =
-          vaults[savedMember.memberKey] || savedMember.paidIds || [];
+        const memberSavedIds = vaults[savedMember.memberKey] || savedMember.paidIds || [];
         activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
         savePaidVideos(activePaidIds);
       }
@@ -1188,28 +1103,20 @@ export default function HomePage() {
         fetchRemoteStatsMap(),
       ]);
 
-      const finalList =
-        remoteMovies && remoteMovies.length > 0
-          ? remoteMovies
-          : localFallbackMovies;
+      const finalList = remoteMovies && remoteMovies.length > 0 ? remoteMovies : localFallbackMovies;
 
       if (remoteMovies && remoteMovies.length > 0) {
         setMovies(remoteMovies);
         setSelectedMovie((prev) => {
           if (!prev) return null;
-          const matched = remoteMovies.find(
-            (m) => String(m.id) === String(prev.id)
-          );
+          const matched = remoteMovies.find((m) => String(m.id) === String(prev.id));
           if (!matched) return prev;
           return {
             ...matched,
             price: matched.price || prev.price,
             teaserUrl: matched.teaserUrl || prev.teaserUrl,
             poster: matched.poster || prev.poster,
-            episodes:
-              matched.episodes && matched.episodes.length > 0
-                ? matched.episodes
-                : prev.episodes,
+            episodes: matched.episodes && matched.episodes.length > 0 ? matched.episodes : prev.episodes,
           };
         });
       }
@@ -1225,7 +1132,6 @@ export default function HomePage() {
           const rec = readEngagementStorage(m);
           const remote = remoteStats[lowerKey] || remoteStats[key];
           const remoteCounts = extractRemoteCounts(remote);
-
           nextViews[key] = remoteCounts.hasData ? remoteCounts.views : rec.views;
           nextLikes[key] = remoteCounts.hasData ? remoteCounts.likes : rec.likes;
           if (rec.liked) nextLiked.push(key);
@@ -1245,23 +1151,15 @@ export default function HomePage() {
     void syncFromPermanentHost();
     refreshQuestions(1);
 
-    const updateSmoke = () => {
-      setMajiraSmoke(getMajiraSmoke(new Date().getHours(), darkMode));
-    };
+    const updateSmoke = () => setMajiraSmoke(getMajiraSmoke(new Date().getHours(), darkMode));
     updateSmoke();
 
     const smokeTimer = window.setInterval(updateSmoke, 60_000);
-    const syncTimer = window.setInterval(
-      () => void syncFromPermanentHost(),
-      SYNC_INTERVAL_MS
-    );
+    const syncTimer = window.setInterval(() => void syncFromPermanentHost(), SYNC_INTERVAL_MS);
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void syncFromPermanentHost();
-      }
+      if (document.visibilityState === "visible") void syncFromPermanentHost();
     };
-
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
@@ -1274,33 +1172,30 @@ export default function HomePage() {
   const checkTwoDeviceLimit = useCallback(
     async (postId: string, accountHint?: string): Promise<boolean> => {
       const deviceId = getOrCreateDeviceId();
-      const accountId = normalizePhoneTz(
-        accountHint || memberAccount?.identifier || ""
-      );
+      const accountId = normalizePhoneTz(accountHint || memberAccount?.identifier || "");
       if (!accountId) return true;
 
-      try {
-        const res = await fetch("/api/entitlements/check", {
+      const res = await fetchWithTimeout(
+        "/api/entitlements/check",
+        {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ accountId, postId, deviceId }),
           cache: "no-store",
-        });
-        if (res.status === 403) {
-          const data = (await res.json().catch(() => ({}))) as {
-            message?: string;
-          };
-          setDeviceLockNotice(
-            data?.message ||
-              "Akaunti hii tayari inatumika kwenye vifaa 2 (simu na PC). Kifaa cha 3 hakiruhusiwi."
-          );
-          return false;
-        }
-        setDeviceLockNotice("");
-        return true;
-      } catch {
-        return true;
+        },
+        8_000
+      );
+      if (!res) return true;
+      if (res.status === 403) {
+        const data = (await res.json().catch(() => ({}))) as { message?: string };
+        setDeviceLockNotice(
+          data?.message ||
+            "Akaunti hii tayari inatumika kwenye vifaa 2 (simu na PC). Kifaa cha 3 hakiruhusiwi."
+        );
+        return false;
       }
+      setDeviceLockNotice("");
+      return true;
     },
     [memberAccount?.identifier]
   );
@@ -1316,24 +1211,16 @@ export default function HomePage() {
       const currentlyLiked = likedIds.includes(idStr);
       const nextLikedState = !currentlyLiked;
 
-      setLikedIds((prevLiked) =>
-        currentlyLiked
-          ? prevLiked.filter((x) => x !== idStr)
-          : [...prevLiked, idStr]
+      setLikedIds((prev) =>
+        currentlyLiked ? prev.filter((x) => x !== idStr) : [...prev, idStr]
       );
-
       setLikesMap((prevLikes) => {
         const currentTotal = prevLikes[idStr] ?? baseLikes;
-        const nextTotal = currentlyLiked
-          ? Math.max(baseLikes, currentTotal - 1)
-          : currentTotal + 1;
-
+        const nextTotal = currentlyLiked ? Math.max(baseLikes, currentTotal - 1) : currentTotal + 1;
         setViewsMap((prevViews) => {
-          const currentViews = prevViews[idStr] ?? baseViews;
-          writeEngagementStorage(idStr, currentViews, nextTotal, nextLikedState);
+          writeEngagementStorage(idStr, prevViews[idStr] ?? baseViews, nextTotal, nextLikedState);
           return prevViews;
         });
-
         return { ...prevLikes, [idStr]: nextTotal };
       });
 
@@ -1348,10 +1235,9 @@ export default function HomePage() {
         if (serverCounts.hasData) {
           setLikesMap((prevLikes) => {
             setViewsMap((prevViews) => {
-              const currentViews = prevViews[idStr] ?? baseViews;
               writeEngagementStorage(
                 idStr,
-                currentViews,
+                prevViews[idStr] ?? baseViews,
                 serverCounts.likes,
                 nextLikedState
               );
@@ -1377,35 +1263,24 @@ export default function HomePage() {
       const isLiked = likedIds.includes(idStr);
 
       setViewsMap((prevViews) => {
-        const currentViews = prevViews[idStr] ?? baseViews;
-        const nextViews = currentViews + 1;
-
+        const nextViews = (prevViews[idStr] ?? baseViews) + 1;
         setLikesMap((prevLikes) => {
-          const currentLikes = prevLikes[idStr] ?? baseLikes;
-          writeEngagementStorage(idStr, nextViews, currentLikes, isLiked);
+          writeEngagementStorage(idStr, nextViews, prevLikes[idStr] ?? baseLikes, isLiked);
           return prevLikes;
         });
-
         return { ...prevViews, [idStr]: nextViews };
       });
 
       void (async () => {
-        const serverData = await postEngagementToApi(
-          movie.id,
-          "real_view",
-          getVisitorKey(),
-          1
-        );
+        const serverData = await postEngagementToApi(movie.id, "real_view", getVisitorKey(), 1);
         const serverCounts = extractRemoteCounts(serverData ?? undefined);
         if (serverCounts.hasData) {
           setViewsMap((prevViews) => {
-            const nextViews = serverCounts.views;
             setLikesMap((prevLikes) => {
-              const currentLikes = prevLikes[idStr] ?? baseLikes;
-              writeEngagementStorage(idStr, nextViews, currentLikes, isLiked);
+              writeEngagementStorage(idStr, serverCounts.views, prevLikes[idStr] ?? baseLikes, isLiked);
               return prevLikes;
             });
-            return { ...prevViews, [idStr]: nextViews };
+            return { ...prevViews, [idStr]: serverCounts.views };
           });
         }
       })();
@@ -1495,10 +1370,9 @@ export default function HomePage() {
       saveStoredVipPass(expiresAt, plan);
 
       const rawId = (phoneHint || memberAccount?.identifier || "").trim();
-      const key = buildMemberKey(rawId || "vip_member");
       const acc: MemberAccount = {
         identifier: rawId || "VIP Member",
-        memberKey: key,
+        memberKey: buildMemberKey(rawId || "vip_member"),
         paidIds: paidVideoIds,
         vipPassExpiresAt: expiresAt,
         vipPassPlan: plan,
@@ -1520,18 +1394,14 @@ export default function HomePage() {
     ) => {
       const idStr = String(movie.id);
       if (planType === "DAY" || planType === "WEEK" || planType === "MONTH") {
-        const days =
-          planDays || (planType === "MONTH" ? 30 : planType === "WEEK" ? 7 : 1);
+        const days = planDays || (planType === "MONTH" ? 30 : planType === "WEEK" ? 7 : 1);
         activateVipPass(days, planType, phoneHint);
       } else {
         addPaidVideoAuto(idStr);
       }
 
       if (unlockedUrl && unlockedUrl.trim()) {
-        setVerifiedStreamUrls((prev) => ({
-          ...prev,
-          [idStr]: unlockedUrl.trim(),
-        }));
+        setVerifiedStreamUrls((prev) => ({ ...prev, [idStr]: unlockedUrl.trim() }));
       }
 
       setPaymentOrders((prev) => {
@@ -1548,13 +1418,13 @@ export default function HomePage() {
       }
 
       loadedSourceRef.current = "";
-      setSelectedMovie((prev) =>
-        prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie
-      );
+      setSelectedMovie((prev) => (prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie));
       setActiveEpisodeUrl("");
       setPlayerMode("MAIN");
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
+      setCheckoutSubmitting(false);
+      setCheckoutOrderId("");
       setCheckoutModalOpen(false);
       setCheckoutUrl("");
       setPaymentNotice(
@@ -1575,9 +1445,7 @@ export default function HomePage() {
           : `Malipo yamethibitishwa! Tunafungua ${movie.title}...`
       );
 
-      if (typeof window !== "undefined") {
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      }
+      if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
     },
     [activateVipPass, addPaidVideoAuto, isEn]
   );
@@ -1590,25 +1458,17 @@ export default function HomePage() {
       planDays = 0,
       phoneHint?: string
     ): Promise<boolean> => {
+      const res = await fetchWithTimeout(
+        `/api/payments/status?orderId=${encodeURIComponent(orderId)}`,
+        { cache: "no-store" },
+        8_000
+      );
+      if (!res || !res.ok) return false;
       try {
-        const res = await fetch(
-          `/api/payments/status?orderId=${encodeURIComponent(orderId)}`,
-          { cache: "no-store" }
-        );
-        if (!res.ok) return false;
-        const data = (await res.json().catch(() => ({}))) as {
-          paid?: boolean;
-          payment?: { videoUrl?: string };
-        };
+        const data = (await res.json()) as { paid?: boolean; payment?: { videoUrl?: string } };
         if (data?.paid === true) {
           stopPaymentVerification();
-          unlockAndReturnToMovie(
-            movie,
-            data.payment?.videoUrl,
-            planType,
-            planDays,
-            phoneHint
-          );
+          unlockAndReturnToMovie(movie, data.payment?.videoUrl, planType, planDays, phoneHint);
           return true;
         }
         return false;
@@ -1633,14 +1493,11 @@ export default function HomePage() {
         days,
         checkoutPhone
       );
-      if (done) setCheckoutSubmitting(false);
+      if (done && !stopped) setCheckoutSubmitting(false);
     };
 
     void tick();
-    const interval = window.setInterval(
-      () => void tick(),
-      PAYMENT_POLL_INTERVAL_MS
-    );
+    const interval = window.setInterval(() => void tick(), PAYMENT_POLL_INTERVAL_MS);
     const timeout = window.setTimeout(() => {
       stopped = true;
       window.clearInterval(interval);
@@ -1682,9 +1539,7 @@ export default function HomePage() {
     }
 
     const vaults = loadMemberVaults();
-    const existingVaultIds = vaults[key] || [];
-    const mergedIds = Array.from(new Set([...paidVideoIds, ...existingVaultIds]));
-
+    const mergedIds = Array.from(new Set([...paidVideoIds, ...(vaults[key] || [])]));
     const newAcc: MemberAccount = {
       identifier: cleanId,
       memberKey: key,
@@ -1703,18 +1558,14 @@ export default function HomePage() {
     setCheckoutPhone(cleanId);
     setMemberInput("");
     setMemberStatusMsg(
-      isEn
-        ? `Signed in (${cleanId}). Up to 2 devices allowed.`
-        : `Umeingia (${cleanId}). Hadi vifaa 2 vinaruhusiwa.`
+      isEn ? `Signed in (${cleanId}). Up to 2 devices allowed.` : `Umeingia (${cleanId}). Hadi vifaa 2 vinaruhusiwa.`
     );
   };
 
   const handleOptionalMemberSignOut = () => {
     setMemberAccount(null);
     saveMemberAccount(null);
-    setMemberStatusMsg(
-      isEn ? "Signed out." : "Umetoka kwenye akaunti ya hiari."
-    );
+    setMemberStatusMsg(isEn ? "Signed out." : "Umetoka kwenye akaunti ya hiari.");
   };
 
   const resetAdultPrompt = (seedOffset: number) => {
@@ -1746,15 +1597,10 @@ export default function HomePage() {
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisodeUrl(movie.episodes?.[0]?.url || "");
-    setPlayerMode(
-      isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN"
-    );
+    setPlayerMode(isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN");
     setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
-
-    if (typeof window !== "undefined") {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleSelectMovie = (movie: MovieItem) => {
@@ -1766,10 +1612,7 @@ export default function HomePage() {
     void openMovieDirectly(movie);
   };
 
-  const openVipCheckoutModal = (
-    movie: MovieItem,
-    defaultPlan: VipPlanType = "WEEK"
-  ) => {
+  const openVipCheckoutModal = (movie: MovieItem, defaultPlan: VipPlanType = "WEEK") => {
     const existingOrder = paymentOrders[String(movie.id)];
     setCheckoutMovie(movie);
     setCheckoutPlan(defaultPlan);
@@ -1808,14 +1651,11 @@ export default function HomePage() {
     const planDays = isPass ? selectedPassPlan.days : 0;
 
     setCheckoutSubmitting(true);
-    setCheckoutStatus(
-      isEn
-        ? "Sending USSD prompt via PalmPesa..."
-        : "Inatuma ombi la malipo PalmPesa..."
-    );
+    setCheckoutStatus(isEn ? "Sending USSD prompt via PalmPesa..." : "Inatuma ombi la malipo PalmPesa...");
 
-    try {
-      const res = await fetch("/api/payments/initiate", {
+    const res = await fetchWithTimeout(
+      "/api/payments/initiate",
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1826,74 +1666,67 @@ export default function HomePage() {
           amount,
           deviceId: getOrCreateDeviceId(),
         }),
-      });
+      },
+      15_000
+    );
 
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        orderId?: string;
-        checkoutUrl?: string;
-        error?: string;
-      };
-
-      if (!res.ok || !data?.orderId) {
-        setCheckoutSubmitting(false);
-        setCheckoutError(
-          String(
-            data?.error ||
-              (isEn
-                ? "Could not start payment. Try again."
-                : "Imeshindwa kuanzisha malipo. Jaribu tena.")
-          )
-        );
-        return;
-      }
-
-      const nextCheckoutUrl = String(data?.checkoutUrl || "").trim();
-      const idStr = String(checkoutMovie.id);
-      const order: PendingPaymentOrder = {
-        orderId: String(data.orderId),
-        customerRef: normalizedPhone,
-        amount,
-        planType: checkoutPlan,
-        planDays,
-        checkoutUrl: nextCheckoutUrl || undefined,
-        updatedAt: Date.now(),
-      };
-
-      setPaymentOrders((prev) => {
-        const next = { ...prev, [idStr]: order };
-        savePaymentOrders(next);
-        return next;
-      });
-
-      setCheckoutUrl(nextCheckoutUrl);
-      setCheckoutOrderId(String(data.orderId));
-      setCheckoutStatus(
-        nextCheckoutUrl
-          ? isEn
-            ? "Request created! Enter PIN on phone or open the payment link below."
-            : "Ombi limeundwa! Weka PIN kwenye simu au fungua link ya malipo hapa chini."
-          : isEn
-          ? "PIN prompt initiated! Approve on your phone to unlock VIP access."
-          : "Tumeanzisha ombi la PIN kwenye simu yako. Thibitisha ili kufungua VIP."
-      );
-    } catch {
+    if (!res) {
       setCheckoutSubmitting(false);
       setCheckoutError(
-        isEn
-          ? "Network error. Check connection and retry."
-          : "Tatizo la mtandao. Kagua intaneti kisha jaribu tena."
+        isEn ? "Network error or timeout. Retry." : "Mtandao umechelewa au kukatika. Jaribu tena."
       );
+      return;
     }
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      orderId?: string;
+      checkoutUrl?: string;
+      error?: string;
+    };
+
+    if (!res.ok || !data?.orderId) {
+      setCheckoutSubmitting(false);
+      setCheckoutError(
+        String(data?.error || (isEn ? "Could not start payment. Try again." : "Imeshindwa kuanzisha malipo. Jaribu tena."))
+      );
+      return;
+    }
+
+    const nextCheckoutUrl = String(data?.checkoutUrl || "").trim();
+    const idStr = String(checkoutMovie.id);
+    const order: PendingPaymentOrder = {
+      orderId: String(data.orderId),
+      customerRef: normalizedPhone,
+      amount,
+      planType: checkoutPlan,
+      planDays,
+      checkoutUrl: nextCheckoutUrl || undefined,
+      updatedAt: Date.now(),
+    };
+
+    setPaymentOrders((prev) => {
+      const next = { ...prev, [idStr]: order };
+      savePaymentOrders(next);
+      return next;
+    });
+
+    setCheckoutUrl(nextCheckoutUrl);
+    setCheckoutOrderId(String(data.orderId));
+    setCheckoutStatus(
+      nextCheckoutUrl
+        ? isEn
+          ? "Request created! Enter PIN on phone or open the payment link below."
+          : "Ombi limeundwa! Weka PIN kwenye simu au fungua link ya malipo hapa chini."
+        : isEn
+        ? "PIN prompt initiated! Approve on your phone to unlock VIP access."
+        : "Tumeanzisha ombi la PIN kwenye simu yako. Thibitisha ili kufungua VIP."
+    );
   };
 
   const handleSelectCategory = (nextCat: string) => {
     setCategory(nextCat);
-    if (
-      nextCat !== "Wakubwa 18+" &&
-      selectedMovie &&
-      isAdultCategory(selectedMovie.category)
-    ) {
+    if (nextCat !== "Wakubwa 18+" && selectedMovie && isAdultCategory(selectedMovie.category)) {
       stopPaymentVerification();
       setSelectedMovie(null);
     }
@@ -1910,49 +1743,27 @@ export default function HomePage() {
     e.preventDefault();
     const cleanedAge = ageInput.trim();
     const parsedAge = Number(cleanedAge);
-
     if (!cleanedAge || Number.isNaN(parsedAge) || !Number.isFinite(parsedAge)) {
-      setAdultGuardError(
-        isEn
-          ? "Please enter your real age in numbers (18+)."
-          : "Weka umri wako halisi kwa namba (18+)."
-      );
+      setAdultGuardError(isEn ? "Please enter your real age in numbers (18+)." : "Weka umri wako halisi kwa namba (18+).");
       return;
     }
-
     if (parsedAge < 18) {
       setIsUnderAgeBlocked(true);
       setAdultUnlocked(false);
-      setAdultGuardError(
-        isEn ? "Access locked: under 18." : "Imefungwa: chini ya miaka 18."
-      );
+      setAdultGuardError(isEn ? "Access locked: under 18." : "Imefungwa: chini ya miaka 18.");
       return;
     }
-
     setIsUnderAgeBlocked(false);
     const parsedMath = Number(mathInput.trim());
-
-    if (
-      mathInput.trim() === "" ||
-      Number.isNaN(parsedMath) ||
-      parsedMath !== mathQuestion.answer
-    ) {
-      setAdultGuardError(
-        isEn ? "Incorrect math answer." : "Jibu la hesabu si sahihi."
-      );
+    if (mathInput.trim() === "" || Number.isNaN(parsedMath) || parsedMath !== mathQuestion.answer) {
+      setAdultGuardError(isEn ? "Incorrect math answer." : "Jibu la hesabu si sahihi.");
       setMathInput("");
       return;
     }
-
     if (communityAnswer !== "RIGHT") {
-      setAdultGuardError(
-        isEn
-          ? "Choose the answer that protects children."
-          : "Chagua jibu linalolinda watoto."
-      );
+      setAdultGuardError(isEn ? "Choose the answer that protects children." : "Chagua jibu linalolinda watoto.");
       return;
     }
-
     setAdultUnlocked(true);
     setAdultGuardError("");
     const targetMovie = pendingAdultMovie;
@@ -1965,9 +1776,7 @@ export default function HomePage() {
 
   const handleEmailClick = () => {
     if (!hasSupportEmail) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(cleanSupportEmail).catch(() => {});
-    }
+    navigator.clipboard?.writeText(cleanSupportEmail).catch(() => {});
     setEmailCopied(true);
     window.setTimeout(() => setEmailCopied(false), 3000);
   };
@@ -1976,9 +1785,7 @@ export default function HomePage() {
     if (!hasSupportEmail) return;
     setContactFeedback("");
     if (!messageSubject.trim()) {
-      setMessageSubject(
-        isEn ? `${siteTitle} Support Inquiry` : `Ujumbe kwa ${siteTitle}`
-      );
+      setMessageSubject(isEn ? `${siteTitle} Support Inquiry` : `Ujumbe kwa ${siteTitle}`);
     }
     setContactModalOpen(true);
   };
@@ -1992,26 +1799,16 @@ export default function HomePage() {
   const handleSendMessageForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasSupportEmail) return;
-
     const cleanBody = messageBody.trim();
     if (!cleanBody) {
-      setContactFeedback(
-        isEn ? "Please type your message." : "Andika ujumbe wako."
-      );
+      setContactFeedback(isEn ? "Please type your message." : "Andika ujumbe wako.");
       return;
     }
-
-    const subj =
-      messageSubject.trim() ||
-      (isEn ? `${siteTitle} Support` : `Msaada ${siteTitle}`);
+    const subj = messageSubject.trim() || (isEn ? `${siteTitle} Support` : `Msaada ${siteTitle}`);
     const fullBody = formattedMessageBody();
-
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard
-        .writeText(`To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`)
-        .catch(() => {});
-    }
-
+    navigator.clipboard
+      ?.writeText(`To: ${cleanSupportEmail}\nSubject: ${subj}\n\n${fullBody}`)
+      .catch(() => {});
     setContactFeedback(
       isEn
         ? `Copied for ${cleanSupportEmail}. Use Open Gmail ↗ or Mail App.`
@@ -2022,34 +1819,22 @@ export default function HomePage() {
   const filteredMovies = movies.filter((m) => {
     const isAdultItem = isAdultCategory(m.category);
     const matchesCat =
-      category === "Zote"
-        ? !isAdultItem
-        : (m.category || "").toLowerCase() === category.toLowerCase();
-
+      category === "Zote" ? !isAdultItem : (m.category || "").toLowerCase() === category.toLowerCase();
     const matchesSearch =
       !search.trim() ||
       m.title.toLowerCase().includes(search.toLowerCase()) ||
       (m.description || "").toLowerCase().includes(search.toLowerCase());
-
     const matchesAccess =
-      accessFilter === "Zote" ||
-      (m.access || "Free").toLowerCase() === accessFilter.toLowerCase();
-
+      accessFilter === "Zote" || (m.access || "Free").toLowerCase() === accessFilter.toLowerCase();
     return matchesCat && matchesSearch && matchesAccess;
   });
 
   const allPaidMovies = movies.filter((m) => paidVideoIds.includes(String(m.id)));
-  const regularPaidMovies = allPaidMovies.filter(
-    (m) => !isAdultCategory(m.category) || adultUnlocked
-  );
-  const selectablePaidOptions = movies.filter(
-    (m) => !isAdultCategory(m.category) || adultUnlocked
-  );
+  const regularPaidMovies = allPaidMovies.filter((m) => !isAdultCategory(m.category) || adultUnlocked);
+  const selectablePaidOptions = movies.filter((m) => !isAdultCategory(m.category) || adultUnlocked);
 
   const bannerCandidates =
-    filteredMovies.length > 0
-      ? filteredMovies
-      : movies.filter((m) => !isAdultCategory(m.category));
+    filteredMovies.length > 0 ? filteredMovies : movies.filter((m) => !isAdultCategory(m.category));
 
   useEffect(() => {
     if (bannerCandidates.length <= 1) {
@@ -2059,38 +1844,22 @@ export default function HomePage() {
     const rotateTimer = window.setInterval(() => {
       setBannerIndex((prev) => (prev + 1) % bannerCandidates.length);
     }, 6500);
-
     return () => window.clearInterval(rotateTimer);
   }, [bannerCandidates.length]);
 
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
-  const verifiedStreamUrl = activeMovie
-    ? verifiedStreamUrls[activeMovieIdStr]
-    : undefined;
-
-  const isCurrentMoviePaid = activeMovie
-    ? isPaidAccess(activeMovie.access)
-    : false;
+  const verifiedStreamUrl = activeMovie ? verifiedStreamUrls[activeMovieIdStr] : undefined;
+  const isCurrentMoviePaid = activeMovie ? isPaidAccess(activeMovie.access) : false;
   const isCurrentMovieUnlocked = activeMovie
-    ? !isCurrentMoviePaid ||
-      hasActiveVipPass ||
-      paidVideoIds.includes(activeMovieIdStr) ||
-      Boolean(verifiedStreamUrl)
+    ? !isCurrentMoviePaid || hasActiveVipPass || paidVideoIds.includes(activeMovieIdStr) || Boolean(verifiedStreamUrl)
     : false;
-  const currentMoviePriceTzs = activeMovie
-    ? parseExactPrice(activeMovie.price)
-    : 0;
+  const currentMoviePriceTzs = activeMovie ? parseExactPrice(activeMovie.price) : 0;
   const pendingOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
 
-  const heroMovie =
-    activeMovie ||
-    bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] ||
-    null;
-
+  const heroMovie = activeMovie || bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] || null;
   const heroPosterSrc = resolveImageUrl(heroMovie?.poster);
   const heroHeadingText = heroMovie ? heroMovie.title : siteTitle;
   const isLongHeroTitle = heroHeadingText.length > 18;
-
   const isHeroPaid = heroMovie ? isPaidAccess(heroMovie.access) : false;
   const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 0;
   const heroAccessBadgeText = isHeroPaid
@@ -2118,14 +1887,10 @@ export default function HomePage() {
       : activeMovie.teaserUrl || ""
     : "";
 
-  const activeVideoSrc = resolveR2VideoUrl(
-    rawVideoSource,
-    isCurrentMovieUnlocked ? activeMovie?.fileName : undefined
-  );
+  const activeVideoSrc = resolveR2VideoUrl(rawVideoSource, isCurrentMovieUnlocked ? activeMovie?.fileName : undefined);
 
   useEffect(() => {
     const videoEl = videoElementRef.current;
-
     if (!activeVideoSrc) {
       loadedSourceRef.current = "";
       if (hlsInstanceRef.current) {
@@ -2135,7 +1900,6 @@ export default function HomePage() {
       setQualityOptions(FALLBACK_QUALITY_BUTTONS);
       return;
     }
-
     if (!videoEl || typeof window === "undefined") return;
 
     const sourceKey = `${activeVideoSrc}::${playTick}`;
@@ -2146,7 +1910,6 @@ export default function HomePage() {
       }
       return;
     }
-
     loadedSourceRef.current = sourceKey;
 
     if (hlsInstanceRef.current) {
@@ -2160,17 +1923,10 @@ export default function HomePage() {
     const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
     const shouldAutoPlay = autoPlayRequested || Boolean(verifiedStreamUrl);
 
-    const matchPresetLevel = (
-      levels: HlsLevel[],
-      targetLabel: string
-    ): number => {
+    const matchPresetLevel = (levels: HlsLevel[], targetLabel: string): number => {
       if (targetLabel === "Auto") return -1;
-      const numericHeight =
-        targetLabel === "4K"
-          ? 2160
-          : Number(targetLabel.replace(/[^0-9]/g, ""));
+      const numericHeight = targetLabel === "4K" ? 2160 : Number(targetLabel.replace(/[^0-9]/g, ""));
       if (!numericHeight || !levels.length) return -1;
-
       let bestIdx = -1;
       let bestDiff = Infinity;
       levels.forEach((lvl, idx) => {
@@ -2214,12 +1970,10 @@ export default function HomePage() {
           });
         });
         setQualityOptions(opts.length > 1 ? opts : FALLBACK_QUALITY_BUTTONS);
-
         const matchedIdx = matchPresetLevel(levels, preferredLabel);
         hls.currentLevel = matchedIdx;
         hls.loadLevel = matchedIdx;
         setSelectedQualityLevel(matchedIdx);
-
         if (shouldAutoPlay) {
           videoEl.play().catch(() => {});
           setAutoPlayRequested(false);
@@ -2240,26 +1994,20 @@ export default function HomePage() {
           setAutoPlayRequested(false);
         }
       } else {
-        const existingScript = document.querySelector(
-          'script[data-mk-hls-cdn="true"]'
-        ) as HTMLScriptElement | null;
-
+        const existingScript = document.querySelector('script[data-mk-hls-cdn="true"]') as HTMLScriptElement | null;
         const onScriptReady = () => {
-          if (window.Hls && window.Hls.isSupported()) {
-            setupHlsPlayer(window.Hls);
-          } else {
+          if (window.Hls && window.Hls.isSupported()) setupHlsPlayer(window.Hls);
+          else {
             videoEl.src = activeVideoSrc;
             videoEl.preload = "metadata";
             videoEl.load();
           }
         };
-
         if (existingScript) {
           existingScript.addEventListener("load", onScriptReady, { once: true });
         } else {
           const script = document.createElement("script");
-          script.src =
-            "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+          script.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
           script.async = true;
           script.dataset.mkHlsCdn = "true";
           script.onload = onScriptReady;
@@ -2278,7 +2026,6 @@ export default function HomePage() {
       videoEl.src = activeVideoSrc;
       videoEl.preload = "metadata";
       videoEl.load();
-
       if (shouldAutoPlay) {
         videoEl.play().catch(() => {});
         setAutoPlayRequested(false);
@@ -2294,41 +2041,25 @@ export default function HomePage() {
     setSelectedQualityLevel(opt.level);
     setSelectedQualityLabel(opt.label);
     savePreferredQuality(opt.label);
-
     if (hlsInstanceRef.current) {
       hlsInstanceRef.current.currentLevel = opt.level;
       hlsInstanceRef.current.loadLevel = opt.level;
     }
-
     if (videoElementRef.current && videoElementRef.current.paused) {
       videoElementRef.current.play().catch(() => {});
     }
   };
 
-  const activeCustomAds = settings.customAdsEnabled
-    ? settings.customAds.filter((ad) => ad.active)
-    : [];
-  const belowPlayerAds = activeCustomAds.filter(
-    (ad) => ad.placement === "BELOW_PLAYER"
-  );
+  const activeCustomAds = settings.customAdsEnabled ? settings.customAds.filter((ad) => ad.active) : [];
+  const belowPlayerAds = activeCustomAds.filter((ad) => ad.placement === "BELOW_PLAYER");
   const footerAds = activeCustomAds.filter((ad) => ad.placement === "FOOTER");
-
-  const showAdultGate =
-    (category === "Wakubwa 18+" && !adultUnlocked) || Boolean(pendingAdultMovie);
+  const showAdultGate = (category === "Wakubwa 18+" && !adultUnlocked) || Boolean(pendingAdultMovie);
 
   const communityChoices = [
-    {
-      key: "RIGHT" as const,
-      text: isEn ? communityQuestion.rightEn : communityQuestion.rightSw,
-    },
-    {
-      key: "WRONG" as const,
-      text: isEn ? communityQuestion.wrongEn : communityQuestion.wrongSw,
-    },
+    { key: "RIGHT" as const, text: isEn ? communityQuestion.rightEn : communityQuestion.rightSw },
+    { key: "WRONG" as const, text: isEn ? communityQuestion.wrongEn : communityQuestion.wrongSw },
   ];
-  const orderedCommunityChoices = swapChoices
-    ? [...communityChoices].reverse()
-    : communityChoices;
+  const orderedCommunityChoices = swapChoices ? [...communityChoices].reverse() : communityChoices;
 
   const renderAdCard = (ad: CustomAdItem) => {
     const adImgSrc = resolveImageUrl(ad.imageUrl);
@@ -2354,18 +2085,12 @@ export default function HomePage() {
           <div className="min-w-0">
             <span
               className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
-                darkMode
-                  ? "bg-amber-500/20 text-amber-300"
-                  : "bg-amber-200/70 text-amber-900"
+                darkMode ? "bg-amber-500/20 text-amber-300" : "bg-amber-200/70 text-amber-900"
               }`}
             >
               {isEn ? "Sponsored" : "Tangazo"}
             </span>
-            <p
-              className={`text-xs font-bold truncate mt-0.5 ${
-                darkMode ? "text-white" : "text-zinc-900"
-              }`}
-            >
+            <p className={`text-xs font-bold truncate mt-0.5 ${darkMode ? "text-white" : "text-zinc-900"}`}>
               {ad.title}
             </p>
           </div>
@@ -2380,13 +2105,7 @@ export default function HomePage() {
 
     if (ad.clickUrl) {
       return (
-        <a
-          key={ad.id}
-          href={ad.clickUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="block"
-        >
+        <a key={ad.id} href={ad.clickUrl} target="_blank" rel="noreferrer" className="block">
           {content}
         </a>
       );
@@ -2394,15 +2113,9 @@ export default function HomePage() {
     return <div key={ad.id}>{content}</div>;
   };
 
-  const activeMovieViews = activeMovie
-    ? viewsMap[activeMovieIdStr] ?? getSyncedMovieViews(activeMovie)
-    : 0;
-  const activeMovieLikes = activeMovie
-    ? likesMap[activeMovieIdStr] ?? getBaseMovieLikes()
-    : 0;
-  const isActiveMovieLiked = activeMovie
-    ? likedIds.includes(activeMovieIdStr)
-    : false;
+  const activeMovieViews = activeMovie ? viewsMap[activeMovieIdStr] ?? getSyncedMovieViews(activeMovie) : 0;
+  const activeMovieLikes = activeMovie ? likesMap[activeMovieIdStr] ?? getBaseMovieLikes() : 0;
+  const isActiveMovieLiked = activeMovie ? likedIds.includes(activeMovieIdStr) : false;
 
   return (
     <div
@@ -2430,9 +2143,7 @@ export default function HomePage() {
             <div className="flex items-center gap-2.5 min-w-0">
               <div
                 className={`relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border shadow-xs flex items-center justify-center ${
-                  darkMode
-                    ? "bg-zinc-900 border-amber-500/50"
-                    : "bg-[#f7f6f2] border-amber-600/50"
+                  darkMode ? "bg-zinc-900 border-amber-500/50" : "bg-[#f7f6f2] border-amber-600/50"
                 }`}
               >
                 <img
@@ -2452,11 +2163,7 @@ export default function HomePage() {
 
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <h1
-                    className={`text-base sm:text-lg font-black tracking-wide truncate ${
-                      darkMode ? "text-amber-400" : "text-amber-700"
-                    }`}
-                  >
+                  <h1 className={`text-base sm:text-lg font-black tracking-wide truncate ${darkMode ? "text-amber-400" : "text-amber-700"}`}>
                     {siteTitle}
                   </h1>
                   <span
@@ -2471,13 +2178,8 @@ export default function HomePage() {
                     </span>
                   )}
                 </div>
-                <p
-                  className={`text-[11px] truncate ${
-                    darkMode ? "text-zinc-400" : "text-zinc-600"
-                  }`}
-                >
-                  {settings.tagline ||
-                    "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo"}
+                <p className={`text-[11px] truncate ${darkMode ? "text-zinc-400" : "text-zinc-600"}`}>
+                  {settings.tagline || "Single Movie, Season, Simulizi & Cartoon — Burudani Bila Kikomo"}
                 </p>
               </div>
             </div>
@@ -2494,11 +2196,7 @@ export default function HomePage() {
                     : "border-[#d4cfc4] bg-[#f7f6f2] text-amber-800 hover:bg-[#e5e1d7]"
                 }`}
               >
-                {memberAccount
-                  ? `👤 ${memberAccount.identifier}`
-                  : isEn
-                  ? "👤 Optional Account"
-                  : "👤 Akaunti (Hiari)"}
+                {memberAccount ? `👤 ${memberAccount.identifier}` : isEn ? "👤 Optional Account" : "👤 Akaunti (Hiari)"}
               </button>
 
               <button
@@ -2522,13 +2220,7 @@ export default function HomePage() {
                     : "border-[#d4cfc4] bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
                 }`}
               >
-                {darkMode
-                  ? isEn
-                    ? "☀️ Light"
-                    : "☀️ Mchana"
-                  : isEn
-                  ? "🌙 Dark"
-                  : "🌙 Usiku"}
+                {darkMode ? (isEn ? "☀️ Light" : "☀️ Mchana") : isEn ? "🌙 Dark" : "🌙 Usiku"}
               </button>
             </div>
           </div>
@@ -2536,16 +2228,12 @@ export default function HomePage() {
           {memberBoxOpen && (
             <div
               className={`rounded-xl border p-3 space-y-2 ${
-                darkMode
-                  ? "border-amber-500/35 bg-zinc-900/90"
-                  : "border-[#d8d3c8] bg-[#f7f6f2]"
+                darkMode ? "border-amber-500/35 bg-zinc-900/90" : "border-[#d8d3c8] bg-[#f7f6f2]"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-bold">
-                  {isEn
-                    ? "Up to 2 devices (Phone + PC) per account."
-                    : "Hadi vifaa 2 (Simu + PC) kwa akaunti moja."}
+                  {isEn ? "Up to 2 devices (Phone + PC) per account." : "Hadi vifaa 2 (Simu + PC) kwa akaunti moja."}
                 </p>
                 {memberAccount && (
                   <button
@@ -2558,19 +2246,12 @@ export default function HomePage() {
                 )}
               </div>
 
-              <form
-                onSubmit={handleOptionalMemberSignIn}
-                className="flex flex-col sm:flex-row gap-2"
-              >
+              <form onSubmit={handleOptionalMemberSignIn} className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={memberInput}
                   onChange={(e) => setMemberInput(e.target.value)}
-                  placeholder={
-                    isEn
-                      ? "Phone or email (optional)"
-                      : "Simu au email (hiari)"
-                  }
+                  placeholder={isEn ? "Phone or email (optional)" : "Simu au email (hiari)"}
                   className={`flex-1 rounded-lg border px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
                     darkMode
                       ? "border-zinc-800 bg-zinc-950 text-white placeholder:text-zinc-500"
@@ -2585,22 +2266,14 @@ export default function HomePage() {
                 </button>
               </form>
 
-              {memberStatusMsg && (
-                <p className="text-[11px] font-semibold text-emerald-400">
-                  {memberStatusMsg}
-                </p>
-              )}
+              {memberStatusMsg && <p className="text-[11px] font-semibold text-emerald-400">{memberStatusMsg}</p>}
             </div>
           )}
 
           {deviceLockNotice && (
             <div className="rounded-xl border border-rose-500/50 bg-rose-950/60 px-3.5 py-2.5 text-xs font-bold text-rose-200 flex items-center justify-between gap-2">
               <span>🔒 {deviceLockNotice}</span>
-              <button
-                type="button"
-                onClick={() => setDeviceLockNotice("")}
-                className="text-[11px] underline cursor-pointer shrink-0"
-              >
+              <button type="button" onClick={() => setDeviceLockNotice("")} className="text-[11px] underline cursor-pointer shrink-0">
                 ✕
               </button>
             </div>
@@ -2630,10 +2303,7 @@ export default function HomePage() {
               { label: "Bongo Movie", value: "Bongo Movie" },
               { label: isEn ? "Audio Stories" : "Simulizi", value: "Simulizi" },
               { label: isEn ? "Cartoons" : "Cartoon", value: "Cartoon" },
-              {
-                label: isEn ? "Adults 18+" : "Wakubwa 18+",
-                value: "Wakubwa 18+",
-              },
+              { label: isEn ? "Adults 18+" : "Wakubwa 18+", value: "Wakubwa 18+" },
             ].map((cat) => {
               const isActive = category === cat.value;
               const isAdult = cat.value === "Wakubwa 18+";
@@ -2662,10 +2332,7 @@ export default function HomePage() {
 
           <div className="flex flex-wrap gap-1.5">
             {[
-              {
-                label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)",
-                value: "Zote",
-              },
+              { label: isEn ? "All (Free & VIP)" : "Zote (Bure & VIP)", value: "Zote" },
               { label: isEn ? "Free" : "Bure", value: "Free" },
               { label: "VIP", value: "VIP" },
             ].map((item) => (
@@ -2701,9 +2368,7 @@ export default function HomePage() {
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-block rounded-md bg-rose-600 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
-                {isEn
-                  ? "Community & Age Guard · Adults 18+"
-                  : "Ulinzi Wa Jamii & Umri · Wakubwa 18+"}
+                {isEn ? "Community & Age Guard · Adults 18+" : "Ulinzi Wa Jamii & Umri · Wakubwa 18+"}
               </span>
               <button
                 type="button"
@@ -2768,9 +2433,7 @@ export default function HomePage() {
 
                 <div className="space-y-1.5">
                   <p className="text-[11px] font-bold">
-                    {isEn
-                      ? communityQuestion.questionEn
-                      : communityQuestion.questionSw}
+                    {isEn ? communityQuestion.questionEn : communityQuestion.questionSw}
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {orderedCommunityChoices.map((choice) => {
@@ -2828,9 +2491,7 @@ export default function HomePage() {
         {!activeMovie && category !== "Wakubwa 18+" && (
           <section
             className={`relative h-48 sm:h-56 md:h-60 w-full overflow-hidden rounded-2xl border p-4 sm:p-6 flex items-center transition-colors ${
-              darkMode
-                ? "border-zinc-800 bg-zinc-900 text-white"
-                : "border-[#d8d3c8] bg-[#f1efe9] text-zinc-900"
+              darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d8d3c8] bg-[#f1efe9] text-zinc-900"
             }`}
           >
             {heroPosterSrc && (
@@ -2872,9 +2533,7 @@ export default function HomePage() {
                 </span>
                 <span
                   className={`rounded px-2 py-0.5 text-[10px] font-extrabold backdrop-blur-xs ${
-                    isHeroPaid
-                      ? "bg-amber-500/95 text-black"
-                      : "bg-emerald-500/90 text-black"
+                    isHeroPaid ? "bg-amber-500/95 text-black" : "bg-emerald-500/90 text-black"
                   }`}
                 >
                   {heroAccessBadgeText}
@@ -2889,9 +2548,7 @@ export default function HomePage() {
 
               <h2
                 className={`${
-                  isLongHeroTitle
-                    ? "text-base sm:text-xl md:text-2xl leading-snug"
-                    : "text-lg sm:text-2xl md:text-3xl leading-tight"
+                  isLongHeroTitle ? "text-base sm:text-xl md:text-2xl leading-snug" : "text-lg sm:text-2xl md:text-3xl leading-tight"
                 } font-black tracking-tight break-words drop-shadow ${
                   darkMode ? "text-white" : "text-zinc-900"
                 }`}
@@ -2913,11 +2570,7 @@ export default function HomePage() {
                 {bannerCandidates.length > 1 && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setBannerIndex(
-                        (prev) => (prev + 1) % bannerCandidates.length
-                      )
-                    }
+                    onClick={() => setBannerIndex((prev) => (prev + 1) % bannerCandidates.length)}
                     className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                       darkMode
                         ? "border-zinc-700 bg-zinc-950/85 text-zinc-200 hover:border-amber-500/40"
@@ -2932,334 +2585,287 @@ export default function HomePage() {
           </section>
         )}
 
-        {activeMovie &&
-          (!isAdultCategory(activeMovie.category) || adultUnlocked) && (
-            <section
-              className={`rounded-2xl border p-3 sm:p-4 space-y-3 ${
-                darkMode
-                  ? "border-zinc-800 bg-zinc-900/60"
-                  : "border-[#d8d3c8] bg-[#f7f6f2]"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <span
-                    className={`text-[11px] font-bold ${
-                      darkMode ? "text-amber-400" : "text-amber-700"
-                    }`}
-                  >
-                    {isEn ? "Now Playing" : "Inacheza Sasa"}
-                  </span>
-                  <h2 className="text-base sm:text-lg font-black">
-                    {activeMovie.title}
-                  </h2>
+        {activeMovie && (!isAdultCategory(activeMovie.category) || adultUnlocked) && (
+          <section
+            className={`rounded-2xl border p-3 sm:p-4 space-y-3 ${
+              darkMode ? "border-zinc-800 bg-zinc-900/60" : "border-[#d8d3c8] bg-[#f7f6f2]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className={`text-[11px] font-bold ${darkMode ? "text-amber-400" : "text-amber-700"}`}>
+                  {isEn ? "Now Playing" : "Inacheza Sasa"}
+                </span>
+                <h2 className="text-base sm:text-lg font-black">{activeMovie.title}</h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  stopPaymentVerification();
+                  loadedSourceRef.current = "";
+                  setSelectedMovie(null);
+                  setPaymentNotice("");
+                }}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                  darkMode
+                    ? "border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                    : "border-[#d4cfc4] bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
+                }`}
+              >
+                ✕ {isEn ? "Close" : "Funga"}
+              </button>
+            </div>
+
+            {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
+              <div
+                className={`relative z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 bg-gradient-to-r ${
+                  darkMode
+                    ? "border-amber-500/45 from-amber-500/15 via-orange-500/10 to-zinc-900 text-amber-100"
+                    : "border-amber-600/45 from-amber-100 via-orange-50 to-[#f7f6f2] text-amber-950"
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-black text-amber-400">
+                    ✦ {isEn ? "VIP Passes & Single Movie" : "Vifurushi vya VIP & Filamu Hii"}
+                  </p>
+                  <p className="text-[11px]">
+                    {isEn
+                      ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP, 2 devices)."
+                      : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote, vifaa 2)."}
+                  </p>
+                  {verifyingMovieId === activeMovieIdStr && (
+                    <p className="text-[11px] font-semibold text-amber-300">
+                      {isEn ? "Checking payment status..." : "Tunakagua malipo..."}
+                    </p>
+                  )}
+                  {paymentNotice && <p className="text-[11px] font-bold text-emerald-400">{paymentNotice}</p>}
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openVipCheckoutModal(activeMovie, "MONTH")}
+                    className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-3.5 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
+                  >
+                    ✦ {isEn ? "Plans (Day/Week/Month)" : "Vifurushi"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openVipCheckoutModal(activeMovie, "MOVIE")}
+                    className="rounded-xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
+                  >
+                    {currentMoviePriceTzs > 0
+                      ? isEn
+                        ? `This Title ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `Filamu Hii ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      : isEn
+                      ? "Pay VIP"
+                      : "Lipia VIP"}
+                  </button>
+
+                  {pendingOrder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerifyingMovieId(activeMovieIdStr);
+                        void verifyOrderStatusOnce(
+                          activeMovie,
+                          pendingOrder.orderId,
+                          pendingOrder.planType || "MOVIE",
+                          pendingOrder.planDays || 0,
+                          pendingOrder.customerRef
+                        ).then((unlocked) => {
+                          if (!unlocked) {
+                            setVerifyingMovieId("");
+                            setPaymentNotice(isEn ? "Still pending. Verify webhook." : "Bado haijaingia. Hakiki webhook.");
+                          }
+                        });
+                      }}
+                      className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition cursor-pointer"
+                    >
+                      {isEn ? "Check Now" : "Kagua Sasa"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+              {activeVideoSrc ? (
+                <video
+                  ref={videoElementRef}
+                  poster={resolveImageUrl(activeMovie.poster) || undefined}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onPlay={() => recordMovieView(activeMovie)}
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
+                  {isCurrentMoviePaid && !isCurrentMovieUnlocked
+                    ? currentMoviePriceTzs > 0
+                      ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      : "VIP"
+                    : isEn
+                    ? "No video link."
+                    : "Hakuna video."}
+                </div>
+              )}
+            </div>
+
+            {activeVideoSrc && (
+              <div
+                className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
+                  darkMode ? "border-zinc-800 bg-zinc-950/90" : "border-[#d8d3c8] bg-[#efede6]"
+                }`}
+              >
+                <span className="px-1.5 text-[11px] font-extrabold text-amber-400">
+                  {isEn ? "Quality:" : "Ubora:"}
+                </span>
+                {qualityOptions.map((opt) => {
+                  const isSelected = selectedQualityLevel === opt.level || selectedQualityLabel === opt.label;
+                  return (
+                    <button
+                      key={`${opt.level}-${opt.label}`}
+                      type="button"
+                      onClick={() => handleQualityButtonClick(opt)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition cursor-pointer ${
+                        isSelected
+                          ? "bg-amber-500 text-black shadow-xs"
+                          : darkMode
+                          ? "bg-zinc-900 text-zinc-200 border border-zinc-700/80 hover:border-amber-400/60"
+                          : "bg-white text-zinc-800 border border-[#d4cfc4] hover:border-amber-600/60"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {activeMovie.teaserUrl && (
                 <button
                   type="button"
                   onClick={() => {
-                    stopPaymentVerification();
-                    loadedSourceRef.current = "";
-                    setSelectedMovie(null);
-                    setPaymentNotice("");
+                    setPlayerMode("TEASER");
+                    setAutoPlayRequested(true);
+                    setPlayTick((prev) => prev + 1);
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                    darkMode
-                      ? "border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                      : "border-[#d4cfc4] bg-[#e6e2d8] text-zinc-800 hover:bg-[#ddd8cc]"
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    playerMode === "TEASER" ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
                   }`}
                 >
-                  ✕ {isEn ? "Close" : "Funga"}
+                  {isEn ? "Teaser" : "Kionjo"}
                 </button>
-              </div>
-
-              {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
-                <div
-                  className={`relative z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 bg-gradient-to-r ${
-                    darkMode
-                      ? "border-amber-500/45 from-amber-500/15 via-orange-500/10 to-zinc-900 text-amber-100"
-                      : "border-amber-600/45 from-amber-100 via-orange-50 to-[#f7f6f2] text-amber-950"
-                  }`}
-                >
-                  <div className="space-y-0.5 min-w-0">
-                    <p className="text-xs font-black text-amber-400">
-                      ✦{" "}
-                      {isEn
-                        ? "VIP Passes & Single Movie"
-                        : "Vifurushi vya VIP & Filamu Hii"}
-                    </p>
-                    <p className="text-[11px]">
-                      {isEn
-                        ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP, 2 devices)."
-                        : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote, vifaa 2)."}
-                    </p>
-                    {verifyingMovieId === activeMovieIdStr && (
-                      <p className="text-[11px] font-semibold text-amber-300">
-                        {isEn
-                          ? "Checking payment status..."
-                          : "Tunakagua malipo..."}
-                      </p>
-                    )}
-                    {paymentNotice && (
-                      <p className="text-[11px] font-bold text-emerald-400">
-                        {paymentNotice}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openVipCheckoutModal(activeMovie, "MONTH")}
-                      className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-3.5 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
-                    >
-                      ✦ {isEn ? "Plans (Day/Week/Month)" : "Vifurushi"}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openVipCheckoutModal(activeMovie, "MOVIE")}
-                      className="rounded-xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
-                    >
-                      {currentMoviePriceTzs > 0
-                        ? isEn
-                          ? `This Title ${currentMoviePriceTzs.toLocaleString()} TZS`
-                          : `Filamu Hii ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : isEn
-                        ? "Pay VIP"
-                        : "Lipia VIP"}
-                    </button>
-
-                    {pendingOrder && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVerifyingMovieId(activeMovieIdStr);
-                          void verifyOrderStatusOnce(
-                            activeMovie,
-                            pendingOrder.orderId,
-                            pendingOrder.planType || "MOVIE",
-                            pendingOrder.planDays || 0,
-                            pendingOrder.customerRef
-                          ).then((unlocked) => {
-                            if (!unlocked) {
-                              setVerifyingMovieId("");
-                              setPaymentNotice(
-                                isEn
-                                  ? "Still pending. Verify webhook."
-                                  : "Bado haijaingia. Hakiki webhook."
-                              );
-                            }
-                          });
-                        }}
-                        className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition cursor-pointer"
-                      >
-                        {isEn ? "Check Now" : "Kagua Sasa"}
-                      </button>
-                    )}
-                  </div>
-                </div>
               )}
 
-              <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
-                {activeVideoSrc ? (
-                  <video
-                    ref={videoElementRef}
-                    poster={resolveImageUrl(activeMovie.poster) || undefined}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    onPlay={() => recordMovieView(activeMovie)}
-                    className="h-full w-full object-contain"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
-                    {isCurrentMoviePaid && !isCurrentMovieUnlocked
-                      ? currentMoviePriceTzs > 0
-                        ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : "VIP"
-                      : isEn
-                      ? "No video link."
-                      : "Hakuna video."}
-                  </div>
-                )}
-              </div>
-
-              {activeVideoSrc && (
-                <div
-                  className={`flex flex-wrap items-center gap-1.5 rounded-xl border p-2 ${
-                    darkMode
-                      ? "border-zinc-800 bg-zinc-950/90"
-                      : "border-[#d8d3c8] bg-[#efede6]"
+              {isCurrentMovieUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayerMode("MAIN");
+                    setAutoPlayRequested(true);
+                    setPlayTick((prev) => prev + 1);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    playerMode === "MAIN" ? "bg-amber-500 text-black" : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
                   }`}
                 >
-                  <span className="px-1.5 text-[11px] font-extrabold text-amber-400">
-                    {isEn ? "Quality:" : "Ubora:"}
+                  {isEn ? "Full" : "Kamili"}
+                </button>
+              )}
+            </div>
+
+            {activeMovie.episodes && activeMovie.episodes.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-amber-400">
+                    Episodes ({activeMovie.episodes.length})
                   </span>
-                  {qualityOptions.map((opt) => {
-                    const isSelected =
-                      selectedQualityLevel === opt.level ||
-                      selectedQualityLabel === opt.label;
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeMovie.episodes.map((ep, idx) => {
+                    const isEpActive = playerMode === "EPISODE" && activeEpisodeUrl === ep.url;
                     return (
                       <button
-                        key={`${opt.level}-${opt.label}`}
+                        key={ep.id || `${ep.title}_${idx}`}
                         type="button"
-                        onClick={() => handleQualityButtonClick(opt)}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-black transition cursor-pointer ${
-                          isSelected
-                            ? "bg-amber-500 text-black shadow-xs"
+                        onClick={() => {
+                          if (isCurrentMoviePaid && !isCurrentMovieUnlocked) {
+                            openVipCheckoutModal(activeMovie, "WEEK");
+                            return;
+                          }
+                          setActiveEpisodeUrl(ep.url);
+                          setPlayerMode("EPISODE");
+                          setAutoPlayRequested(true);
+                          setPlayTick((prev) => prev + 1);
+                        }}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                          isEpActive
+                            ? "bg-amber-500 text-black"
                             : darkMode
-                            ? "bg-zinc-900 text-zinc-200 border border-zinc-700/80 hover:border-amber-400/60"
-                            : "bg-white text-zinc-800 border border-[#d4cfc4] hover:border-amber-600/60"
+                            ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                            : "bg-[#e6e2d8] text-zinc-900 hover:bg-[#ddd8cc]"
                         }`}
                       >
-                        {opt.label}
+                        {ep.title || `Episode ${idx + 1}`}
                       </button>
                     );
                   })}
                 </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                {activeMovie.teaserUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlayerMode("TEASER");
-                      setAutoPlayRequested(true);
-                      setPlayTick((prev) => prev + 1);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                      playerMode === "TEASER"
-                        ? "bg-amber-500 text-black"
-                        : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                    }`}
-                  >
-                    {isEn ? "Teaser" : "Kionjo"}
-                  </button>
-                )}
-
-                {isCurrentMovieUnlocked && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlayerMode("MAIN");
-                      setAutoPlayRequested(true);
-                      setPlayTick((prev) => prev + 1);
-                    }}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                      playerMode === "MAIN"
-                        ? "bg-amber-500 text-black"
-                        : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                    }`}
-                  >
-                    {isEn ? "Full" : "Kamili"}
-                  </button>
-                )}
               </div>
+            )}
 
-              {activeMovie.episodes && activeMovie.episodes.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-amber-400">
-                      Episodes ({activeMovie.episodes.length})
-                    </span>
-                  </div>
+            {activeRawDescription.trim() && (
+              <p className={`text-xs leading-relaxed ${darkMode ? "text-zinc-300" : "text-zinc-700"}`}>
+                {activeRawDescription}
+              </p>
+            )}
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeMovie.episodes.map((ep, idx) => {
-                      const isEpActive =
-                        playerMode === "EPISODE" && activeEpisodeUrl === ep.url;
-                      return (
-                        <button
-                          key={ep.id || `${ep.title}_${idx}`}
-                          type="button"
-                          onClick={() => {
-                            if (isCurrentMoviePaid && !isCurrentMovieUnlocked) {
-                              openVipCheckoutModal(activeMovie, "WEEK");
-                              return;
-                            }
-                            setActiveEpisodeUrl(ep.url);
-                            setPlayerMode("EPISODE");
-                            setAutoPlayRequested(true);
-                            setPlayTick((prev) => prev + 1);
-                          }}
-                          className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                            isEpActive
-                              ? "bg-amber-500 text-black"
-                              : darkMode
-                              ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                              : "bg-[#e6e2d8] text-zinc-900 hover:bg-[#ddd8cc]"
-                          }`}
-                        >
-                          {ep.title || `Episode ${idx + 1}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+            {belowPlayerAds.length > 0 && <div className="space-y-2 pt-1">{belowPlayerAds.map(renderAdCard)}</div>}
 
-              {activeRawDescription.trim() && (
-                <p
-                  className={`text-xs leading-relaxed ${
-                    darkMode ? "text-zinc-300" : "text-zinc-700"
-                  }`}
-                >
-                  {activeRawDescription}
-                </p>
-              )}
-
-              {belowPlayerAds.length > 0 && (
-                <div className="space-y-2 pt-1">
-                  {belowPlayerAds.map(renderAdCard)}
-                </div>
-              )}
-
-              <div
-                ref={engagementSectionRef}
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
-                  darkMode
-                    ? "border-zinc-800 bg-zinc-950/80"
-                    : "border-[#d8d3c8] bg-[#efede6]"
+            <div
+              ref={engagementSectionRef}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                darkMode ? "border-zinc-800 bg-zinc-950/80" : "border-[#d8d3c8] bg-[#efede6]"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => handleToggleLike(activeMovie)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                  isActiveMovieLiked
+                    ? "border-amber-400 bg-amber-500 text-black"
+                    : darkMode
+                    ? "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-400/60"
+                    : "border-[#d4cfc4] bg-white text-zinc-900 hover:border-amber-600/60"
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => handleToggleLike(activeMovie)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
-                    isActiveMovieLiked
-                      ? "border-amber-400 bg-amber-500 text-black"
-                      : darkMode
-                      ? "border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-amber-400/60"
-                      : "border-[#d4cfc4] bg-white text-zinc-900 hover:border-amber-600/60"
-                  }`}
-                >
-                  <span>{isActiveMovieLiked ? "♥" : "♡"}</span>
-                  <span>Like</span>
-                  <span>{formatShortCount(activeMovieLikes)}</span>
-                </button>
+                <span>{isActiveMovieLiked ? "♥" : "♡"}</span>
+                <span>Like</span>
+                <span>{formatShortCount(activeMovieLikes)}</span>
+              </button>
 
-                <div
-                  className={`inline-flex items-center gap-1.5 text-xs font-bold ${
-                    darkMode ? "text-zinc-300" : "text-zinc-700"
-                  }`}
-                >
-                  <span>👁</span>
-                  <span>{formatShortCount(activeMovieViews)}</span>
-                  <span>{isEn ? "Views" : "Watazamaji"}</span>
-                </div>
+              <div className={`inline-flex items-center gap-1.5 text-xs font-bold ${darkMode ? "text-zinc-300" : "text-zinc-700"}`}>
+                <span>👁</span>
+                <span>{formatShortCount(activeMovieViews)}</span>
+                <span>{isEn ? "Views" : "Watazamaji"}</span>
               </div>
-            </section>
-          )}
+            </div>
+          </section>
+        )}
 
         {!(category === "Wakubwa 18+" && !adultUnlocked) && (
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm sm:text-base font-black">
-                  {isEn ? "Available Titles" : "Maudhui Yanayopatikana"} (
-                  {filteredMovies.length})
+                  {isEn ? "Available Titles" : "Maudhui Yanayopatikana"} ({filteredMovies.length})
                 </h2>
 
                 <button
@@ -3284,9 +2890,7 @@ export default function HomePage() {
             {paidVaultOpen && (
               <div
                 className={`rounded-xl border p-2.5 space-y-2 ${
-                  darkMode
-                    ? "border-amber-500/35 bg-zinc-900/80"
-                    : "border-[#d8d3c8] bg-[#f7f6f2]"
+                  darkMode ? "border-amber-500/35 bg-zinc-900/80" : "border-[#d8d3c8] bg-[#f7f6f2]"
                 }`}
               >
                 <div className="flex gap-2">
@@ -3298,14 +2902,10 @@ export default function HomePage() {
                       if (chosenId) addPaidVideoAuto(chosenId);
                     }}
                     className={`flex-1 rounded-lg border px-3 py-1.5 text-xs focus:border-amber-500 focus:outline-none ${
-                      darkMode
-                        ? "border-zinc-800 bg-zinc-950 text-white"
-                        : "border-[#d4cfc4] bg-white text-zinc-900"
+                      darkMode ? "border-zinc-800 bg-zinc-950 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
                     }`}
                   >
-                    <option value="">
-                      {isEn ? "Choose video..." : "Chagua video..."}
-                    </option>
+                    <option value="">{isEn ? "Choose video..." : "Chagua video..."}</option>
                     {selectablePaidOptions.map((item) => (
                       <option key={String(item.id)} value={String(item.id)}>
                         {item.title}
@@ -3329,9 +2929,7 @@ export default function HomePage() {
             {filteredMovies.length === 0 ? (
               <div
                 className={`rounded-2xl border p-6 text-center text-xs ${
-                  darkMode
-                    ? "border-zinc-800 bg-zinc-900/50 text-zinc-400"
-                    : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-600"
+                  darkMode ? "border-zinc-800 bg-zinc-900/50 text-zinc-400" : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-600"
                 }`}
               >
                 {isEn ? "No movies found." : "Hakuna maudhui."}
@@ -3341,8 +2939,7 @@ export default function HomePage() {
                 {filteredMovies.map((movie) => {
                   const isPaid = isPaidAccess(movie.access);
                   const moviePriceTzs = parseExactPrice(movie.price);
-                  const viewsCount =
-                    viewsMap[String(movie.id)] ?? getSyncedMovieViews(movie);
+                  const viewsCount = viewsMap[String(movie.id)] ?? getSyncedMovieViews(movie);
                   const cardPosterSrc = resolveImageUrl(movie.poster);
 
                   return (
@@ -3374,19 +2971,14 @@ export default function HomePage() {
                         <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
                           <span
                             className={`rounded px-1.5 py-0.5 text-[9px] font-black tracking-wide shadow-xs ${
-                              darkMode
-                                ? "bg-sky-500 text-black"
-                                : "bg-indigo-600 text-white"
+                              darkMode ? "bg-sky-500 text-black" : "bg-indigo-600 text-white"
                             }`}
                           >
                             4K
                           </span>
-
                           <span
                             className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold shadow-xs ${
-                              isPaid
-                                ? "bg-amber-500 text-black"
-                                : "bg-emerald-500 text-black"
+                              isPaid ? "bg-amber-500 text-black" : "bg-emerald-500 text-black"
                             }`}
                           >
                             {isPaid
@@ -3401,20 +2993,11 @@ export default function HomePage() {
                       </div>
 
                       <div className="p-2 space-y-0.5">
-                        <h3 className="text-[11px] font-bold line-clamp-1">
-                          {movie.title}
-                        </h3>
-                        <div
-                          className={`flex items-center justify-between gap-1 text-[10px] ${
-                            darkMode ? "text-zinc-400" : "text-zinc-600"
-                          }`}
-                        >
-                          <span className="truncate">
-                            {formatCategoryLabel(movie.category, isEn)}
-                          </span>
+                        <h3 className="text-[11px] font-bold line-clamp-1">{movie.title}</h3>
+                        <div className={`flex items-center justify-between gap-1 text-[10px] ${darkMode ? "text-zinc-400" : "text-zinc-600"}`}>
+                          <span className="truncate">{formatCategoryLabel(movie.category, isEn)}</span>
                           <span className="shrink-0">
-                            {formatShortCount(viewsCount)}{" "}
-                            {isEn ? "VIEWS" : "WATAZAMAJI"}
+                            {formatShortCount(viewsCount)} {isEn ? "VIEWS" : "WATAZAMAJI"}
                           </span>
                         </div>
                       </div>
@@ -3426,9 +3009,7 @@ export default function HomePage() {
           </section>
         )}
 
-        {footerAds.length > 0 && (
-          <section className="space-y-2">{footerAds.map(renderAdCard)}</section>
-        )}
+        {footerAds.length > 0 && <section className="space-y-2">{footerAds.map(renderAdCard)}</section>}
       </main>
 
       {checkoutModalOpen && checkoutMovie && (
@@ -3436,7 +3017,7 @@ export default function HomePage() {
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={() => setCheckoutModalOpen(false)}
+          onClick={closeCheckoutModal}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3452,18 +3033,14 @@ export default function HomePage() {
                     {isEn ? "VIP Checkout · Up to 2 Devices" : "VIP · Hadi Vifaa 2"}
                   </span>
                 </div>
-                <h3 className="mt-1.5 truncate text-sm font-extrabold text-white">
-                  {checkoutMovie.title}
-                </h3>
+                <h3 className="mt-1.5 truncate text-sm font-extrabold text-white">{checkoutMovie.title}</h3>
                 <p className="text-[11px] text-zinc-400">
-                  {isEn
-                    ? "Day, Week & Month passes unlock all VIP titles."
-                    : "Vifurushi vya Siku, Wiki na Mwezi vinafungua VIP zote."}
+                  {isEn ? "Day, Week & Month passes unlock all VIP titles." : "Vifurushi vya Siku, Wiki na Mwezi vinafungua VIP zote."}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setCheckoutModalOpen(false)}
+                onClick={closeCheckoutModal}
                 className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer shrink-0"
               >
                 ✕
@@ -3473,8 +3050,7 @@ export default function HomePage() {
             <div className="space-y-4 p-5">
               <div className="grid grid-cols-2 gap-2">
                 {VIP_PASS_PLANS.map((plan) => {
-                  const active =
-                    checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
+                  const active = checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
                   return (
                     <button
                       key={plan.id}
@@ -3492,12 +3068,8 @@ export default function HomePage() {
                       <span className="text-[9px] font-black uppercase text-amber-300">
                         {isEn ? plan.badgeEn : plan.badgeSw}
                       </span>
-                      <p className="text-[11px] font-bold">
-                        {isEn ? plan.labelEn : plan.labelSw}
-                      </p>
-                      <p className="text-xs font-black text-amber-400">
-                        {plan.amount.toLocaleString()} TZS
-                      </p>
+                      <p className="text-[11px] font-bold">{isEn ? plan.labelEn : plan.labelSw}</p>
+                      <p className="text-xs font-black text-amber-400">{plan.amount.toLocaleString()} TZS</p>
                     </button>
                   );
                 })}
@@ -3514,50 +3086,24 @@ export default function HomePage() {
                   <span className="text-[9px] font-black uppercase text-emerald-300">
                     {isEn ? "Single" : "Kipande"}
                   </span>
-                  <p className="text-[11px] font-bold">
-                    {isEn ? "This Title Only" : "Filamu Hii Tu"}
-                  </p>
+                  <p className="text-[11px] font-bold">{isEn ? "This Title Only" : "Filamu Hii Tu"}</p>
                   <p className="text-xs font-black text-amber-400">
-                    {(
-                      parseExactPrice(checkoutMovie.price) || 1000
-                    ).toLocaleString()}{" "}
-                    TZS
+                    {(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS
                   </p>
                 </button>
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
-                  <span>
-                    {isEn
-                      ? "Supported Networks (TZ)"
-                      : "Mitandao Inayokubaliwa (TZ)"}
-                  </span>
-                  <span className="text-emerald-400 font-semibold">
-                    {isEn ? "Auto USSD" : "USSD Moja kwa Moja"}
-                  </span>
+                  <span>{isEn ? "Supported Networks (TZ)" : "Mitandao Inayokubaliwa (TZ)"}</span>
+                  <span className="text-emerald-400 font-semibold">{isEn ? "Auto USSD" : "USSD Moja kwa Moja"}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {[
                     { name: "M-Pesa", tag: "Voda", bg: "#E60000", fg: "#FFFFFF" },
-                    {
-                      name: "Airtel Money",
-                      tag: "Airtel",
-                      bg: "#FF0000",
-                      fg: "#FFFFFF",
-                    },
-                    {
-                      name: "Mixx by Yas",
-                      tag: "Yas",
-                      bg: "#FFD100",
-                      fg: "#111827",
-                    },
-                    {
-                      name: "HaloPesa",
-                      tag: "Halo",
-                      bg: "#F26522",
-                      fg: "#FFFFFF",
-                    },
+                    { name: "Airtel Money", tag: "Airtel", bg: "#FF0000", fg: "#FFFFFF" },
+                    { name: "Mixx by Yas", tag: "Yas", bg: "#FFD100", fg: "#111827" },
+                    { name: "HaloPesa", tag: "Halo", bg: "#F26522", fg: "#FFFFFF" },
                   ].map((net) => (
                     <div
                       key={net.name}
@@ -3569,9 +3115,7 @@ export default function HomePage() {
                       >
                         {net.tag}
                       </span>
-                      <span className="truncate text-[11px] font-semibold text-zinc-200">
-                        {net.name}
-                      </span>
+                      <span className="truncate text-[11px] font-semibold text-zinc-200">{net.name}</span>
                     </div>
                   ))}
                 </div>
@@ -3580,9 +3124,7 @@ export default function HomePage() {
               <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    {isEn
-                      ? "Mobile Money Number (Account ID for 2 devices)"
-                      : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
+                    {isEn ? "Mobile Money Number (Account ID for 2 devices)" : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
                   </label>
                   <input
                     type="tel"
@@ -3640,12 +3182,8 @@ export default function HomePage() {
                         : "Thibitisha PIN kwenye simu..."
                       : checkoutPlan === "MOVIE"
                       ? isEn
-                        ? `Pay ${(
-                            parseExactPrice(checkoutMovie.price) || 1000
-                          ).toLocaleString()} TZS`
-                        : `Lipia ${(
-                            parseExactPrice(checkoutMovie.price) || 1000
-                          ).toLocaleString()} TZS`
+                        ? `Pay ${(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS`
+                        : `Lipia ${(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS`
                       : isEn
                       ? `Pay ${selectedPassPlan.amount.toLocaleString()} TZS (${selectedPassPlan.days}d)`
                       : `Lipia ${selectedPassPlan.amount.toLocaleString()} TZS (Siku ${selectedPassPlan.days})`}
@@ -3671,9 +3209,7 @@ export default function HomePage() {
                 </div>
 
                 <p className="text-center text-[10px] text-zinc-500">
-                  {isEn
-                    ? "Instant unlock after PIN confirmation · Movie Kitonga"
-                    : "Kufunguka papo hapo baada ya PIN · Movie Kitonga"}
+                  {isEn ? "Instant unlock after PIN confirmation · Movie Kitonga" : "Kufunguka papo hapo baada ya PIN · Movie Kitonga"}
                 </p>
               </form>
             </div>
@@ -3691,16 +3227,12 @@ export default function HomePage() {
           <div
             onClick={(e) => e.stopPropagation()}
             className={`w-full max-w-lg rounded-2xl border p-4 sm:p-6 space-y-4 ${
-              darkMode
-                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
-                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+              darkMode ? "border-zinc-800 bg-zinc-950 text-zinc-100" : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
               <div>
-                <h3 className="text-sm sm:text-base font-black text-amber-400">
-                  {isEn ? "Send Message" : "Tuma ujumbe"}
-                </h3>
+                <h3 className="text-sm sm:text-base font-black text-amber-400">{isEn ? "Send Message" : "Tuma ujumbe"}</h3>
                 <p className="text-[11px] opacity-80">{cleanSupportEmail}</p>
               </div>
               <button
@@ -3719,9 +3251,7 @@ export default function HomePage() {
                 onChange={(e) => setSenderEmail(e.target.value)}
                 placeholder="you@example.com"
                 className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode
-                    ? "border-zinc-800 bg-zinc-900 text-white"
-                    : "border-[#d4cfc4] bg-white text-zinc-900"
+                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
                 }`}
               />
               <input
@@ -3730,9 +3260,7 @@ export default function HomePage() {
                 onChange={(e) => setMessageSubject(e.target.value)}
                 placeholder={isEn ? "Subject" : "Mada"}
                 className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode
-                    ? "border-zinc-800 bg-zinc-900 text-white"
-                    : "border-[#d4cfc4] bg-white text-zinc-900"
+                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
                 }`}
               />
               <textarea
@@ -3741,16 +3269,10 @@ export default function HomePage() {
                 onChange={(e) => setMessageBody(e.target.value)}
                 placeholder={isEn ? "Write your message..." : "Andika ujumbe..."}
                 className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode
-                    ? "border-zinc-800 bg-zinc-900 text-white"
-                    : "border-[#d4cfc4] bg-white text-zinc-900"
+                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
                 }`}
               />
-              {contactFeedback && (
-                <p className="text-[11px] font-semibold text-emerald-300">
-                  {contactFeedback}
-                </p>
-              )}
+              {contactFeedback && <p className="text-[11px] font-semibold text-emerald-300">{contactFeedback}</p>}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-2">
                   <a
@@ -3776,10 +3298,7 @@ export default function HomePage() {
                     Mail App
                   </a>
                 </div>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black cursor-pointer"
-                >
+                <button type="submit" className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black cursor-pointer">
                   ✉ {isEn ? "Send" : "Tuma"}
                 </button>
               </div>
@@ -3798,9 +3317,7 @@ export default function HomePage() {
           <div
             onClick={(e) => e.stopPropagation()}
             className={`max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl border p-4 sm:p-6 space-y-4 ${
-              darkMode
-                ? "border-zinc-800 bg-zinc-950 text-zinc-100"
-                : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
+              darkMode ? "border-zinc-800 bg-zinc-950 text-zinc-100" : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
             }`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
@@ -3826,8 +3343,7 @@ export default function HomePage() {
               </button>
             </div>
             <p className="text-xs leading-relaxed">
-              {siteTitle} —{" "}
-              {isEn ? "Global streaming platform." : "Jukwaa la filamu."}
+              {siteTitle} — {isEn ? "Global streaming platform." : "Jukwaa la filamu."}
             </p>
           </div>
         </div>
@@ -3835,34 +3351,20 @@ export default function HomePage() {
 
       <footer
         className={`mt-10 border-t px-3 py-6 text-xs transition-colors ${
-          darkMode
-            ? "border-zinc-800/80 bg-zinc-950 text-zinc-400"
-            : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-600"
+          darkMode ? "border-zinc-800/80 bg-zinc-950 text-zinc-400" : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-600"
         }`}
       >
         <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <p className="font-bold">{siteTitle}</p>
             <div className="flex flex-wrap gap-3 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setActiveLegalModal("PRIVACY")}
-                className="hover:text-amber-400 cursor-pointer"
-              >
+              <button type="button" onClick={() => setActiveLegalModal("PRIVACY")} className="hover:text-amber-400 cursor-pointer">
                 {isEn ? "Privacy Policy" : "Sera ya faragha"}
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveLegalModal("TERMS")}
-                className="hover:text-amber-400 cursor-pointer"
-              >
+              <button type="button" onClick={() => setActiveLegalModal("TERMS")} className="hover:text-amber-400 cursor-pointer">
                 {isEn ? "Terms of Use" : "Masharti ya matumizi"}
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveLegalModal("HELP")}
-                className="hover:text-amber-400 cursor-pointer"
-              >
+              <button type="button" onClick={() => setActiveLegalModal("HELP")} className="hover:text-amber-400 cursor-pointer">
                 {isEn ? "Help Center" : "Kituo cha msaada"}
               </button>
             </div>
