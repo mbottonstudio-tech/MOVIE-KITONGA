@@ -212,7 +212,6 @@ export async function POST(req: NextRequest) {
   const secret = extractSecret(req);
   const secretMatches = Boolean(expectedSecret && secret === expectedSecret);
 
-  // Ikiwa secret imetumwa lakini si sahihi, kataa
   if (secret && expectedSecret && !secretMatches) {
     console.warn("[webhook] Invalid webhook secret", { orderId });
     return NextResponse.json(
@@ -239,7 +238,10 @@ export async function POST(req: NextRequest) {
     env.PALMPESA_STATUS_ENDPOINT || DEFAULT_STATUS_BASE
   ).trim();
 
-  let remoteCheck = { verified: false, status: "" };
+  let remoteCheck: { verified: boolean; status?: string } = {
+    verified: false,
+    status: "",
+  };
   if (!secretMatches && !isPaidStatus(rawStatus)) {
     const lookupId = existingOrder?.transactionId || txId || orderId;
     remoteCheck = await verifyWithPalmPesa(lookupId, apiKey, statusBase);
@@ -321,7 +323,6 @@ export async function POST(req: NextRequest) {
     paidAt: now,
   };
 
-  // Hifadhi MK_PAID chini ya keys zote zinazoweza kuulizwa na /api/payments/status
   const paidKeys = Array.from(
     new Set(
       [orderId, canonicalOrderId, txId, existingOrder?.transactionId]
