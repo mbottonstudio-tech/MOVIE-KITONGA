@@ -119,6 +119,47 @@ function normalizePriceField(raw: unknown): string | undefined {
   return String(Math.round(num));
 }
 
+function formatPriceTzs(price?: string): string | undefined {
+  if (!price) return undefined;
+  const num = Number(price);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return `TZS ${num.toLocaleString("en-US")}`;
+}
+
+function normalizeEpisodesPrices(
+  rawEpisodes: unknown,
+  fallbackPrice?: string,
+  fallbackPaymentLink?: string
+): unknown {
+  if (!Array.isArray(rawEpisodes)) return rawEpisodes;
+  return rawEpisodes.map((ep) => {
+    if (!ep || typeof ep !== "object") return ep;
+    const e = ep as Record<string, unknown>;
+    const epAccess = e.access === "VIP" ? "VIP" : "Free";
+    const cleanEpPrice =
+      normalizePriceField(e.price) ??
+      (epAccess === "VIP" ? fallbackPrice : undefined);
+    const rawLink = String(e.paymentLink ?? "").trim();
+    const cleanLink =
+      epAccess === "VIP"
+        ? rawLink || fallbackPaymentLink || "palmpesa:auto"
+        : "";
+
+    return {
+      ...e,
+      access: epAccess,
+      ...(cleanEpPrice !== undefined
+        ? {
+            price: cleanEpPrice,
+            priceFormatted: formatPriceTzs(cleanEpPrice),
+            currency: "TZS",
+          }
+        : {}),
+      ...(epAccess === "VIP" ? { paymentLink: cleanLink } : {}),
+    };
+  });
+}
+
 function postKey(item: Record<string, unknown>): string {
   const id = normalizeId(item.id);
   if (id) return `id:${id}`;
@@ -151,9 +192,19 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
 
   for (const rawItem of list) {
     const cleanPrice = normalizePriceField(rawItem.price);
+    const access = rawItem.access === "VIP" ? "VIP" : "Free";
+    const rawLink = String(rawItem.paymentLink ?? "").trim();
+    const paymentLink =
+      access === "VIP" ? rawLink || "palmpesa:auto" : rawLink;
+
     const item: Record<string, unknown> = {
       ...rawItem,
-      ...(cleanPrice !== undefined ? { price: cleanPrice } : {}),
+      access,
+      currency: "TZS",
+      ...(cleanPrice !== undefined
+        ? { price: cleanPrice, priceFormatted: formatPriceTzs(cleanPrice) }
+        : {}),
+      ...(access === "VIP" ? { paymentLink } : {}),
     };
 
     const key =
@@ -164,7 +215,11 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
       const videoUrl = item.videoUrl || item.video_url || "";
       const teaserUrl = item.teaserUrl || item.teaser_url || "";
       const poster = item.poster || item.thumbnail || item.thumbnail_url || "";
-      const episodes = pickEpisodes(item);
+      const episodes = normalizeEpisodesPrices(
+        pickEpisodes(item),
+        cleanPrice,
+        paymentLink
+      );
 
       map.set(key, {
         ...item,
@@ -176,7 +231,13 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
       orderedKeys.push(key);
     } else {
       const mergedPrice =
-        cleanPrice !== undefined ? cleanPrice : existing.price;
+        cleanPrice !== undefined ? cleanPrice : (existing.price as string | undefined);
+      const mergedLink =
+        access === "VIP"
+          ? rawLink ||
+            (existing.paymentLink as string | undefined) ||
+            "palmpesa:auto"
+          : (existing.paymentLink as string | undefined) || "";
       const videoUrl =
         item.videoUrl ||
         item.video_url ||
@@ -196,12 +257,21 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
         existing.poster ||
         existing.thumbnail ||
         "";
-      const episodes = pickEpisodes(item, existing);
+      const episodes = normalizeEpisodesPrices(
+        pickEpisodes(item, existing),
+        mergedPrice,
+        mergedLink
+      );
 
       map.set(key, {
         ...existing,
         ...item,
-        ...(mergedPrice !== undefined ? { price: mergedPrice } : {}),
+        access,
+        currency: "TZS",
+        ...(mergedPrice !== undefined
+          ? { price: mergedPrice, priceFormatted: formatPriceTzs(mergedPrice) }
+          : {}),
+        ...(access === "VIP" ? { paymentLink: mergedLink } : {}),
         ...(videoUrl ? { videoUrl, video_url: videoUrl } : {}),
         ...(teaserUrl ? { teaserUrl, teaser_url: teaserUrl } : {}),
         ...(poster ? { poster, thumbnail: poster } : {}),
@@ -339,9 +409,20 @@ export async function POST(req: Request) {
       const current = await loadPosts(backend);
       const targetId = normalizeId(body.id);
       const cleanPrice = normalizePriceField(body.price);
+      const access = body.access === "VIP" ? "VIP" : "Free";
       const record: Record<string, unknown> = {
         ...body,
-        ...(cleanPrice !== undefined ? { price: cleanPrice } : {}),
+        access,
+        currency: "TZS",
+        ...(cleanPrice !== undefined
+          ? { price: cleanPrice, priceFormatted: formatPriceTzs(cleanPrice) }
+          : {}),
+        ...(access === "VIP"
+          ? {
+              paymentLink:
+                String(body.paymentLink ?? "").trim() || "palmpesa:auto",
+            }
+          : {}),
         id: String(body.id ?? `post_${Date.now()}`).trim(),
       };
 
