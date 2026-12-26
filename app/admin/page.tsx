@@ -109,7 +109,7 @@ const DEFAULT_PALMPESA: PalmPesaSettings = {
   enabled: true,
   providerName: "Palm Pesa TZ",
   userRef: "USR-66CF30673886",
-  apiKey: "FaKQqhMXN9j3yp59PWTtInnIcSrXb6iO0oGS1Trf97fcVnxZJLNr1eRbcTuV",
+  apiKey: "",
   callbackUrl: "https://moviekitonga.com/api/payments/webhook",
   defaultVipPrice: "TZS 2,000",
   autoUseForVip: true,
@@ -120,8 +120,8 @@ const DEFAULT_SETTINGS: SiteSettings = {
   tagline: "Filamu, Season, Simulizi & Cartoon",
   siteLogo: "",
   language: "sw",
-  domainName: "",
-  hostingProvider: "",
+  domainName: "moviekitonga.com",
+  hostingProvider: "Cloudflare Workers & Pages",
   hostingNotes: "",
   adsenseEnabled: false,
   adsensePublisherId: "",
@@ -133,7 +133,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
 
 function maskSecret(val: string): string {
   const clean = (val || "").trim();
-  if (!clean) return "—";
+  if (!clean) return "Imefichwa / Iko kwenye Cloudflare Env";
   if (clean.length <= 8) return "••••••••";
   return `${clean.slice(0, 4)}••••••••${clean.slice(-4)}`;
 }
@@ -418,7 +418,14 @@ function loadSettings(): SiteSettings {
 function saveSettings(settings: SiteSettings) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    const safeToStore: SiteSettings = {
+      ...settings,
+      palmpesa: {
+        ...settings.palmpesa,
+        apiKey: "",
+      },
+    };
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(safeToStore));
   } catch {}
 }
 
@@ -672,7 +679,7 @@ export default function AdminPage() {
       palmpesa: {
         ...settings.palmpesa,
         userRef: settings.palmpesa.userRef.trim() || "USR-66CF30673886",
-        apiKey: settings.palmpesa.apiKey.trim(),
+        apiKey: "",
         callbackUrl:
           settings.palmpesa.callbackUrl.trim() ||
           "https://moviekitonga.com/api/payments/webhook",
@@ -684,8 +691,8 @@ export default function AdminPage() {
     saveSettings(cleaned);
     setNotice(
       isEn
-        ? "PalmPesa settings saved! VIP posts now only need a price."
-        : "Mipangilio ya PalmPesa imehifadhiwa! Machapisho ya VIP sasa yanahitaji bei tu."
+        ? "PalmPesa settings saved! Keep PALMPESA_API_KEY in Cloudflare env."
+        : "Mipangilio ya PalmPesa imehifadhiwa! Hakikisha PALMPESA_API_KEY ipo kwenye Cloudflare env."
     );
   };
 
@@ -1056,7 +1063,9 @@ export default function AdminPage() {
           paymentLink:
             epAccess === "VIP"
               ? epRawLink ||
-                (settings.palmpesa.autoUseForVip ? "palmpesa:auto" : cleanPaymentLink)
+                (settings.palmpesa.autoUseForVip
+                  ? "palmpesa:auto"
+                  : cleanPaymentLink)
               : "",
           packName: epAccess === "VIP" ? (ep.packName || "").trim() : "",
         };
@@ -1442,8 +1451,8 @@ export default function AdminPage() {
                   </h2>
                   <p className="text-xs text-zinc-400">
                     {isEn
-                      ? "Key is pre-configured. VIP posts auto-route through /api/payments/initiate."
-                      : "Key tayari imewekwa. Ukifungua VPN au kwenda live, VIP posts zinatumia bei tu na kuanzisha malipo kiotomatiki."}
+                      ? "VIP posts auto-route through /api/payments/initiate using Cloudflare env secrets."
+                      : "VIP posts zinatumia /api/payments/initiate na siri za PALMPESA_API_KEY kwenye Cloudflare env."}
                   </p>
                 </div>
 
@@ -1505,14 +1514,14 @@ export default function AdminPage() {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-semibold text-zinc-300">
-                    PalmPesa API Key
+                    PalmPesa API Key (Server Env)
                   </label>
                   <button
                     type="button"
                     onClick={() => setShowApiKey((s) => !s)}
                     className="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer"
                   >
-                    {showApiKey ? "Ficha Key" : "Onyesha Key"}
+                    {showApiKey ? "Ficha Hali" : "Onyesha Hali"}
                   </button>
                 </div>
                 <input
@@ -1524,12 +1533,13 @@ export default function AdminPage() {
                       palmpesa: { ...prev.palmpesa, apiKey: e.target.value },
                     }))
                   }
+                  placeholder="Weka kwenye Cloudflare env (PALMPESA_API_KEY)"
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-mono text-white focus:border-emerald-500 focus:outline-none"
                 />
                 <p className="mt-1 text-[10px] text-zinc-400">
-                  Preview: {maskSecret(settings.palmpesa.apiKey)} ·{" "}
+                  Status: {maskSecret(settings.palmpesa.apiKey)} ·{" "}
                   <span className="text-amber-300">
-                    Kwa usalama wa live, weka pia PALMPESA_API_KEY kwenye Cloudflare env.
+                    Haihifadhiwi kwenye localStorage kwa usalama.
                   </span>
                 </p>
               </div>
@@ -1742,7 +1752,7 @@ export default function AdminPage() {
                           domainName: e.target.value,
                         }))
                       }
-                      placeholder="mfano: moviekitonga.co.tz au moviekitonga.com"
+                      placeholder="moviekitonga.com"
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
@@ -1760,7 +1770,7 @@ export default function AdminPage() {
                           hostingProvider: e.target.value,
                         }))
                       }
-                      placeholder="mfano: Cloudflare, VPS, Truehost..."
+                      placeholder="Cloudflare Workers & Pages"
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                     />
                   </div>
@@ -1781,11 +1791,7 @@ export default function AdminPage() {
                         hostingNotes: e.target.value,
                       }))
                     }
-                    placeholder={
-                      isEn
-                        ? "A record / CNAME / SSL notes..."
-                        : "Kumbukumbu za A record, CNAME, SSL au server..."
-                    }
+                    placeholder="Kumbukumbu za A record, CNAME, SSL au server..."
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
