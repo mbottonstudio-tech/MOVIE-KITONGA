@@ -170,6 +170,17 @@ export async function POST(req: NextRequest) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
 
+  const payload = {
+    user_ref: userRef,
+    transaction_id: transactionId,
+    amount,
+    currency: "TZS",
+    payer_phone: phone,
+    phone,
+    callback_url: callbackUrl,
+    metadata: { postId, episodeId, planType, planDays, userRef },
+  };
+
   let res: Response;
   try {
     res = await fetch(PALMPESA_ENDPOINT, {
@@ -179,15 +190,7 @@ export async function POST(req: NextRequest) {
         Authorization: `Bearer ${apiKey}`,
         ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
       },
-      body: JSON.stringify({
-        user_ref: userRef,
-        transaction_id: transactionId,
-        amount,
-        currency: "TZS",
-        payer_phone: phone,
-        callback_url: callbackUrl,
-        metadata: { postId, episodeId, planType, planDays, userRef },
-      }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
   } catch (err) {
@@ -204,15 +207,41 @@ export async function POST(req: NextRequest) {
     clearTimeout(timer);
   }
 
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const rawText = await res.text().catch(() => "");
+  let data: Record<string, unknown> = {};
+  try {
+    data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+  } catch {
+    data = { rawText };
+  }
+
   const nested =
     data?.data && typeof data.data === "object"
       ? (data.data as Record<string, unknown>)
       : undefined;
 
-  if (!res.ok) {
+  console.log(
+    "PALMPESA_INITIATE",
+    JSON.stringify({ status: res.status, ok: res.ok, data })
+  );
+
+  const explicitFailure =
+    data?.success === false ||
+    data?.ok === false ||
+    String(data?.status || "").toLowerCase() === "error" ||
+    String(data?.status || "").toLowerCase() === "failed";
+
+  if (!res.ok || explicitFailure) {
     return NextResponse.json(
-      { ok: false, error: "PalmPesa error", status: res.status, details: data },
+      {
+        ok: false,
+        error:
+          pickString(data, ["message", "error"]) ||
+          pickString(nested, ["message", "error"]) ||
+          "PalmPesa rejected payment",
+        status: res.status,
+        details: data,
+      },
       { status: 502 }
     );
   }
@@ -223,8 +252,8 @@ export async function POST(req: NextRequest) {
     transactionId;
 
   const checkoutUrl =
-    pickString(data, ["checkout_url", "payment_url", "url"]) ||
-    pickString(nested, ["checkout_url", "payment_url", "url"]);
+    pickString(data, ["checkout_url", "payment_url", "checkoutUrl", "url"]) ||
+    pickString(nested, ["checkout_url", "payment_url", "checkoutUrl", "url"]);
 
   const orderRecord = JSON.stringify({
     orderId,
@@ -257,5 +286,6 @@ export async function POST(req: NextRequest) {
     amount,
     currency: "TZS",
     checkoutUrl,
+    palmPesa: data,
   });
 }
