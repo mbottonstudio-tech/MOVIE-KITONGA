@@ -25,6 +25,7 @@ type OrderRecord = {
   currency?: string;
   phone?: string;
   status?: string;
+  videoUrl?: string;
 };
 
 type WebhookPayload = {
@@ -87,6 +88,13 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
+function parseAmount(raw: unknown): number {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? "").replace(/[^0-9.]/g, "");
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
 function extractSecret(req: NextRequest): string {
   const urlSecret = String(req.nextUrl.searchParams.get("secret") || "").trim();
   if (urlSecret) return urlSecret;
@@ -106,14 +114,14 @@ function extractSecret(req: NextRequest): string {
 }
 
 async function verifyWithPalmPesa(
-  orderId: string,
+  lookupId: string,
   apiKey: string,
   statusBase: string
 ): Promise<{ verified: boolean; status?: string }> {
-  if (!apiKey || !orderId) return { verified: false };
+  if (!apiKey || !lookupId) return { verified: false };
   try {
     const res = await fetch(
-      `${statusBase.replace(/\/+$/, "")}/${encodeURIComponent(orderId)}`,
+      `${statusBase.replace(/\/+$/, "")}/${encodeURIComponent(lookupId)}`,
       {
         method: "GET",
         headers: {
@@ -144,6 +152,10 @@ async function verifyWithPalmPesa(
   } catch {
     return { verified: false };
   }
+}
+
+function isPaidStatus(status: string): boolean {
+  return status === "PAID" || status === "COMPLETED" || status === "SUCCESS";
 }
 
 export async function GET() {
@@ -182,10 +194,12 @@ export async function POST(req: NextRequest) {
       ""
   ).trim();
 
-  const status = String(body.status || nested.status || "").toUpperCase();
-  const eventId = String(
-    body.event_id || body.transaction_id || nested.transaction_id || ""
+  const txId = String(
+    body.transaction_id || nested.transaction_id || ""
   ).trim();
+
+  const rawStatus = String(body.status || nested.status || "").toUpperCase();
+  const eventId = String(body.event_id || txId || orderId || "").trim();
 
   if (!orderId) {
     return NextResponse.json(
@@ -198,6 +212,7 @@ export async function POST(req: NextRequest) {
   const secret = extractSecret(req);
   const secretMatches = Boolean(expectedSecret && secret === expectedSecret);
 
+  // Ikiwa secret imetumwa lakini si sahihi, kataa
   if (secret && expectedSecret && !secretMatches) {
     console.warn("[webhook] Invalid webhook secret", { orderId });
     return NextResponse.json(
@@ -208,65 +223,56 @@ export async function POST(req: NextRequest) {
 
   const existingOrderRaw =
     (await kv.get(`MK_ORDER:${orderId}`)) ||
-    (body.transaction_id
-      ? await kv.get(`MK_ORDER:${body.transaction_id}`)
-      : null);
+    (txId ? await kv.get(`MK_ORDER:${txId}`) : null);
 
-  const existingOrder: OrderRecord | null = existingOrderRaw
-    ? (JSON.parse(existingOrderRaw) as OrderRecord)
-    : null;
+  let existingOrder: OrderRecord | null = null;
+  if (existingOrderRaw) {
+    try {
+      existingOrder = JSON.parse(existingOrderRaw) as OrderRecord;
+    } catch {
+      existingOrder = null;
+    }
+  }
 
   const apiKey = String(env.PALMPESA_API_KEY || "").trim();
   const statusBase = String(
     env.PALMPESA_STATUS_ENDPOINT || DEFAULT_STATUS_BASE
   ).trim();
 
-  let remoteCheck: { verified: boolean; status?: string } = {
-    verified: false,
-    status: "",
-  };
-
-  if (!secretMatches && existingOrder) {
-    remoteCheck = await verifyWithPalmPesa(orderId, apiKey, statusBase);
+  let remoteCheck = { verified: false, status: "" };
+  if (!secretMatches && !isPaidStatus(rawStatus)) {
+    const lookupId = existingOrder?.transactionId || txId || orderId;
+    remoteCheck = await verifyWithPalmPesa(lookupId, apiKey, statusBase);
   }
 
-  const effectiveStatus = remoteCheck.verified ? "PAID" : status;
+  const effectiveStatus = remoteCheck.verified ? "PAID" : rawStatus;
 
-  if (
-    effectiveStatus !== "PAID" &&
-    effectiveStatus !== "COMPLETED" &&
-    effectiveStatus !== "SUCCESS"
-  ) {
+  if (!isPaidStatus(effectiveStatus)) {
     return NextResponse.json({
       ok: true,
       ignored: true,
       orderId,
-      status: effectiveStatus,
+      status: effectiveStatus || "PENDING",
     });
   }
 
   if (eventId) {
-    const seen = await kv.get(`MK_EVT:${eventId}:${effectiveStatus}`);
+    const evtKey = `MK_EVT:${eventId}:${effectiveStatus}`;
+    const seen = await kv.get(evtKey);
     if (seen) {
       return NextResponse.json({ ok: true, duplicate: true, orderId });
     }
-    await kv.put(`MK_EVT:${eventId}:${effectiveStatus}`, "1", {
-      expirationTtl: EVENT_TTL_SECONDS,
-    });
+    await kv.put(evtKey, "1", { expirationTtl: EVENT_TTL_SECONDS });
   }
 
-  if (!existingOrder) {
-    console.warn("[webhook] MK_ORDER not found for orderId:", orderId);
-  }
-
-  const incomingAmount = Number(
+  const incomingAmount = parseAmount(
     body.amount ?? nested.amount ?? existingOrder?.amount ?? 0
   );
   if (
     existingOrder &&
     existingOrder.amount > 0 &&
     incomingAmount > 0 &&
-    incomingAmount !== existingOrder.amount
+    Math.abs(incomingAmount - existingOrder.amount) > 1
   ) {
     return NextResponse.json(
       {
@@ -298,8 +304,11 @@ export async function POST(req: NextRequest) {
     ? String(body.movieId)
     : existingOrder?.movieId || existingOrder?.postId;
 
+  const canonicalOrderId = existingOrder?.orderId || orderId;
+
   const record = {
-    orderId,
+    orderId: canonicalOrderId,
+    transactionId: txId || existingOrder?.transactionId || undefined,
     status: "PAID",
     amount: incomingAmount || existingOrder?.amount || 0,
     phone: phone || undefined,
@@ -307,28 +316,43 @@ export async function POST(req: NextRequest) {
     movieIds: Array.isArray(body.movieIds)
       ? body.movieIds.map(String)
       : existingOrder?.movieIds,
+    videoUrl: existingOrder?.videoUrl,
     planType: planKey,
     paidAt: now,
   };
 
-  await kv.put(`MK_PAID:${orderId}`, JSON.stringify(record), {
-    expirationTtl: PAID_TTL_SECONDS,
-  });
+  // Hifadhi MK_PAID chini ya keys zote zinazoweza kuulizwa na /api/payments/status
+  const paidKeys = Array.from(
+    new Set(
+      [orderId, canonicalOrderId, txId, existingOrder?.transactionId]
+        .filter((k): k is string => Boolean(k && k.trim()))
+        .map((k) => `MK_PAID:${k.trim()}`)
+    )
+  );
+
+  await Promise.all(
+    paidKeys.map((key) =>
+      kv.put(key, JSON.stringify(record), { expirationTtl: PAID_TTL_SECONDS })
+    )
+  );
 
   if (existingOrder) {
-    const canonicalOrderId = existingOrder.orderId || orderId;
-    await kv.put(
-      `MK_ORDER:${canonicalOrderId}`,
-      JSON.stringify({ ...existingOrder, status: "PAID", paidAt: now }),
-      { expirationTtl: PAID_TTL_SECONDS }
+    const orderKeys = Array.from(
+      new Set(
+        [canonicalOrderId, orderId, txId, existingOrder.transactionId]
+          .filter((k): k is string => Boolean(k && k.trim()))
+          .map((k) => `MK_ORDER:${k.trim()}`)
+      )
     );
-    if (existingOrder.transactionId) {
-      await kv.put(
-        `MK_ORDER:${existingOrder.transactionId}`,
-        JSON.stringify({ ...existingOrder, status: "PAID", paidAt: now }),
-        { expirationTtl: PAID_TTL_SECONDS }
-      );
-    }
+    await Promise.all(
+      orderKeys.map((key) =>
+        kv.put(
+          key,
+          JSON.stringify({ ...existingOrder, status: "PAID", paidAt: now }),
+          { expirationTtl: PAID_TTL_SECONDS }
+        )
+      )
+    );
   }
 
   if (phone && planDays > 0) {
@@ -340,7 +364,7 @@ export async function POST(req: NextRequest) {
         phone,
         planType: planKey,
         planDays,
-        orderId,
+        orderId: canonicalOrderId,
         activatedAt: now,
         expiresAt,
       }),
@@ -348,5 +372,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  return NextResponse.json({ ok: true, orderId, status: "PAID" });
+  return NextResponse.json({
+    ok: true,
+    orderId: canonicalOrderId,
+    status: "PAID",
+  });
 }
