@@ -297,18 +297,21 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
 async function loadPosts(
   backend: StorageBackend
 ): Promise<Record<string, unknown>[]> {
-  if (backend.storage === "kv") {
-    const saved = await backend.kv.get<unknown>(POSTS_KV_KEY, "json");
-    return saved ? dedupePosts(extractPosts(saved)) : [];
-  }
+  try {
+    if (backend.storage === "kv") {
+      const saved = await backend.kv.get<unknown>(POSTS_KV_KEY, "json");
+      return saved ? dedupePosts(extractPosts(saved)) : [];
+    }
 
-  if (backend.storage === "r2") {
-    const obj = await backend.r2.get(POSTS_R2_KEY);
-    if (!obj) return [];
-    const saved = await obj.json();
-    return dedupePosts(extractPosts(saved));
+    if (backend.storage === "r2") {
+      const obj = await backend.r2.get(POSTS_R2_KEY);
+      if (!obj) return [];
+      const saved = await obj.json();
+      return dedupePosts(extractPosts(saved));
+    }
+  } catch (err) {
+    console.error("[posts] loadPosts failed:", err);
   }
-
   return [];
 }
 
@@ -366,6 +369,7 @@ export async function GET() {
         persistent: false,
         error: "Failed to load posts",
         posts: [],
+        movies: [],
       },
       { status: 500, headers: NO_STORE_HEADERS }
     );
@@ -382,11 +386,21 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json()) as Record<string, unknown>;
+    const body = (await req.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    if (!body || typeof body !== "object") {
+      return NextResponse.json(
+        { ok: false, error: "Invalid JSON payload" },
+        { status: 400, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const bulkList = extractPosts(body);
 
-    if (Array.isArray(body?.posts) || Array.isArray(body?.movies)) {
-      if (bulkList.length === 0 && body?.allowEmpty !== true) {
+    if (Array.isArray(body.posts) || Array.isArray(body.movies)) {
+      if (bulkList.length === 0 && body.allowEmpty !== true) {
         const existing = await loadPosts(backend);
         return NextResponse.json(
           {
@@ -394,6 +408,7 @@ export async function POST(req: Request) {
             persistent: true,
             storage: backend.storage,
             posts: existing,
+            movies: existing,
             total: existing.length,
             ignoredEmptyOverwrite: true,
           },
@@ -409,13 +424,14 @@ export async function POST(req: Request) {
           persistent: true,
           storage: backend.storage,
           posts: nextList,
+          movies: nextList,
           total: nextList.length,
         },
         { headers: NO_STORE_HEADERS }
       );
     }
 
-    if (body && typeof body === "object" && (body.title || body.id)) {
+    if (body.title || body.id) {
       const current = await loadPosts(backend);
       const targetId = normalizeId(body.id);
       const idx = targetId
@@ -467,6 +483,7 @@ export async function POST(req: Request) {
           storage: backend.storage,
           post: record,
           posts: deduped,
+          movies: deduped,
           total: deduped.length,
         },
         { headers: NO_STORE_HEADERS }
@@ -514,6 +531,7 @@ export async function DELETE(req: Request) {
         persistent: true,
         storage: backend.storage,
         posts: filtered,
+        movies: filtered,
         total: filtered.length,
       },
       { headers: NO_STORE_HEADERS }
