@@ -185,6 +185,8 @@ export async function POST(req: NextRequest) {
       ? data.checkout_url
       : typeof data?.payment_url === "string"
       ? data.payment_url
+      : typeof data?.url === "string"
+      ? data.url
       : undefined;
 
   await kv.put(
