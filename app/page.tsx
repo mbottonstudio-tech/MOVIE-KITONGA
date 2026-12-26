@@ -84,6 +84,7 @@ type PendingPaymentOrder = {
   amount: number;
   planType?: VipPlanType;
   planDays?: number;
+  checkoutUrl?: string;
   updatedAt: number;
 };
 
@@ -1026,7 +1027,6 @@ export default function HomePage() {
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
-  // VIP Pass + Single Movie checkout modal state
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutMovie, setCheckoutMovie] = useState<MovieItem | null>(null);
   const [checkoutPlan, setCheckoutPlan] = useState<VipPlanType>("WEEK");
@@ -1035,6 +1035,7 @@ export default function HomePage() {
   );
   const [checkoutPhone, setCheckoutPhone] = useState("");
   const [checkoutOrderId, setCheckoutOrderId] = useState("");
+  const [checkoutUrl, setCheckoutUrl] = useState("");
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutStatus, setCheckoutStatus] = useState("");
   const [checkoutError, setCheckoutError] = useState("");
@@ -1045,9 +1046,6 @@ export default function HomePage() {
   const loadedSourceRef = useRef<string>("");
   const isFetchingMoviesRef = useRef<boolean>(false);
   const countedViewIdsRef = useRef<Set<string>>(new Set());
-  const likedIdsRef = useRef<string[]>([]);
-  const verifyPollRef = useRef<number | null>(null);
-  const verifyTimeoutRef = useRef<number | null>(null);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
     FALLBACK_QUALITY_BUTTONS
@@ -1098,20 +1096,8 @@ export default function HomePage() {
   );
 
   const stopPaymentVerification = useCallback(() => {
-    if (verifyPollRef.current !== null && typeof window !== "undefined") {
-      window.clearInterval(verifyPollRef.current);
-      verifyPollRef.current = null;
-    }
-    if (verifyTimeoutRef.current !== null && typeof window !== "undefined") {
-      window.clearTimeout(verifyTimeoutRef.current);
-      verifyTimeoutRef.current = null;
-    }
     setVerifyingMovieId("");
   }, []);
-
-  useEffect(() => {
-    likedIdsRef.current = likedIds;
-  }, [likedIds]);
 
   useEffect(() => {
     return () => {
@@ -1541,6 +1527,7 @@ export default function HomePage() {
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
       setCheckoutModalOpen(false);
+      setCheckoutUrl("");
       setPaymentNotice(
         planType === "MONTH"
           ? isEn
@@ -1609,8 +1596,7 @@ export default function HomePage() {
 
     const tick = async () => {
       if (stopped) return;
-      const days =
-        checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days;
+      const days = checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days;
       const done = await verifyOrderStatusOnce(
         checkoutMovie,
         checkoutOrderId,
@@ -1632,8 +1618,8 @@ export default function HomePage() {
       setCheckoutSubmitting(false);
       setCheckoutError(
         isEn
-          ? "Waiting timed out. If you paid, tap Check Now."
-          : "Muda umeisha. Kama umelipa, bonyeza Kagua Sasa."
+          ? "Waiting timed out. If you paid, tap Check Now or Retry."
+          : "Muda umeisha. Kama umelipa, bonyeza Kagua Sasa au Jaribu Tena."
       );
     }, PAYMENT_POLL_MAX_MS);
 
@@ -1755,6 +1741,7 @@ export default function HomePage() {
     movie: MovieItem,
     defaultPlan: VipPlanType = "WEEK"
   ) => {
+    const existingOrder = paymentOrders[String(movie.id)];
     setCheckoutMovie(movie);
     setCheckoutPlan(defaultPlan);
     if (defaultPlan !== "MOVIE") {
@@ -1762,6 +1749,7 @@ export default function HomePage() {
       if (found) setSelectedPassPlan(found);
     }
     setCheckoutOrderId("");
+    setCheckoutUrl(existingOrder?.checkoutUrl || "");
     setCheckoutStatus("");
     setCheckoutError("");
     setCheckoutSubmitting(false);
@@ -1773,6 +1761,7 @@ export default function HomePage() {
     if (!checkoutMovie) return;
     setCheckoutError("");
     setCheckoutStatus("");
+    setCheckoutUrl("");
 
     const normalizedPhone = normalizePhoneTz(checkoutPhone);
     if (!/^255\d{9}$/.test(normalizedPhone)) {
@@ -1813,6 +1802,7 @@ export default function HomePage() {
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         orderId?: string;
+        checkoutUrl?: string;
         error?: string;
       };
 
@@ -1829,6 +1819,7 @@ export default function HomePage() {
         return;
       }
 
+      const nextCheckoutUrl = String(data?.checkoutUrl || "").trim();
       const idStr = String(checkoutMovie.id);
       const order: PendingPaymentOrder = {
         orderId: String(data.orderId),
@@ -1836,6 +1827,7 @@ export default function HomePage() {
         amount,
         planType: checkoutPlan,
         planDays,
+        checkoutUrl: nextCheckoutUrl || undefined,
         updatedAt: Date.now(),
       };
 
@@ -1845,9 +1837,14 @@ export default function HomePage() {
         return next;
       });
 
+      setCheckoutUrl(nextCheckoutUrl);
       setCheckoutOrderId(String(data.orderId));
       setCheckoutStatus(
-        isEn
+        nextCheckoutUrl
+          ? isEn
+            ? "Request created! Enter PIN on phone or open the payment link below."
+            : "Ombi limeundwa! Weka PIN kwenye simu au fungua link ya malipo hapa chini."
+          : isEn
           ? "Prompt sent! Enter your PIN to unlock across up to 2 devices."
           : "Ombi limetumwa! Weka PIN yako kufungua kwenye vifaa 2."
       );
@@ -2957,7 +2954,10 @@ export default function HomePage() {
                 >
                   <div className="space-y-0.5 min-w-0">
                     <p className="text-xs font-black text-amber-400">
-                      ✦ {isEn ? "VIP Passes & Single Movie" : "Vifurushi vya VIP & Filamu Hii"}
+                      ✦{" "}
+                      {isEn
+                        ? "VIP Passes & Single Movie"
+                        : "Vifurushi vya VIP & Filamu Hii"}
                     </p>
                     <p className="text-[11px]">
                       {isEn
@@ -3360,7 +3360,6 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* VIP Pass (Day / Week / Month) & Single Title Checkout Modal */}
       {checkoutModalOpen && checkoutMovie && (
         <div
           role="dialog"
@@ -3472,9 +3471,31 @@ export default function HomePage() {
               )}
 
               {checkoutError && (
-                <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                  {checkoutError}
-                </p>
+                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 flex items-center justify-between gap-2">
+                  <span>{checkoutError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckoutError("");
+                      setCheckoutOrderId("");
+                      setCheckoutSubmitting(false);
+                    }}
+                    className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] font-bold text-red-200 hover:bg-red-500/20 cursor-pointer shrink-0"
+                  >
+                    {isEn ? "Retry" : "Jaribu Tena"}
+                  </button>
+                </div>
+              )}
+
+              {checkoutUrl && (
+                <a
+                  href={checkoutUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2.5 text-center text-xs font-black text-amber-300 hover:bg-amber-500/25 transition"
+                >
+                  {isEn ? "Open Payment Link ↗" : "Fungua Link ya Malipo ↗"}
+                </a>
               )}
 
               <div className="flex items-center gap-2">
