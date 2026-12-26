@@ -2,12 +2,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+type EpisodeAccess = "Free" | "VIP";
+
 type EpisodeItem = {
   id: string;
   title: string;
   url: string;
-  access?: "Free" | "VIP";
-  price?: string;
+  access: EpisodeAccess;
+  price: string;
 };
 
 type MovieItem = {
@@ -49,16 +51,8 @@ type SiteSettings = {
   customAds: CustomAdItem[];
 };
 
-type MajiraSmoke = {
-  primarySmoke: string;
-  midSmoke: string;
-};
-
-type MathChallenge = {
-  prompt: string;
-  answer: number;
-};
-
+type MajiraSmoke = { primarySmoke: string; midSmoke: string };
+type MathChallenge = { prompt: string; answer: number };
 type CommunityQuestion = {
   questionSw: string;
   questionEn: string;
@@ -67,35 +61,21 @@ type CommunityQuestion = {
   wrongSw: string;
   wrongEn: string;
 };
-
 type PendingPaymentOrder = {
   orderId: string;
   customerRef: string;
   amount: number;
   updatedAt: number;
 };
-
 type MemberAccount = {
   identifier: string;
   memberKey: string;
   paidIds: string[];
   updatedAt: number;
 };
-
 type LegalModalType = "PRIVACY" | "TERMS" | "HELP" | null;
-
-type QualityOption = {
-  level: number;
-  label: string;
-  height?: number;
-};
-
-type EngagementRecord = {
-  views: number;
-  likes: number;
-  liked: boolean;
-};
-
+type QualityOption = { level: number; label: string; height?: number };
+type EngagementRecord = { views: number; likes: number; liked: boolean };
 type RemoteStatEntry = {
   realViews?: number;
   realLikes?: number;
@@ -106,14 +86,12 @@ type RemoteStatEntry = {
   views?: number;
   likes?: number;
 };
-
 type EngagementAction = "real_view" | "real_like" | "real_unlike";
 
 interface HlsLevel {
   height?: number;
   bitrate?: number;
 }
-
 interface HlsInstance {
   loadSource: (url: string) => void;
   attachMedia: (video: HTMLVideoElement) => void;
@@ -127,13 +105,11 @@ interface HlsInstance {
   loadLevel: number;
   autoLevelCapping: number;
 }
-
 interface HlsConstructor {
   isSupported: () => boolean;
   Events: { MANIFEST_PARSED: string };
   new (config?: Record<string, unknown>): HlsInstance;
 }
-
 declare global {
   interface Window {
     Hls?: HlsConstructor;
@@ -141,7 +117,6 @@ declare global {
 }
 
 const HOSTING_POSTS_ENDPOINTS = ["/api/posts"];
-
 const POSTS_CACHE_STORAGE_KEY = "movie_kitonga_posts_cache_v1";
 const ADMIN_POSTS_STORAGE_KEYS = [
   "movie_kitonga_posts_v1",
@@ -158,15 +133,12 @@ const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const DEVICE_ID_KEY = "movie_kitonga_device_id_v1";
 const DEVICE_TOKEN_KEY = "movie_kitonga_device_token_v1";
-
 const SYNC_INTERVAL_MS = 60_000;
 const PAYMENT_POLL_INTERVAL_MS = 4_000;
 const PAYMENT_POLL_MAX_MS = 60_000;
-
 const DEFAULT_LOGO_PATH = "/logo.png";
 const SUPPORT_EMAIL = "info@moviekitonga.com";
-const R2_PUBLIC_BASE =
-  "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
+const R2_PUBLIC_BASE = "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
 
 const FALLBACK_QUALITY_BUTTONS: QualityOption[] = [
   { level: -1, label: "Auto" },
@@ -194,8 +166,7 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
   {
     questionSw:
       "3. Kwa nini ulinzi wa umri umewekwa kwenye maudhui ya Wakubwa 18+ katika jamii yetu?",
-    questionEn:
-      "3. Why is age protection placed on 18+ content in our community?",
+    questionEn: "3. Why is age protection placed on 18+ content in our community?",
     rightSw: "Kulinda watoto na kuheshimu maadili mema ya jamii.",
     rightEn: "To protect children and uphold good community values.",
     wrongSw: "Kuwazuia watu wazima wote wasiweze kutumia tovuti.",
@@ -204,10 +175,8 @@ const COMMUNITY_QUESTIONS: CommunityQuestion[] = [
   {
     questionSw:
       "3. Tunapotumia maswali ya umri na hesabu kwenye Wakubwa 18+, lengo letu ni lipi?",
-    questionEn:
-      "3. When we use age and math questions on 18+ content, what is our goal?",
-    rightSw:
-      "Kuhakikisha anayeingia ni mtu mzima (18+) mwenye utimamu wa akili.",
+    questionEn: "3. When we use age and math questions on 18+ content, what is our goal?",
+    rightSw: "Kuhakikisha anayeingia ni mtu mzima (18+) mwenye utimamu wa akili.",
     rightEn: "To confirm the viewer is an adult (18+) with clear judgment.",
     wrongSw: "Kufanya mchezo usio na maana yoyote.",
     wrongEn: "To make a game with no purpose.",
@@ -315,9 +284,7 @@ async function fetchRemoteStatsMap(): Promise<Record<string, RemoteStatEntry>> {
   try {
     const res = await fetch("/api/views", { cache: "no-store" });
     if (!res.ok) return {};
-    const data = (await res.json()) as {
-      stats?: Record<string, RemoteStatEntry>;
-    };
+    const data = (await res.json()) as { stats?: Record<string, RemoteStatEntry> };
     if (!data?.stats || typeof data.stats !== "object") return {};
     const normalized: Record<string, RemoteStatEntry> = {};
     for (const [k, v] of Object.entries(data.stats)) {
@@ -364,9 +331,7 @@ function formatShortCount(num: number): string {
 
 function readEngagementStorage(movie: MovieItem): EngagementRecord {
   const idStr = String(movie.id);
-  if (typeof window === "undefined") {
-    return { views: 0, likes: 0, liked: false };
-  }
+  if (typeof window === "undefined") return { views: 0, likes: 0, liked: false };
   try {
     const raw = localStorage.getItem(`movie_kitonga_engagement_${idStr}`);
     if (!raw) return { views: 0, likes: 0, liked: false };
@@ -436,46 +401,22 @@ function formatCategoryLabel(cat: string | undefined, isEn: boolean): string {
 function getMajiraSmoke(hour: number, isDark: boolean): MajiraSmoke {
   if (hour >= 5 && hour < 12) {
     return isDark
-      ? {
-          primarySmoke: "rgba(228, 228, 231, 0.22)",
-          midSmoke: "rgba(212, 212, 216, 0.14)",
-        }
-      : {
-          primarySmoke: "rgba(180, 140, 80, 0.20)",
-          midSmoke: "rgba(161, 136, 102, 0.12)",
-        };
+      ? { primarySmoke: "rgba(228, 228, 231, 0.22)", midSmoke: "rgba(212, 212, 216, 0.14)" }
+      : { primarySmoke: "rgba(180, 140, 80, 0.20)", midSmoke: "rgba(161, 136, 102, 0.12)" };
   }
   if (hour >= 12 && hour < 17) {
     return isDark
-      ? {
-          primarySmoke: "rgba(245, 158, 11, 0.22)",
-          midSmoke: "rgba(217, 119, 6, 0.14)",
-        }
-      : {
-          primarySmoke: "rgba(180, 120, 45, 0.20)",
-          midSmoke: "rgba(150, 115, 70, 0.12)",
-        };
+      ? { primarySmoke: "rgba(245, 158, 11, 0.22)", midSmoke: "rgba(217, 119, 6, 0.14)" }
+      : { primarySmoke: "rgba(180, 120, 45, 0.20)", midSmoke: "rgba(150, 115, 70, 0.12)" };
   }
   if (hour >= 17 && hour < 20) {
     return isDark
-      ? {
-          primarySmoke: "rgba(234, 88, 12, 0.24)",
-          midSmoke: "rgba(194, 65, 12, 0.15)",
-        }
-      : {
-          primarySmoke: "rgba(194, 95, 45, 0.20)",
-          midSmoke: "rgba(155, 95, 60, 0.12)",
-        };
+      ? { primarySmoke: "rgba(234, 88, 12, 0.24)", midSmoke: "rgba(194, 65, 12, 0.15)" }
+      : { primarySmoke: "rgba(194, 95, 45, 0.20)", midSmoke: "rgba(155, 95, 60, 0.12)" };
   }
   return isDark
-    ? {
-        primarySmoke: "rgba(129, 140, 248, 0.22)",
-        midSmoke: "rgba(99, 102, 241, 0.14)",
-      }
-    : {
-        primarySmoke: "rgba(90, 105, 165, 0.18)",
-        midSmoke: "rgba(110, 120, 155, 0.12)",
-      };
+    ? { primarySmoke: "rgba(129, 140, 248, 0.22)", midSmoke: "rgba(99, 102, 241, 0.14)" }
+    : { primarySmoke: "rgba(90, 105, 165, 0.18)", midSmoke: "rgba(110, 120, 155, 0.12)" };
 }
 
 function extractMovieArray(payload: unknown): Record<string, unknown>[] {
@@ -500,24 +441,24 @@ function extractMovieArray(payload: unknown): Record<string, unknown>[] {
 
 function normalizeEpisodes(rawEpisodes: unknown): EpisodeItem[] {
   if (!Array.isArray(rawEpisodes)) return [];
-  return rawEpisodes
-    .map((ep, idx) => {
-      if (!ep || typeof ep !== "object") return null;
-      const obj = ep as Record<string, unknown>;
-      const url = String(obj.url || obj.videoUrl || obj.video_url || "").trim();
-      if (!url) return null;
-      const rawAccess = String(obj.access || "Free").trim().toLowerCase();
-      const access: "Free" | "VIP" =
-        rawAccess === "vip" || rawAccess === "paid" ? "VIP" : "Free";
-      return {
-        id: String(obj.id || `ep_${idx + 1}`),
-        title: String(obj.title || obj.name || `Episode ${idx + 1}`),
-        url,
-        access,
-        price: String(obj.price || ""),
-      };
-    })
-    .filter((ep): ep is EpisodeItem => Boolean(ep));
+  const result: EpisodeItem[] = [];
+  rawEpisodes.forEach((ep, idx) => {
+    if (!ep || typeof ep !== "object") return;
+    const obj = ep as Record<string, unknown>;
+    const url = String(obj.url || obj.videoUrl || obj.video_url || "").trim();
+    if (!url) return;
+    const rawAccess = String(obj.access || "Free").trim().toLowerCase();
+    const access: EpisodeAccess =
+      rawAccess === "vip" || rawAccess === "paid" ? "VIP" : "Free";
+    result.push({
+      id: String(obj.id || `ep_${idx + 1}`),
+      title: String(obj.title || obj.name || `Episode ${idx + 1}`),
+      url,
+      access,
+      price: String(obj.price || ""),
+    });
+  });
+  return result;
 }
 
 function normalizeMovies(raw: unknown): MovieItem[] {
@@ -528,8 +469,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       return status !== "PRIVATE" && status !== "DRAFT";
     })
     .map((item, idx) => {
-      const rawEps =
-        item.episodes ?? item.episode_list ?? item.season_episodes ?? [];
+      const rawEps = item.episodes ?? item.episode_list ?? item.season_episodes ?? [];
       return {
         id: (item.id as string | number) ?? `movie_${idx + 1}`,
         title: String(item.title || item.name || "Untitled"),
@@ -569,13 +509,9 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     });
 }
 
-function mergeMovieLists(
-  primary: MovieItem[],
-  secondary: MovieItem[]
-): MovieItem[] {
+function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieItem[] {
   const map = new Map<string, MovieItem>();
   const order: string[] = [];
-
   const add = (item: MovieItem) => {
     const idPart = String(item.id || "").trim().toLowerCase();
     const titlePart = String(item.title || "").trim().toLowerCase();
@@ -596,16 +532,12 @@ function mergeMovieLists(
         poster: item.poster || prev.poster,
         description: item.description || prev.description,
         episodes:
-          item.episodes && item.episodes.length > 0
-            ? item.episodes
-            : prev.episodes,
+          item.episodes && item.episodes.length > 0 ? item.episodes : prev.episodes,
       });
     }
   };
-
   for (const item of primary) add(item);
   for (const item of secondary) add(item);
-
   return order.map((k) => map.get(k)!).filter(Boolean);
 }
 
@@ -617,9 +549,7 @@ function loadAdminLocalMovies(): MovieItem[] {
       const raw = localStorage.getItem(key);
       if (!raw) continue;
       const normalized = normalizeMovies(JSON.parse(raw));
-      if (normalized.length > 0) {
-        combined = mergeMovieLists(combined, normalized);
-      }
+      if (normalized.length > 0) combined = mergeMovieLists(combined, normalized);
     } catch {}
   }
   return combined;
@@ -639,8 +569,7 @@ function loadCachedMovies(): MovieItem[] {
 }
 
 function saveCachedMovies(list: MovieItem[]) {
-  if (typeof window === "undefined" || !Array.isArray(list) || list.length === 0)
-    return;
+  if (typeof window === "undefined" || !Array.isArray(list) || list.length === 0) return;
   try {
     localStorage.setItem(POSTS_CACHE_STORAGE_KEY, JSON.stringify(list));
     for (const key of ADMIN_POSTS_STORAGE_KEYS) {
@@ -656,17 +585,13 @@ async function fetchMoviesFromPermanentHost(): Promise<MovieItem[] | null> {
       const res = await fetch(endpoint, { cache: "no-store" });
       if (!res.ok) continue;
       const parsed = normalizeMovies(await res.json());
-      if (parsed.length > 0) {
-        collected = mergeMovieLists(collected, parsed);
-      }
+      if (parsed.length > 0) collected = mergeMovieLists(collected, parsed);
     } catch {}
   }
-
   if (collected.length > 0) {
     saveCachedMovies(collected);
     return collected;
   }
-
   const adminLocal = loadAdminLocalMovies();
   return adminLocal.length > 0 ? adminLocal : null;
 }
@@ -744,9 +669,7 @@ function loadMemberVaults(): Record<string, string[]> {
     const raw = localStorage.getItem(MEMBER_VAULTS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, string[]>)
-      : {};
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
   } catch {
     return {};
   }
@@ -840,21 +763,13 @@ function resolveImageUrl(rawPoster?: string): string {
 function buildMailtoHref(toEmail: string, subject: string, body: string): string {
   const cleanEmail = toEmail.trim();
   if (!cleanEmail) return "";
-  return `mailto:${cleanEmail}?subject=${encodeURIComponent(
-    subject
-  )}&body=${encodeURIComponent(body)}`;
+  return `mailto:${cleanEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
-function buildGmailComposeHref(
-  toEmail: string,
-  subject: string,
-  body: string
-): string {
+function buildGmailComposeHref(toEmail: string, subject: string, body: string): string {
   const cleanEmail = toEmail.trim();
   if (!cleanEmail) return "";
-  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-    cleanEmail
-  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(cleanEmail)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 function bumpRotationStep(add = 1): number {
@@ -874,8 +789,7 @@ function buildQuestionSet(step: number) {
   const sec = Math.floor(Date.now() / 1000);
   const seed = Math.abs(step + sec);
   const math = MATH_QUESTIONS[seed % MATH_QUESTIONS.length];
-  const community =
-    COMMUNITY_QUESTIONS[(seed + step) % COMMUNITY_QUESTIONS.length];
+  const community = COMMUNITY_QUESTIONS[(seed + step) % COMMUNITY_QUESTIONS.length];
   const swapChoices = (seed + step) % 2 === 1;
   return { math, community, swapChoices };
 }
@@ -910,9 +824,7 @@ export default function HomePage() {
   const [darkMode, setDarkMode] = useState(true);
   const [playTick, setPlayTick] = useState(0);
   const [autoPlayRequested, setAutoPlayRequested] = useState(false);
-  const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">(
-    "MAIN"
-  );
+  const [playerMode, setPlayerMode] = useState<"MAIN" | "TEASER" | "EPISODE">("MAIN");
   const [activeEpisode, setActiveEpisode] = useState<EpisodeItem | null>(null);
   const [bannerIndex, setBannerIndex] = useState(0);
   const [emailCopied, setEmailCopied] = useState(false);
@@ -925,12 +837,8 @@ export default function HomePage() {
   const [likesMap, setLikesMap] = useState<Record<string, number>>({});
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
-  const [verifiedStreamUrls, setVerifiedStreamUrls] = useState<
-    Record<string, string>
-  >({});
-  const [paymentOrders, setPaymentOrders] = useState<
-    Record<string, PendingPaymentOrder>
-  >({});
+  const [verifiedStreamUrls, setVerifiedStreamUrls] = useState<Record<string, string>>({});
+  const [paymentOrders, setPaymentOrders] = useState<Record<string, PendingPaymentOrder>>({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
@@ -944,7 +852,7 @@ export default function HomePage() {
   const [draftTitle, setDraftTitle] = useState("");
   const [draftCategory, setDraftCategory] = useState("Season");
   const [draftSeason, setDraftSeason] = useState("Season 1");
-  const [draftAccess, setDraftAccess] = useState<"Free" | "VIP">("VIP");
+  const [draftAccess, setDraftAccess] = useState<EpisodeAccess>("VIP");
   const [draftPrice, setDraftPrice] = useState("1000");
   const [draftPaymentLink, setDraftPaymentLink] = useState("");
   const [draftPoster, setDraftPoster] = useState("");
@@ -966,12 +874,9 @@ export default function HomePage() {
   const verifyPollRef = useRef<number | null>(null);
   const verifyTimeoutRef = useRef<number | null>(null);
 
-  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(
-    FALLBACK_QUALITY_BUTTONS
-  );
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(FALLBACK_QUALITY_BUTTONS);
   const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-1);
-  const [selectedQualityLabel, setSelectedQualityLabel] =
-    useState<string>("Auto");
+  const [selectedQualityLabel, setSelectedQualityLabel] = useState<string>("Auto");
 
   const [memberAccount, setMemberAccount] = useState<MemberAccount | null>(null);
   const [memberBoxOpen, setMemberBoxOpen] = useState(false);
@@ -979,17 +884,11 @@ export default function HomePage() {
   const [memberStatusMsg, setMemberStatusMsg] = useState("");
 
   const [adultUnlocked, setAdultUnlocked] = useState(false);
-  const [pendingAdultMovie, setPendingAdultMovie] = useState<MovieItem | null>(
-    null
-  );
+  const [pendingAdultMovie, setPendingAdultMovie] = useState<MovieItem | null>(null);
   const [ageInput, setAgeInput] = useState("");
   const [mathInput, setMathInput] = useState("");
-  const [communityAnswer, setCommunityAnswer] = useState<"" | "RIGHT" | "WRONG">(
-    ""
-  );
-  const [mathQuestion, setMathQuestion] = useState<MathChallenge>(
-    MATH_QUESTIONS[0]
-  );
+  const [communityAnswer, setCommunityAnswer] = useState<"" | "RIGHT" | "WRONG">("");
+  const [mathQuestion, setMathQuestion] = useState<MathChallenge>(MATH_QUESTIONS[0]);
   const [communityQuestion, setCommunityQuestion] = useState<CommunityQuestion>(
     COMMUNITY_QUESTIONS[0]
   );
@@ -1034,17 +933,13 @@ export default function HomePage() {
   const syncFromPermanentHost = useCallback(async () => {
     if (isFetchingMoviesRef.current) return;
     isFetchingMoviesRef.current = true;
-
     try {
       const loadedSettings = loadSiteSettings();
       setSettings(loadedSettings);
-      const resolvedLogo =
-        resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
+      const resolvedLogo = resolveImageUrl(loadedSettings.siteLogo) || DEFAULT_LOGO_PATH;
       setLogoSrc(resolvedLogo);
       document.documentElement.lang = loadedSettings.language;
-
-      const savedQuality = loadPreferredQuality();
-      setSelectedQualityLabel(savedQuality);
+      setSelectedQualityLabel(loadPreferredQuality());
 
       const savedMember = loadMemberAccount();
       setMemberAccount(savedMember);
@@ -1052,8 +947,7 @@ export default function HomePage() {
       let activePaidIds = loadPaidVideos();
       if (savedMember) {
         const vaults = loadMemberVaults();
-        const memberSavedIds =
-          vaults[savedMember.memberKey] || savedMember.paidIds || [];
+        const memberSavedIds = vaults[savedMember.memberKey] || savedMember.paidIds || [];
         activePaidIds = Array.from(new Set([...activePaidIds, ...memberSavedIds]));
         savePaidVideos(activePaidIds);
       }
@@ -1071,17 +965,13 @@ export default function HomePage() {
       ]);
 
       const finalList =
-        remoteMovies && remoteMovies.length > 0
-          ? remoteMovies
-          : localFallbackMovies;
+        remoteMovies && remoteMovies.length > 0 ? remoteMovies : localFallbackMovies;
 
       if (remoteMovies && remoteMovies.length > 0) {
         setMovies(remoteMovies);
         setSelectedMovie((prev) => {
           if (!prev) return null;
-          const matched = remoteMovies.find(
-            (m) => String(m.id) === String(prev.id)
-          );
+          const matched = remoteMovies.find((m) => String(m.id) === String(prev.id));
           if (!matched) return prev;
           return { ...matched, ...prev, episodes: matched.episodes || prev.episodes };
         });
@@ -1091,19 +981,16 @@ export default function HomePage() {
         const nextViews: Record<string, number> = {};
         const nextLikes: Record<string, number> = {};
         const nextLiked: string[] = [];
-
         for (const m of finalList) {
           const key = String(m.id);
           const lowerKey = key.toLowerCase();
           const rec = readEngagementStorage(m);
           const remote = remoteStats[lowerKey] || remoteStats[key];
           const remoteCounts = extractRemoteCounts(remote);
-
           nextViews[key] = remoteCounts.hasData ? remoteCounts.views : rec.views;
           nextLikes[key] = remoteCounts.hasData ? remoteCounts.likes : rec.likes;
           if (rec.liked) nextLiked.push(key);
         }
-
         setViewsMap(nextViews);
         setLikesMap(nextLikes);
         setLikedIds(nextLiked);
@@ -1117,24 +1004,15 @@ export default function HomePage() {
     if (typeof window === "undefined") return;
     void syncFromPermanentHost();
     refreshQuestions(1);
-
     const updateSmoke = () => {
       setMajiraSmoke(getMajiraSmoke(new Date().getHours(), darkMode));
     };
     updateSmoke();
-
     const smokeTimer = window.setInterval(updateSmoke, 60_000);
-    const syncTimer = window.setInterval(
-      () => void syncFromPermanentHost(),
-      SYNC_INTERVAL_MS
-    );
-
+    const syncTimer = window.setInterval(() => void syncFromPermanentHost(), SYNC_INTERVAL_MS);
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void syncFromPermanentHost();
-      }
+      if (document.visibilityState === "visible") void syncFromPermanentHost();
     };
-
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.clearInterval(smokeTimer);
@@ -1147,7 +1025,6 @@ export default function HomePage() {
   const siteTitle = settings.siteName || "MOVIE KITONGA";
   const cleanSupportEmail = SUPPORT_EMAIL.trim();
   const hasSupportEmail = Boolean(cleanSupportEmail);
-
   const activeMovie = selectedMovie;
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
 
@@ -1156,11 +1033,9 @@ export default function HomePage() {
       const idStr = String(movie.id);
       const currentlyLiked = likedIds.includes(idStr);
       const nextLikedState = !currentlyLiked;
-
       setLikedIds((prev) =>
         currentlyLiked ? prev.filter((x) => x !== idStr) : [...prev, idStr]
       );
-
       setLikesMap((prevLikes) => {
         const currentTotal = prevLikes[idStr] ?? 0;
         const nextTotal = currentlyLiked
@@ -1172,7 +1047,6 @@ export default function HomePage() {
         });
         return { ...prevLikes, [idStr]: nextTotal };
       });
-
       void (async () => {
         const serverData = await postEngagementToApi(
           movie.id,
@@ -1195,7 +1069,6 @@ export default function HomePage() {
       const sessionKey = `${idStr}::${playTick}`;
       if (countedViewIdsRef.current.has(sessionKey)) return;
       countedViewIdsRef.current.add(sessionKey);
-
       setViewsMap((prevViews) => {
         const nextViews = (prevViews[idStr] ?? 0) + 1;
         setLikesMap((prevLikes) => {
@@ -1209,7 +1082,6 @@ export default function HomePage() {
         });
         return { ...prevViews, [idStr]: nextViews };
       });
-
       void (async () => {
         const serverData = await postEngagementToApi(
           movie.id,
@@ -1284,14 +1156,9 @@ export default function HomePage() {
   const unlockAndReturnToMovie = useCallback(
     (movie: MovieItem, unlockKey: string, unlockedUrl?: string, ep?: EpisodeItem) => {
       addPaidVideoAuto(unlockKey);
-
       if (unlockedUrl && unlockedUrl.trim()) {
-        setVerifiedStreamUrls((prev) => ({
-          ...prev,
-          [unlockKey]: unlockedUrl.trim(),
-        }));
+        setVerifiedStreamUrls((prev) => ({ ...prev, [unlockKey]: unlockedUrl.trim() }));
       }
-
       setPaymentOrders((prev) => {
         if (!prev[unlockKey]) return prev;
         const next = { ...prev };
@@ -1299,12 +1166,10 @@ export default function HomePage() {
         savePaymentOrders(next);
         return next;
       });
-
       if (isAdultCategory(movie.category)) {
         setAdultUnlocked(true);
         setPendingAdultMovie(null);
       }
-
       loadedSourceRef.current = "";
       setSelectedMovie(movie);
       if (ep) {
@@ -1321,9 +1186,7 @@ export default function HomePage() {
           ? `Payment confirmed! Playing ${ep ? `${movie.title} - ${ep.title}` : movie.title}...`
           : `Malipo yamethibitishwa! Tunafungua ${ep ? `${movie.title} - ${ep.title}` : movie.title}...`
       );
-      if (typeof window !== "undefined") {
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      }
+      if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
     },
     [addPaidVideoAuto, isEn]
   );
@@ -1348,9 +1211,7 @@ export default function HomePage() {
           action: currentToken ? "check" : "bind",
         }
       );
-
       if (!res) return false;
-
       if (res.status === 409) {
         setDeviceToken("");
         setVerifiedStreamUrls((prev) => {
@@ -1366,9 +1227,7 @@ export default function HomePage() {
         );
         return false;
       }
-
       if (!res.ok) return false;
-
       const data = (await res.json().catch(() => ({}))) as {
         paid?: boolean;
         unlocked?: boolean;
@@ -1377,7 +1236,6 @@ export default function HomePage() {
         streamUrl?: string;
         url?: string;
       };
-
       if (data?.paid === true || data?.unlocked === true) {
         if (data.deviceToken) setDeviceToken(data.deviceToken);
         stopPaymentVerification();
@@ -1387,13 +1245,7 @@ export default function HomePage() {
       }
       return false;
     },
-    [
-      isEn,
-      memberAccount?.identifier,
-      removePaidVideo,
-      stopPaymentVerification,
-      unlockAndReturnToMovie,
-    ]
+    [isEn, memberAccount?.identifier, removePaidVideo, stopPaymentVerification, unlockAndReturnToMovie]
   );
 
   const startAutoVerifyForMovie = useCallback(
@@ -1401,13 +1253,10 @@ export default function HomePage() {
       if (typeof window === "undefined") return;
       stopPaymentVerification();
       setVerifyingMovieId(unlockKey);
-
       void verifyOrderOnce(movie, order, unlockKey, ep);
-
       verifyPollRef.current = window.setInterval(() => {
         void verifyOrderOnce(movie, order, unlockKey, ep);
       }, PAYMENT_POLL_INTERVAL_MS);
-
       verifyTimeoutRef.current = window.setTimeout(() => {
         stopPaymentVerification();
         setPaymentNotice(
@@ -1425,18 +1274,15 @@ export default function HomePage() {
     const cleanId = memberInput.trim();
     const key = buildMemberKey(cleanId);
     if (!key) return;
-
     const vaults = loadMemberVaults();
     const existingVaultIds = vaults[key] || [];
     const mergedIds = Array.from(new Set([...paidVideoIds, ...existingVaultIds]));
-
     const newAcc: MemberAccount = {
       identifier: cleanId,
       memberKey: key,
       paidIds: mergedIds,
       updatedAt: Date.now(),
     };
-
     setMemberAccount(newAcc);
     saveMemberAccount(newAcc);
     setPaidVideoIds(mergedIds);
@@ -1444,9 +1290,7 @@ export default function HomePage() {
     vaults[key] = mergedIds;
     saveMemberVaults(vaults);
     setMemberInput("");
-    setMemberStatusMsg(
-      isEn ? `Signed in (${cleanId}).` : `Umeingia (${cleanId}).`
-    );
+    setMemberStatusMsg(isEn ? `Signed in (${cleanId}).` : `Umeingia (${cleanId}).`);
   };
 
   const handleOptionalMemberSignOut = () => {
@@ -1459,7 +1303,6 @@ export default function HomePage() {
     (unlockKey: string, priceTzs: number): PendingPaymentOrder => {
       const existing = paymentOrders[unlockKey];
       if (existing && existing.amount === priceTzs) return existing;
-
       const created: PendingPaymentOrder = {
         orderId: `MK_${unlockKey}_${Date.now()}`,
         customerRef: memberAccount?.memberKey
@@ -1468,7 +1311,6 @@ export default function HomePage() {
         amount: priceTzs,
         updatedAt: Date.now(),
       };
-
       setPaymentOrders((prev) => {
         const next = { ...prev, [unlockKey]: created };
         savePaymentOrders(next);
@@ -1495,26 +1337,16 @@ export default function HomePage() {
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
       !isPaid || paidVideoIds.includes(idStr) || Boolean(verifiedStreamUrls[idStr]);
-
     if (isPaid && !alreadyUnlocked) {
       ensureOrderForKey(idStr, parseExactPrice(movie.price));
     }
-
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisode(null);
-
-    if (isPaid && !alreadyUnlocked && movie.teaserUrl) {
-      setPlayerMode("TEASER");
-    } else {
-      setPlayerMode("MAIN");
-    }
-
+    setPlayerMode(isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN");
     setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
-    if (typeof window !== "undefined") {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleSelectMovie = (movie: MovieItem) => {
@@ -1539,13 +1371,11 @@ export default function HomePage() {
       );
       return;
     }
-
     const customerRef = memberAccount?.memberKey
       ? `${memberAccount.memberKey}_${unlockKey}`
       : `CUST_${unlockKey}`;
     const generatedOrderId = `MK_${unlockKey}_${Date.now()}`;
     const fallbackPaymentLink = (movie.paymentLink || "").trim();
-
     let orderId = generatedOrderId;
     let checkoutUrl = fallbackPaymentLink;
 
@@ -1561,7 +1391,6 @@ export default function HomePage() {
         fallbackPaymentLink,
       }
     );
-
     if (res && res.ok) {
       const data = (await res.json().catch(() => ({}))) as {
         orderId?: string;
@@ -1577,7 +1406,6 @@ export default function HomePage() {
       amount: exactPrice,
       updatedAt: Date.now(),
     };
-
     setPaymentOrders((prev) => {
       const next = { ...prev, [unlockKey]: order };
       savePaymentOrders(next);
@@ -1594,7 +1422,6 @@ export default function HomePage() {
       startAutoVerifyForMovie(movie, order, unlockKey, ep);
       return;
     }
-
     setPaymentNotice(
       isEn
         ? `No payment link set. Contact ${cleanSupportEmail}.`
@@ -1605,15 +1432,14 @@ export default function HomePage() {
   const handleSelectEpisode = (movie: MovieItem, ep: EpisodeItem) => {
     const movieIdStr = String(movie.id);
     const epKey = `${movieIdStr}::ep::${ep.id}`;
-    const epIsPaid = ep.access === "VIP" || ep.access === "paid";
+    const epAccessLower = String(ep.access || "Free").trim().toLowerCase();
+    const epIsPaid = epAccessLower === "vip" || epAccessLower === "paid";
     const epPrice = parseExactPrice(ep.price) || parseExactPrice(movie.price) || 500;
-
     const epUnlocked =
       !epIsPaid ||
       paidVideoIds.includes(movieIdStr) ||
       paidVideoIds.includes(epKey) ||
       Boolean(verifiedStreamUrls[epKey]);
-
     if (epIsPaid && !epUnlocked) {
       ensureOrderForKey(epKey, epPrice);
       setPaymentNotice(
@@ -1624,7 +1450,6 @@ export default function HomePage() {
     } else {
       setPaymentNotice("");
     }
-
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisode(ep);
@@ -1633,7 +1458,6 @@ export default function HomePage() {
     setPlayTick((prev) => prev + 1);
   };
 
-  // Admin: load movie into form for editing
   const startEditMovie = (m: MovieItem) => {
     setEditingMovieId(String(m.id));
     setDraftTitle(m.title);
@@ -1686,15 +1510,17 @@ export default function HomePage() {
       setAdminStatus(isEn ? "Enter title." : "Weka jina la filamu/season.");
       return;
     }
-
-    const cleanEpisodes = draftEpisodes
-      .map((ep, idx) => ({
-        id: ep.id || `ep_${idx + 1}`,
-        title: ep.title.trim() || `Episode ${idx + 1}`,
-        url: ep.url.trim(),
-        access: (ep.access === "VIP" ? "VIP" : "Free") as "Free" | "VIP",
-        price: ep.access === "VIP" ? String(parseExactPrice(ep.price) || draftPrice || "500") : "",
-      }))
+    const cleanEpisodes: EpisodeItem[] = draftEpisodes
+      .map((ep, idx) => {
+        const isVip = ep.access === "VIP";
+        return {
+          id: ep.id || `ep_${idx + 1}`,
+          title: ep.title.trim() || `Episode ${idx + 1}`,
+          url: ep.url.trim(),
+          access: (isVip ? "VIP" : "Free") as EpisodeAccess,
+          price: isVip ? String(parseExactPrice(ep.price) || draftPrice || "500") : "",
+        };
+      })
       .filter((ep) => ep.url.length > 0);
 
     const movieId = editingMovieId || `mk_${Date.now()}`;
@@ -1719,7 +1545,6 @@ export default function HomePage() {
     const nextList = editingMovieId
       ? movies.map((m) => (String(m.id) === editingMovieId ? newMovie : m))
       : [newMovie, ...movies];
-
     setMovies(nextList);
     saveCachedMovies(nextList);
     setSelectedMovie(newMovie);
@@ -1742,13 +1567,10 @@ export default function HomePage() {
         );
       }
     } catch {
-      setAdminStatus(
-        isEn ? "Saved locally (offline/no API)." : "Imehifadhiwa kwenye kifaa."
-      );
+      setAdminStatus(isEn ? "Saved locally (offline/no API)." : "Imehifadhiwa kwenye kifaa.");
     }
   };
 
-  // Analytics: Top Views & Top Likes
   const analyticsRows = useMemo(() => {
     return movies
       .map((m) => {
@@ -1875,7 +1697,6 @@ export default function HomePage() {
   const selectablePaidOptions = movies.filter(
     (m) => !isAdultCategory(m.category) || adultUnlocked
   );
-
   const bannerCandidates =
     filteredMovies.length > 0
       ? filteredMovies
@@ -1902,9 +1723,7 @@ export default function HomePage() {
 
   const isCurrentItemPaid = useMemo(() => {
     if (!activeMovie) return false;
-    if (playerMode === "EPISODE" && activeEpisode) {
-      return activeEpisode.access === "VIP";
-    }
+    if (playerMode === "EPISODE" && activeEpisode) return activeEpisode.access === "VIP";
     return isPaidAccess(activeMovie.access);
   }, [activeMovie, activeEpisode, playerMode]);
 
@@ -1940,15 +1759,15 @@ export default function HomePage() {
       ? playerMode === "TEASER" && activeMovie.teaserUrl
         ? activeMovie.teaserUrl
         : playerMode === "EPISODE" && activeEpisode?.url
-        ? activeEpisode.url
-        : verifiedStreamUrls[currentUnlockKey] ||
-          verifiedStreamUrls[activeMovieIdStr] ||
-          activeMovie.videoUrl ||
-          activeMovie.embedUrl ||
-          activeMovie.downloadUrl ||
-          activeMovie.fileName ||
-          activeMovie.episodes?.[0]?.url ||
-          ""
+          ? activeEpisode.url
+          : verifiedStreamUrls[currentUnlockKey] ||
+            verifiedStreamUrls[activeMovieIdStr] ||
+            activeMovie.videoUrl ||
+            activeMovie.embedUrl ||
+            activeMovie.downloadUrl ||
+            activeMovie.fileName ||
+            activeMovie.episodes?.[0]?.url ||
+            ""
       : activeMovie.teaserUrl || ""
     : "";
 
@@ -1969,7 +1788,6 @@ export default function HomePage() {
       return;
     }
     if (!videoEl || typeof window === "undefined") return;
-
     const sourceKey = `${activeVideoSrc}::${playTick}`;
     if (loadedSourceRef.current === sourceKey) {
       if (autoPlayRequested && videoEl.paused) {
@@ -1979,15 +1797,12 @@ export default function HomePage() {
       return;
     }
     loadedSourceRef.current = sourceKey;
-
     if (hlsInstanceRef.current) {
       hlsInstanceRef.current.destroy();
       hlsInstanceRef.current = null;
     }
-
     let cancelled = false;
-    const preferredLabel = loadPreferredQuality();
-    setSelectedQualityLabel(preferredLabel);
+    setSelectedQualityLabel(loadPreferredQuality());
     const isHlsStream = activeVideoSrc.toLowerCase().includes(".m3u8");
 
     const setupHlsPlayer = (HlsLib: HlsConstructor) => {
@@ -2003,7 +1818,12 @@ export default function HomePage() {
         levels.forEach((lvl, idx) => {
           opts.push({
             level: idx,
-            label: lvl.height && lvl.height >= 2160 ? "4K" : lvl.height ? `${lvl.height}p` : "HD",
+            label:
+              lvl.height && lvl.height >= 2160
+                ? "4K"
+                : lvl.height
+                  ? `${lvl.height}p`
+                  : "HD",
             height: lvl.height,
           });
         });
@@ -2026,7 +1846,6 @@ export default function HomePage() {
         setAutoPlayRequested(false);
       }
     }
-
     return () => {
       cancelled = true;
     };
@@ -2048,21 +1867,27 @@ export default function HomePage() {
     null;
   const heroPosterSrc = resolveImageUrl(heroMovie?.poster);
   const heroHeadingText = heroMovie ? heroMovie.title : siteTitle;
-
   const activeCustomAds = settings.customAdsEnabled
     ? settings.customAds.filter((ad) => ad.active)
     : [];
   const belowPlayerAds = activeCustomAds.filter((ad) => ad.placement === "BELOW_PLAYER");
   const footerAds = activeCustomAds.filter((ad) => ad.placement === "FOOTER");
-
   const showAdultGate =
     (category === "Wakubwa 18+" && !adultUnlocked) || Boolean(pendingAdultMovie);
 
   const communityChoices = [
-    { key: "RIGHT" as const, text: isEn ? communityQuestion.rightEn : communityQuestion.rightSw },
-    { key: "WRONG" as const, text: isEn ? communityQuestion.wrongEn : communityQuestion.wrongSw },
+    {
+      key: "RIGHT" as const,
+      text: isEn ? communityQuestion.rightEn : communityQuestion.rightSw,
+    },
+    {
+      key: "WRONG" as const,
+      text: isEn ? communityQuestion.wrongEn : communityQuestion.wrongSw,
+    },
   ];
-  const orderedCommunityChoices = swapChoices ? [...communityChoices].reverse() : communityChoices;
+  const orderedCommunityChoices = swapChoices
+    ? [...communityChoices].reverse()
+    : communityChoices;
 
   const renderAdCard = (ad: CustomAdItem) => {
     const adImgSrc = resolveImageUrl(ad.imageUrl);
@@ -2070,7 +1895,11 @@ export default function HomePage() {
       <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-zinc-900/90 p-2.5">
         <div className="flex items-center gap-3 min-w-0">
           {adImgSrc && (
-            <img src={adImgSrc} alt={ad.title} className="h-11 w-16 rounded-lg object-cover" />
+            <img
+              src={adImgSrc}
+              alt={ad.title}
+              className="h-11 w-16 rounded-lg object-cover"
+            />
           )}
           <p className="text-xs font-bold truncate text-white">{ad.title}</p>
         </div>
@@ -2277,7 +2106,6 @@ export default function HomePage() {
       </header>
 
       <main className="mx-auto max-w-6xl px-3 py-4 space-y-5">
-        {/* ADMIN STUDIO DRAWER (Post + Episodes Free/VIP + Top Views & Likes) */}
         {adminOpen && (
           <section className="rounded-2xl border border-amber-500/40 bg-zinc-900/95 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
@@ -2362,30 +2190,32 @@ export default function HomePage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-800/70">
-                      {analyticsRows.map(({ movie, views, likes, episodesCount, vipEpisodesCount }) => (
-                        <tr key={String(movie.id)}>
-                          <td className="p-2.5 font-bold">{movie.title}</td>
-                          <td className="p-2.5 text-zinc-400">{movie.category}</td>
-                          <td className="p-2.5">
-                            {episodesCount} ({vipEpisodesCount} VIP)
-                          </td>
-                          <td className="p-2.5 font-extrabold text-amber-400">
-                            {formatShortCount(views)}
-                          </td>
-                          <td className="p-2.5 font-extrabold text-rose-400">
-                            {formatShortCount(likes)}
-                          </td>
-                          <td className="p-2.5">
-                            <button
-                              type="button"
-                              onClick={() => startEditMovie(movie)}
-                              className="rounded bg-zinc-800 px-2 py-1 text-[11px] font-bold hover:bg-amber-500 hover:text-black cursor-pointer"
-                            >
-                              Hariri
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {analyticsRows.map(
+                        ({ movie, views, likes, episodesCount, vipEpisodesCount }) => (
+                          <tr key={String(movie.id)}>
+                            <td className="p-2.5 font-bold">{movie.title}</td>
+                            <td className="p-2.5 text-zinc-400">{movie.category}</td>
+                            <td className="p-2.5">
+                              {episodesCount} ({vipEpisodesCount} VIP)
+                            </td>
+                            <td className="p-2.5 font-extrabold text-amber-400">
+                              {formatShortCount(views)}
+                            </td>
+                            <td className="p-2.5 font-extrabold text-rose-400">
+                              {formatShortCount(likes)}
+                            </td>
+                            <td className="p-2.5">
+                              <button
+                                type="button"
+                                onClick={() => startEditMovie(movie)}
+                                className="rounded bg-zinc-800 px-2 py-1 text-[11px] font-bold hover:bg-amber-500 hover:text-black cursor-pointer"
+                              >
+                                Hariri
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2473,7 +2303,6 @@ export default function HomePage() {
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white"
                 />
 
-                {/* Episodes Manager: Free au VIP kwa kila Episode */}
                 <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-extrabold text-amber-400">
@@ -2498,7 +2327,6 @@ export default function HomePage() {
                       + Ongeza Episode
                     </button>
                   </div>
-
                   {draftEpisodes.map((ep, idx) => (
                     <div
                       key={ep.id}
@@ -2531,7 +2359,8 @@ export default function HomePage() {
                       <select
                         value={ep.access || "Free"}
                         onChange={(e) => {
-                          const val = e.target.value === "VIP" ? "VIP" : "Free";
+                          const val: EpisodeAccess =
+                            e.target.value === "VIP" ? "VIP" : "Free";
                           setDraftEpisodes((prev) =>
                             prev.map((x, i) => (i === idx ? { ...x, access: val } : x))
                           );
@@ -2594,7 +2423,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* ADULT 18+ GATE */}
         {showAdultGate && (
           <section className="rounded-2xl border border-rose-500/40 bg-rose-950/35 p-4 space-y-3 text-rose-100">
             <div className="flex items-center justify-between">
@@ -2662,7 +2490,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* HERO BANNER */}
         {!activeMovie && category !== "Wakubwa 18+" && (
           <section className="relative h-48 sm:h-56 w-full overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-6 flex items-center">
             {heroPosterSrc && (
@@ -2685,7 +2512,9 @@ export default function HomePage() {
               <span className="inline-block rounded-md bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-black">
                 {siteTitle}
               </span>
-              <h2 className="text-xl sm:text-3xl font-black text-white">{heroHeadingText}</h2>
+              <h2 className="text-xl sm:text-3xl font-black text-white">
+                {heroHeadingText}
+              </h2>
               <div className="flex gap-2">
                 {heroMovie && (
                   <button
@@ -2712,7 +2541,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* ACTIVE PLAYER + EPISODES LIST (FREE / VIP) */}
         {activeMovie && (!isAdultCategory(activeMovie.category) || adultUnlocked) && (
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -2843,7 +2671,6 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* EPISODES SELECTOR (Free / VIP) */}
             {activeMovie.episodes && activeMovie.episodes.length > 0 && (
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 space-y-2">
                 <p className="text-xs font-extrabold text-amber-400">
@@ -2861,7 +2688,6 @@ export default function HomePage() {
                       paidVideoIds.includes(activeMovieIdStr) ||
                       paidVideoIds.includes(epKey) ||
                       Boolean(verifiedStreamUrls[epKey]);
-
                     return (
                       <button
                         key={ep.id}
@@ -2895,7 +2721,9 @@ export default function HomePage() {
             )}
 
             {activeMovie.description && (
-              <p className="text-xs text-zinc-300 leading-relaxed">{activeMovie.description}</p>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                {activeMovie.description}
+              </p>
             )}
 
             {belowPlayerAds.length > 0 && (
@@ -2928,13 +2756,13 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* GRID */}
         {!(category === "Wakubwa 18+" && !adultUnlocked) && (
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-black">
-                  {isEn ? "Available Titles" : "Maudhui Yanayopatikana"} ({filteredMovies.length})
+                  {isEn ? "Available Titles" : "Maudhui Yanayopatikana"} (
+                  {filteredMovies.length})
                 </h2>
                 <button
                   type="button"
@@ -2982,7 +2810,6 @@ export default function HomePage() {
                 const priceTzs = parseExactPrice(movie.price);
                 const viewsCount = viewsMap[String(movie.id)] ?? 0;
                 const cardPosterSrc = resolveImageUrl(movie.poster);
-
                 return (
                   <article
                     key={String(movie.id)}
@@ -3010,7 +2837,9 @@ export default function HomePage() {
                         </span>
                         <span
                           className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
-                            isPaid ? "bg-amber-500 text-black" : "bg-emerald-500 text-black"
+                            isPaid
+                              ? "bg-amber-500 text-black"
+                              : "bg-emerald-500 text-black"
                           }`}
                         >
                           {isPaid ? (priceTzs > 0 ? `VIP · ${priceTzs}` : "VIP") : "Free"}
@@ -3023,7 +2852,9 @@ export default function HomePage() {
                         <span className="truncate">
                           {formatCategoryLabel(movie.category, isEn)}
                         </span>
-                        <span className="shrink-0">{formatShortCount(viewsCount)} VIEWS</span>
+                        <span className="shrink-0">
+                          {formatShortCount(viewsCount)} VIEWS
+                        </span>
                       </div>
                     </div>
                   </article>
@@ -3139,13 +2970,25 @@ export default function HomePage() {
       <footer className="mt-10 border-t border-zinc-800/80 bg-zinc-950 px-3 py-6 text-xs text-zinc-400">
         <div className="mx-auto max-w-6xl flex flex-wrap items-center justify-between gap-4">
           <div className="flex gap-3 text-[11px]">
-            <button type="button" onClick={() => setActiveLegalModal("PRIVACY")} className="cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setActiveLegalModal("PRIVACY")}
+              className="cursor-pointer"
+            >
               Privacy
             </button>
-            <button type="button" onClick={() => setActiveLegalModal("TERMS")} className="cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setActiveLegalModal("TERMS")}
+              className="cursor-pointer"
+            >
               Terms
             </button>
-            <button type="button" onClick={() => setActiveLegalModal("HELP")} className="cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setActiveLegalModal("HELP")}
+              className="cursor-pointer"
+            >
               Help
             </button>
           </div>
