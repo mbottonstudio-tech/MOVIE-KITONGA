@@ -50,6 +50,16 @@ type CustomAdItem = {
   active: boolean;
 };
 
+type PalmPesaSettings = {
+  enabled: boolean;
+  providerName: string;
+  userRef: string;
+  apiKey: string;
+  callbackUrl: string;
+  defaultVipPrice: string;
+  autoUseForVip: boolean;
+};
+
 type SiteSettings = {
   siteName: string;
   tagline: string;
@@ -63,6 +73,7 @@ type SiteSettings = {
   adsenseSlotId: string;
   customAdsEnabled: boolean;
   customAds: CustomAdItem[];
+  palmpesa: PalmPesaSettings;
 };
 
 type EngagementSummary = {
@@ -94,6 +105,16 @@ const STORAGE_KEYS = [
 
 const SETTINGS_STORAGE_KEY = "movie_kitonga_settings_v1";
 
+const DEFAULT_PALMPESA: PalmPesaSettings = {
+  enabled: true,
+  providerName: "Palm Pesa TZ",
+  userRef: "USR-66CF30673886",
+  apiKey: "FaKQqhMXN9j3yp59PWTtInnIcSrXb6iO0oGS1Trf97fcVnxZJLNr1eRbcTuV",
+  callbackUrl: "https://moviekitonga.com/api/payments/webhook",
+  defaultVipPrice: "TZS 2,000",
+  autoUseForVip: true,
+};
+
 const DEFAULT_SETTINGS: SiteSettings = {
   siteName: "MOVIE KITONGA",
   tagline: "Filamu, Season, Simulizi & Cartoon",
@@ -107,7 +128,15 @@ const DEFAULT_SETTINGS: SiteSettings = {
   adsenseSlotId: "",
   customAdsEnabled: true,
   customAds: [],
+  palmpesa: DEFAULT_PALMPESA,
 };
+
+function maskSecret(val: string): string {
+  const clean = (val || "").trim();
+  if (!clean) return "—";
+  if (clean.length <= 8) return "••••••••";
+  return `${clean.slice(0, 4)}••••••••${clean.slice(-4)}`;
+}
 
 function setPageMeta(siteName: string, description: string) {
   if (typeof document === "undefined") return;
@@ -374,6 +403,12 @@ function loadSettings(): SiteSettings {
       ...parsed,
       language: parsed.language === "en" ? "en" : "sw",
       customAds: Array.isArray(parsed.customAds) ? parsed.customAds : [],
+      palmpesa: {
+        ...DEFAULT_PALMPESA,
+        ...(parsed?.palmpesa && typeof parsed.palmpesa === "object"
+          ? parsed.palmpesa
+          : {}),
+      },
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -395,9 +430,12 @@ export default function AdminPage() {
 
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [settings, setSettings] = useState<SiteSettings>(DEFAULT_SETTINGS);
-  const [activeSection, setActiveSection] = useState<"POSTS" | "SETTINGS">(
-    "POSTS"
-  );
+  const [activeSection, setActiveSection] = useState<
+    "POSTS" | "PAYMENTS" | "SETTINGS"
+  >("POSTS");
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [testingPayment, setTestingPayment] = useState(false);
+
   const [filterTab, setFilterTab] = useState<"ALL" | "Free" | "VIP" | "DRAFT">(
     "ALL"
   );
@@ -627,6 +665,66 @@ export default function AdminPage() {
     );
   };
 
+  const handleSavePalmPesa = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned: SiteSettings = {
+      ...settings,
+      palmpesa: {
+        ...settings.palmpesa,
+        userRef: settings.palmpesa.userRef.trim() || "USR-66CF30673886",
+        apiKey: settings.palmpesa.apiKey.trim(),
+        callbackUrl:
+          settings.palmpesa.callbackUrl.trim() ||
+          "https://moviekitonga.com/api/payments/webhook",
+        defaultVipPrice:
+          settings.palmpesa.defaultVipPrice.trim() || "TZS 2,000",
+      },
+    };
+    setSettings(cleaned);
+    saveSettings(cleaned);
+    setNotice(
+      isEn
+        ? "PalmPesa settings saved! VIP posts now only need a price."
+        : "Mipangilio ya PalmPesa imehifadhiwa! Machapisho ya VIP sasa yanahitaji bei tu."
+    );
+  };
+
+  const handleTestPalmPesa = async () => {
+    setTestingPayment(true);
+    try {
+      const res = await fetch("/api/payments/initiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          testOnly: true,
+          userRef: settings.palmpesa.userRef,
+          callbackUrl: settings.palmpesa.callbackUrl,
+        }),
+      });
+      if (res.ok) {
+        setNotice(
+          isEn
+            ? "Endpoint /api/payments/initiate is reachable."
+            : "Endpoint ya /api/payments/initiate inapatikana na inafanya kazi."
+        );
+      } else {
+        setNotice(
+          isEn
+            ? `Backend responded HTTP ${res.status}; verify env secrets on Cloudflare.`
+            : `Backend imerudisha HTTP ${res.status}; hakikisha PALMPESA_API_KEY ipo kwenye Cloudflare.`
+        );
+      }
+    } catch {
+      setNotice(
+        isEn
+          ? "Could not reach /api/payments/initiate (check VPN/network or deploy route)."
+          : "Imeshindwa kufikia /api/payments/initiate (kagua VPN/mtandao au deploy route)."
+      );
+    } finally {
+      setTestingPayment(false);
+    }
+  };
+
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -767,6 +865,8 @@ export default function AdminPage() {
     );
   };
 
+  const defaultVipPrice = settings.palmpesa.defaultVipPrice || "TZS 2,000";
+
   const handleAddEpisode = () => {
     const defaultAccess: "Free" | "VIP" = access === "VIP" ? "VIP" : "Free";
     setEpisodes((prev) => [
@@ -776,7 +876,7 @@ export default function AdminPage() {
         title: `Episode ${prev.length + 1}`,
         url: "",
         access: defaultAccess,
-        price: defaultAccess === "VIP" ? price || "TZS 2,000" : "",
+        price: defaultAccess === "VIP" ? price || defaultVipPrice : "",
         paymentLink: defaultAccess === "VIP" ? paymentLink || "" : "",
         packName: "",
       },
@@ -797,7 +897,9 @@ export default function AdminPage() {
             ...ep,
             access: nextAccess,
             price:
-              nextAccess === "VIP" ? ep.price || price || "TZS 2,000" : "",
+              nextAccess === "VIP"
+                ? ep.price || price || defaultVipPrice
+                : "",
             paymentLink:
               nextAccess === "VIP" ? ep.paymentLink || paymentLink || "" : "",
             packName: nextAccess === "VIP" ? ep.packName || "" : "",
@@ -828,7 +930,8 @@ export default function AdminPage() {
             ...ep,
             access: "VIP",
             packName: targetPack,
-            price: (sourceEp.price || "").trim() || price || "TZS 2,000",
+            price:
+              (sourceEp.price || "").trim() || price || defaultVipPrice,
             paymentLink:
               (sourceEp.paymentLink || "").trim() || paymentLink || "",
           };
@@ -857,7 +960,7 @@ export default function AdminPage() {
     setStatus("PUBLISHED");
     setCategory("Single movie");
     setPaymentLink("");
-    setPrice("TZS 2,000");
+    setPrice(defaultVipPrice);
     setPoster("");
     setPosterFileName("");
     setVideoUrl("");
@@ -877,7 +980,7 @@ export default function AdminPage() {
   const handleEditPost = (post: AdminPost) => {
     const cleanCat = normalizeCategoryName(post.category);
     const postAccess: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
-    const postPrice = post.price || "TZS 2,000";
+    const postPrice = post.price || defaultVipPrice;
     const postPaymentLink = post.paymentLink || "";
 
     setEditingPostId(post.id);
@@ -932,12 +1035,17 @@ export default function AdminPage() {
     const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
     const cleanTeaserUrl = isBlobUrl(teaserUrl) ? "" : teaserUrl.trim();
     const cleanPosterUrl = isBlobUrl(poster) ? "" : poster.trim();
-    const cleanPrice = price.trim() || "TZS 2,000";
-    const cleanPaymentLink = paymentLink.trim();
+    const cleanPrice = price.trim() || defaultVipPrice;
+    const rawLink = paymentLink.trim();
+    const cleanPaymentLink =
+      access === "VIP" && !rawLink && settings.palmpesa.autoUseForVip
+        ? "palmpesa:auto"
+        : rawLink;
 
     const cleanEpisodes: EpisodeItem[] = episodes
       .map((ep) => {
         const epAccess: "Free" | "VIP" = ep.access === "VIP" ? "VIP" : "Free";
+        const epRawLink = (ep.paymentLink || "").trim();
         return {
           ...ep,
           title: ep.title.trim(),
@@ -947,7 +1055,8 @@ export default function AdminPage() {
             epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "",
           paymentLink:
             epAccess === "VIP"
-              ? (ep.paymentLink || "").trim() || cleanPaymentLink
+              ? epRawLink ||
+                (settings.palmpesa.autoUseForVip ? "palmpesa:auto" : cleanPaymentLink)
               : "",
           packName: epAccess === "VIP" ? (ep.packName || "").trim() : "",
         };
@@ -1169,6 +1278,15 @@ export default function AdminPage() {
             <span className="font-extrabold text-sm text-white truncate">
               {settings.siteName || "Movie Kitonga"}
             </span>
+            <span
+              className={`hidden md:inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                settings.palmpesa.enabled
+                  ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                  : "bg-zinc-800 text-zinc-400"
+              }`}
+            >
+              PalmPesa {settings.palmpesa.enabled ? "ON" : "OFF"}
+            </span>
             <input
               type="text"
               value={searchQuery}
@@ -1257,6 +1375,18 @@ export default function AdminPage() {
 
           <button
             type="button"
+            onClick={() => setActiveSection("PAYMENTS")}
+            className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
+              activeSection === "PAYMENTS"
+                ? "bg-emerald-500 text-black"
+                : "bg-zinc-950 text-emerald-300 border border-zinc-800 hover:bg-zinc-900"
+            }`}
+          >
+            💳 {isEn ? "PalmPesa VIP" : "Malipo (PalmPesa)"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSection("SETTINGS")}
             className={`w-full text-left rounded-lg px-3 py-2 text-xs font-bold cursor-pointer ${
               activeSection === "SETTINGS"
@@ -1298,7 +1428,171 @@ export default function AdminPage() {
             </div>
           )}
 
-          {activeSection === "SETTINGS" ? (
+          {activeSection === "PAYMENTS" ? (
+            <form
+              onSubmit={handleSavePalmPesa}
+              className="space-y-4 rounded-2xl border border-emerald-500/30 bg-zinc-900/70 p-4 sm:p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                <div>
+                  <h2 className="text-base font-extrabold text-white">
+                    {isEn
+                      ? "PalmPesa Auto-Checkout (Price Only)"
+                      : "Muunganisho wa PalmPesa (Unaweka Bei Tu)"}
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    {isEn
+                      ? "Key is pre-configured. VIP posts auto-route through /api/payments/initiate."
+                      : "Key tayari imewekwa. Ukifungua VPN au kwenda live, VIP posts zinatumia bei tu na kuanzisha malipo kiotomatiki."}
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-emerald-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.palmpesa.enabled}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        palmpesa: { ...prev.palmpesa, enabled: e.target.checked },
+                      }))
+                    }
+                  />
+                  <span>{settings.palmpesa.enabled ? "ACTIVE" : "OFF"}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                    USER REF
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.palmpesa.userRef}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        palmpesa: { ...prev.palmpesa, userRef: e.target.value },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                    {isEn ? "Default VIP Price" : "Bei Chaguo ya VIP"}
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.palmpesa.defaultVipPrice}
+                    onChange={(e) =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        palmpesa: {
+                          ...prev.palmpesa,
+                          defaultVipPrice: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="TZS 2,000"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-zinc-300">
+                    PalmPesa API Key
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((s) => !s)}
+                    className="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    {showApiKey ? "Ficha Key" : "Onyesha Key"}
+                  </button>
+                </div>
+                <input
+                  type={showApiKey ? "text" : "password"}
+                  value={settings.palmpesa.apiKey}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      palmpesa: { ...prev.palmpesa, apiKey: e.target.value },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-mono text-white focus:border-emerald-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  Preview: {maskSecret(settings.palmpesa.apiKey)} ·{" "}
+                  <span className="text-amber-300">
+                    Kwa usalama wa live, weka pia PALMPESA_API_KEY kwenye Cloudflare env.
+                  </span>
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
+                  Webhook Callback URL
+                </label>
+                <input
+                  type="text"
+                  value={settings.palmpesa.callbackUrl}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      palmpesa: {
+                        ...prev.palmpesa,
+                        callbackUrl: e.target.value,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.palmpesa.autoUseForVip}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      palmpesa: {
+                        ...prev.palmpesa,
+                        autoUseForVip: e.target.checked,
+                      },
+                    }))
+                  }
+                />
+                <span>
+                  {isEn
+                    ? "Auto-assign palmpesa:auto on VIP posts when Payment Link is empty"
+                    : "Weka palmpesa:auto kiotomatiki kwenye VIP posts kama hukuweka Link ya malipo"}
+                </span>
+              </label>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+                <button
+                  type="button"
+                  disabled={testingPayment}
+                  onClick={handleTestPalmPesa}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
+                >
+                  {testingPayment ? "Inakagua..." : "Jaribu Endpoint"}
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-emerald-500 px-5 py-2 text-xs font-extrabold text-black hover:bg-emerald-400 cursor-pointer"
+                >
+                  Hifadhi Mipangilio ya PalmPesa
+                </button>
+              </div>
+            </form>
+          ) : activeSection === "SETTINGS" ? (
             <form
               onSubmit={handleSaveSettings}
               className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5"
@@ -2196,26 +2490,43 @@ export default function AdminPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
-                  {isEn ? "Payment Link" : "Link ya Kulipia (Payment Link)"}
-                </label>
-                <input
-                  type="text"
-                  value={paymentLink}
-                  onChange={(e) => setPaymentLink(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-zinc-300 mb-1">
-                  {isEn ? "Price (e.g. 2,000 TZS)" : "Bei (mfano: 2,000 TZS)"}
+                  {isEn ? "Price (VIP only)" : "Bei (Weka bei tu kwa VIP)"}
                 </label>
                 <input
                   type="text"
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
                   placeholder="TZS 2,000"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-zinc-300">
+                    {isEn
+                      ? "Payment Link (Optional - PalmPesa Auto)"
+                      : "Link ya Kulipia (Hiari - PalmPesa Auto)"}
+                  </label>
+                  {access === "VIP" && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentLink("palmpesa:auto")}
+                      className="text-[10px] font-bold text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      Tumia PalmPesa Auto
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={paymentLink}
+                  onChange={(e) => setPaymentLink(e.target.value)}
+                  placeholder={
+                    access === "VIP" && settings.palmpesa.autoUseForVip
+                      ? "palmpesa:auto (kiotomatiki)"
+                      : "https://..."
+                  }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
               </div>
@@ -2253,10 +2564,8 @@ export default function AdminPage() {
 
               {posterFileName && (
                 <p className="text-[11px] text-emerald-400">
-                  {isEn
-                    ? "Selected image"
-                    : "Faili la picha lililochaguliwa"}
-                  : {posterFileName}
+                  {isEn ? "Selected image" : "Faili la picha lililochaguliwa"}:{" "}
+                  {posterFileName}
                 </p>
               )}
 
@@ -2513,10 +2822,9 @@ export default function AdminPage() {
                                 )
                               }
                               placeholder={
-                                paymentLink ||
-                                (isEn
-                                  ? "Group payment link (https://...)"
-                                  : "Link ya kulipia kundi (https://...)")
+                                settings.palmpesa.autoUseForVip
+                                  ? "palmpesa:auto (hiari)"
+                                  : "Link ya kulipia kundi (https://...)"
                               }
                               className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                             />
