@@ -66,11 +66,24 @@ type CommunityQuestion = {
   wrongEn: string;
 };
 
+type VipPlanType = "MOVIE" | "DAY" | "WEEK" | "MONTH";
+
+type VipPassPlan = {
+  id: Exclude<VipPlanType, "MOVIE">;
+  days: number;
+  amount: number;
+  labelSw: string;
+  labelEn: string;
+  badgeSw: string;
+  badgeEn: string;
+};
+
 type PendingPaymentOrder = {
   orderId: string;
   customerRef: string;
   amount: number;
-  planType?: "MOVIE" | "MONTHLY";
+  planType?: VipPlanType;
+  planDays?: number;
   updatedAt: number;
 };
 
@@ -78,7 +91,8 @@ type MemberAccount = {
   identifier: string;
   memberKey: string;
   paidIds: string[];
-  monthlyExpiresAt?: number;
+  vipPassExpiresAt?: number;
+  vipPassPlan?: Exclude<VipPlanType, "MOVIE">;
   updatedAt: number;
 };
 
@@ -108,16 +122,6 @@ type RemoteStatEntry = {
 };
 
 type EngagementAction = "real_view" | "real_like" | "real_unlike";
-
-type MonthlyPlan = {
-  id: string;
-  days: number;
-  amount: number;
-  labelSw: string;
-  labelEn: string;
-  badgeSw: string;
-  badgeEn: string;
-};
 
 interface HlsLevel {
   height?: number;
@@ -164,6 +168,7 @@ const PAID_VIDEOS_KEY = "movie_kitonga_paid_videos_v1";
 const PAYMENT_ORDERS_KEY = "movie_kitonga_payment_orders_v1";
 const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
+const VIP_PASS_STORAGE_KEY = "movie_kitonga_vip_pass_v1";
 const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const DEVICE_ID_STORAGE_KEY = "mk_device_id_v1";
@@ -177,22 +182,31 @@ const SUPPORT_EMAIL = "info@moviekitonga.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
 
-const MONTHLY_PLANS: MonthlyPlan[] = [
+const VIP_PASS_PLANS: VipPassPlan[] = [
   {
-    id: "vip_30_pro",
-    days: 30,
+    id: "DAY",
+    days: 1,
+    amount: 1500,
+    labelSw: "Kifurushi cha Siku (VIP Zote)",
+    labelEn: "Day Pass (All VIP)",
+    badgeSw: "Haraka",
+    badgeEn: "Quick",
+  },
+  {
+    id: "WEEK",
+    days: 7,
     amount: 5000,
-    labelSw: "VIP Mwezi (Siku 30)",
-    labelEn: "Monthly VIP (30 Days)",
+    labelSw: "Kifurushi cha Wiki (VIP Zote)",
+    labelEn: "Weekly Pass (All VIP)",
     badgeSw: "Pendwa",
     badgeEn: "Popular",
   },
   {
-    id: "vip_30_max",
+    id: "MONTH",
     days: 30,
-    amount: 10000,
-    labelSw: "VIP Mwezi + 4K Priority",
-    labelEn: "Monthly VIP + 4K Priority",
+    amount: 15000,
+    labelSw: "Kifurushi cha Mwezi (VIP Zote)",
+    labelEn: "Monthly Pass (All VIP)",
     badgeSw: "Thamani Bora",
     badgeEn: "Best Value",
   },
@@ -765,6 +779,40 @@ function savePaidVideos(ids: string[]) {
   } catch {}
 }
 
+function loadStoredVipPass(): {
+  expiresAt?: number;
+  plan?: Exclude<VipPlanType, "MOVIE">;
+} {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(VIP_PASS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as {
+      expiresAt?: number;
+      plan?: Exclude<VipPlanType, "MOVIE">;
+    };
+    return {
+      expiresAt: Number(parsed?.expiresAt || 0) || undefined,
+      plan: parsed?.plan,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredVipPass(
+  expiresAt: number,
+  plan: Exclude<VipPlanType, "MOVIE">
+) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(
+      VIP_PASS_STORAGE_KEY,
+      JSON.stringify({ expiresAt, plan })
+    );
+  } catch {}
+}
+
 function buildMemberKey(rawInput: string): string {
   return rawInput.trim().toLowerCase().replace(/\s+/g, "");
 }
@@ -794,14 +842,30 @@ function loadMemberAccount(): MemberAccount | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(MEMBER_ACCOUNT_KEY);
-    if (!raw) return null;
+    const storedPass = loadStoredVipPass();
+    if (!raw) {
+      if (!storedPass.expiresAt) return null;
+      return {
+        identifier: "VIP Member",
+        memberKey: "vip_member",
+        paidIds: [],
+        vipPassExpiresAt: storedPass.expiresAt,
+        vipPassPlan: storedPass.plan,
+        updatedAt: Date.now(),
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<MemberAccount>;
     if (!parsed || typeof parsed !== "object" || !parsed.memberKey) return null;
+    const expiresAt = Math.max(
+      Number(parsed.vipPassExpiresAt || 0),
+      Number(storedPass.expiresAt || 0)
+    );
     return {
       identifier: String(parsed.identifier || ""),
       memberKey: String(parsed.memberKey),
       paidIds: Array.isArray(parsed.paidIds) ? parsed.paidIds.map(String) : [],
-      monthlyExpiresAt: Number(parsed.monthlyExpiresAt || 0) || undefined,
+      vipPassExpiresAt: expiresAt || undefined,
+      vipPassPlan: parsed.vipPassPlan || storedPass.plan,
       updatedAt: Number(parsed.updatedAt || Date.now()),
     };
   } catch {
@@ -912,6 +976,17 @@ function buildQuestionSet(step: number) {
   return { math, community, swapChoices };
 }
 
+function formatRemainingPass(expiresAt: number | undefined, isEn: boolean): string {
+  if (!expiresAt || expiresAt <= Date.now()) return "";
+  const diffMs = expiresAt - Date.now();
+  const totalHours = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60)));
+  if (totalHours < 48) {
+    return isEn ? `${totalHours}h left` : `Saa ${totalHours} zimebaki`;
+  }
+  const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  return isEn ? `${days}d left` : `Siku ${days} zimebaki`;
+}
+
 export default function HomePage() {
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
@@ -951,14 +1026,12 @@ export default function HomePage() {
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
 
-  // Monthly VIP checkout modal state
+  // VIP Pass + Single Movie checkout modal state
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutMovie, setCheckoutMovie] = useState<MovieItem | null>(null);
-  const [checkoutPlan, setCheckoutPlan] = useState<"MOVIE" | "MONTHLY">(
-    "MONTHLY"
-  );
-  const [selectedMonthlyPlan, setSelectedMonthlyPlan] = useState<MonthlyPlan>(
-    MONTHLY_PLANS[0]
+  const [checkoutPlan, setCheckoutPlan] = useState<VipPlanType>("WEEK");
+  const [selectedPassPlan, setSelectedPassPlan] = useState<VipPassPlan>(
+    VIP_PASS_PLANS[1]
   );
   const [checkoutPhone, setCheckoutPhone] = useState("");
   const [checkoutOrderId, setCheckoutOrderId] = useState("");
@@ -1016,8 +1089,12 @@ export default function HomePage() {
   const cleanSupportEmail = SUPPORT_EMAIL.trim();
   const hasSupportEmail = Boolean(cleanSupportEmail);
 
-  const hasActiveMonthlyVip = Boolean(
-    memberAccount?.monthlyExpiresAt && memberAccount.monthlyExpiresAt > Date.now()
+  const hasActiveVipPass = Boolean(
+    memberAccount?.vipPassExpiresAt && memberAccount.vipPassExpiresAt > Date.now()
+  );
+  const remainingPassLabel = formatRemainingPass(
+    memberAccount?.vipPassExpiresAt,
+    isEn
   );
 
   const stopPaymentVerification = useCallback(() => {
@@ -1338,7 +1415,8 @@ export default function HomePage() {
     (
       nextIds: string[],
       activeAcc: MemberAccount | null,
-      monthlyExpiresAt?: number
+      vipPassExpiresAt?: number,
+      vipPassPlan?: Exclude<VipPlanType, "MOVIE">
     ) => {
       savePaidVideos(nextIds);
       if (activeAcc?.memberKey) {
@@ -1349,7 +1427,8 @@ export default function HomePage() {
         const updatedAcc: MemberAccount = {
           ...activeAcc,
           paidIds: nextIds,
-          monthlyExpiresAt: monthlyExpiresAt ?? activeAcc.monthlyExpiresAt,
+          vipPassExpiresAt: vipPassExpiresAt ?? activeAcc.vipPassExpiresAt,
+          vipPassPlan: vipPassPlan ?? activeAcc.vipPassPlan,
           updatedAt: Date.now(),
         };
         setMemberAccount(updatedAcc);
@@ -1390,34 +1469,45 @@ export default function HomePage() {
     [memberAccount, persistPaidIdsForMember]
   );
 
-  const activateMonthlyMembership = useCallback(
-    (days = 30, phoneHint?: string) => {
-      const expiresAt = Date.now() + days * 24 * 60 * 60 * 1000;
+  const activateVipPass = useCallback(
+    (days: number, plan: Exclude<VipPlanType, "MOVIE">, phoneHint?: string) => {
+      const now = Date.now();
+      const baseTime =
+        memberAccount?.vipPassExpiresAt && memberAccount.vipPassExpiresAt > now
+          ? memberAccount.vipPassExpiresAt
+          : now;
+      const expiresAt = baseTime + days * 24 * 60 * 60 * 1000;
+      saveStoredVipPass(expiresAt, plan);
+
       const rawId = (phoneHint || memberAccount?.identifier || "").trim();
       const key = buildMemberKey(rawId || "vip_member");
       const acc: MemberAccount = {
         identifier: rawId || "VIP Member",
         memberKey: key,
         paidIds: paidVideoIds,
-        monthlyExpiresAt: expiresAt,
-        updatedAt: Date.now(),
+        vipPassExpiresAt: expiresAt,
+        vipPassPlan: plan,
+        updatedAt: now,
       };
       setMemberAccount(acc);
       saveMemberAccount(acc);
     },
-    [memberAccount?.identifier, paidVideoIds]
+    [memberAccount?.identifier, memberAccount?.vipPassExpiresAt, paidVideoIds]
   );
 
   const unlockAndReturnToMovie = useCallback(
     (
       movie: MovieItem,
       unlockedUrl?: string,
-      planType: "MOVIE" | "MONTHLY" = "MOVIE",
+      planType: VipPlanType = "MOVIE",
+      planDays = 0,
       phoneHint?: string
     ) => {
       const idStr = String(movie.id);
-      if (planType === "MONTHLY") {
-        activateMonthlyMembership(30, phoneHint);
+      if (planType === "DAY" || planType === "WEEK" || planType === "MONTH") {
+        const days =
+          planDays || (planType === "MONTH" ? 30 : planType === "WEEK" ? 7 : 1);
+        activateVipPass(days, planType, phoneHint);
       } else {
         addPaidVideoAuto(idStr);
       }
@@ -1452,10 +1542,18 @@ export default function HomePage() {
       setPlayTick((prev) => prev + 1);
       setCheckoutModalOpen(false);
       setPaymentNotice(
-        planType === "MONTHLY"
+        planType === "MONTH"
           ? isEn
-            ? "30-Day Monthly VIP activated across up to 2 devices!"
-            : "VIP ya Mwezi (Siku 30) imewashwa kwa vifaa 2!"
+            ? "30-Day All-VIP Pass active across up to 2 devices!"
+            : "Kifurushi cha Mwezi (VIP zote) kimewashwa kwa vifaa 2!"
+          : planType === "WEEK"
+          ? isEn
+            ? "7-Day All-VIP Pass active across up to 2 devices!"
+            : "Kifurushi cha Wiki (VIP zote) kimewashwa kwa vifaa 2!"
+          : planType === "DAY"
+          ? isEn
+            ? "24-Hour All-VIP Pass active across up to 2 devices!"
+            : "Kifurushi cha Siku (VIP zote) kimewashwa kwa vifaa 2!"
           : isEn
           ? `Payment confirmed! Playing ${movie.title}...`
           : `Malipo yamethibitishwa! Tunafungua ${movie.title}...`
@@ -1465,14 +1563,15 @@ export default function HomePage() {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
     },
-    [activateMonthlyMembership, addPaidVideoAuto, isEn]
+    [activateVipPass, addPaidVideoAuto, isEn]
   );
 
   const verifyOrderStatusOnce = useCallback(
     async (
       movie: MovieItem,
       orderId: string,
-      planType: "MOVIE" | "MONTHLY" = "MOVIE",
+      planType: VipPlanType = "MOVIE",
+      planDays = 0,
       phoneHint?: string
     ): Promise<boolean> => {
       try {
@@ -1491,6 +1590,7 @@ export default function HomePage() {
             movie,
             data.payment?.videoUrl,
             planType,
+            planDays,
             phoneHint
           );
           return true;
@@ -1503,26 +1603,29 @@ export default function HomePage() {
     [stopPaymentVerification, unlockAndReturnToMovie]
   );
 
-  // Poll when checkoutOrderId is set inside the monthly VIP modal
   useEffect(() => {
     if (!checkoutModalOpen || !checkoutOrderId || !checkoutMovie) return;
     let stopped = false;
 
     const tick = async () => {
       if (stopped) return;
+      const days =
+        checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days;
       const done = await verifyOrderStatusOnce(
         checkoutMovie,
         checkoutOrderId,
         checkoutPlan,
+        days,
         checkoutPhone
       );
-      if (done) {
-        setCheckoutSubmitting(false);
-      }
+      if (done) setCheckoutSubmitting(false);
     };
 
     void tick();
-    const interval = window.setInterval(() => void tick(), PAYMENT_POLL_INTERVAL_MS);
+    const interval = window.setInterval(
+      () => void tick(),
+      PAYMENT_POLL_INTERVAL_MS
+    );
     const timeout = window.setTimeout(() => {
       stopped = true;
       window.clearInterval(interval);
@@ -1544,6 +1647,7 @@ export default function HomePage() {
     checkoutOrderId,
     checkoutMovie,
     checkoutPlan,
+    selectedPassPlan.days,
     checkoutPhone,
     isEn,
     verifyOrderStatusOnce,
@@ -1570,7 +1674,8 @@ export default function HomePage() {
       identifier: cleanId,
       memberKey: key,
       paidIds: mergedIds,
-      monthlyExpiresAt: memberAccount?.monthlyExpiresAt,
+      vipPassExpiresAt: memberAccount?.vipPassExpiresAt,
+      vipPassPlan: memberAccount?.vipPassPlan,
       updatedAt: Date.now(),
     };
 
@@ -1614,7 +1719,7 @@ export default function HomePage() {
     const isPaid = isPaidAccess(movie.access);
     const alreadyUnlocked =
       !isPaid ||
-      hasActiveMonthlyVip ||
+      hasActiveVipPass ||
       paidVideoIds.includes(movieIdStr) ||
       Boolean(verifiedStreamUrls[movieIdStr]);
 
@@ -1626,7 +1731,9 @@ export default function HomePage() {
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisodeUrl("");
-    setPlayerMode(isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN");
+    setPlayerMode(
+      isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN"
+    );
     setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
 
@@ -1646,10 +1753,14 @@ export default function HomePage() {
 
   const openVipCheckoutModal = (
     movie: MovieItem,
-    defaultPlan: "MOVIE" | "MONTHLY" = "MONTHLY"
+    defaultPlan: VipPlanType = "WEEK"
   ) => {
     setCheckoutMovie(movie);
     setCheckoutPlan(defaultPlan);
+    if (defaultPlan !== "MOVIE") {
+      const found = VIP_PASS_PLANS.find((p) => p.id === defaultPlan);
+      if (found) setSelectedPassPlan(found);
+    }
     setCheckoutOrderId("");
     setCheckoutStatus("");
     setCheckoutError("");
@@ -1674,8 +1785,9 @@ export default function HomePage() {
     }
 
     const moviePrice = parseExactPrice(checkoutMovie.price) || 1000;
-    const amount =
-      checkoutPlan === "MONTHLY" ? selectedMonthlyPlan.amount : moviePrice;
+    const isPass = checkoutPlan !== "MOVIE";
+    const amount = isPass ? selectedPassPlan.amount : moviePrice;
+    const planDays = isPass ? selectedPassPlan.days : 0;
 
     setCheckoutSubmitting(true);
     setCheckoutStatus(
@@ -1692,7 +1804,7 @@ export default function HomePage() {
           phone: normalizedPhone,
           postId: String(checkoutMovie.id),
           planType: checkoutPlan,
-          planDays: checkoutPlan === "MONTHLY" ? selectedMonthlyPlan.days : 0,
+          planDays,
           amount,
           deviceId: getOrCreateDeviceId(),
         }),
@@ -1723,6 +1835,7 @@ export default function HomePage() {
         customerRef: normalizedPhone,
         amount,
         planType: checkoutPlan,
+        planDays,
         updatedAt: Date.now(),
       };
 
@@ -1934,7 +2047,7 @@ export default function HomePage() {
     : false;
   const isCurrentMovieUnlocked = activeMovie
     ? !isCurrentMoviePaid ||
-      hasActiveMonthlyVip ||
+      hasActiveVipPass ||
       paidVideoIds.includes(activeMovieIdStr) ||
       Boolean(verifiedStreamUrl)
     : false;
@@ -2326,9 +2439,9 @@ export default function HomePage() {
                   >
                     ✓
                   </span>
-                  {hasActiveMonthlyVip && (
+                  {hasActiveVipPass && (
                     <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[9px] font-black text-black">
-                      VIP 30D
+                      VIP · {remainingPassLabel}
                     </span>
                   )}
                 </div>
@@ -2844,16 +2957,12 @@ export default function HomePage() {
                 >
                   <div className="space-y-0.5 min-w-0">
                     <p className="text-xs font-black text-amber-400">
-                      ✦ {isEn ? "VIP Monthly & Single Pass" : "VIP ya Mwezi & Kipande"}
+                      ✦ {isEn ? "VIP Passes & Single Movie" : "Vifurushi vya VIP & Filamu Hii"}
                     </p>
                     <p className="text-[11px]">
-                      {currentMoviePriceTzs > 0
-                        ? isEn
-                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS for this title or go Monthly VIP (2 devices).`
-                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS kwa filamu hii au chukua VIP ya Mwezi (vifaa 2).`
-                        : isEn
-                        ? "Unlock unlimited VIP for 30 days across 2 devices."
-                        : "Fungua VIP yote kwa siku 30 kwenye vifaa 2."}
+                      {isEn
+                        ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP, 2 devices)."
+                        : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote, vifaa 2)."}
                     </p>
                     {verifyingMovieId === activeMovieIdStr && (
                       <p className="text-[11px] font-semibold text-amber-300">
@@ -2872,10 +2981,10 @@ export default function HomePage() {
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => openVipCheckoutModal(activeMovie, "MONTHLY")}
-                      className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-4 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
+                      onClick={() => openVipCheckoutModal(activeMovie, "MONTH")}
+                      className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-3.5 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
                     >
-                      ✦ {isEn ? "Monthly VIP" : "VIP ya Mwezi"}
+                      ✦ {isEn ? "Plans (Day/Week/Month)" : "Vifurushi"}
                     </button>
 
                     <button
@@ -2885,8 +2994,8 @@ export default function HomePage() {
                     >
                       {currentMoviePriceTzs > 0
                         ? isEn
-                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
-                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`
+                          ? `This Title ${currentMoviePriceTzs.toLocaleString()} TZS`
+                          : `Filamu Hii ${currentMoviePriceTzs.toLocaleString()} TZS`
                         : isEn
                         ? "Pay VIP"
                         : "Lipia VIP"}
@@ -2901,6 +3010,7 @@ export default function HomePage() {
                             activeMovie,
                             pendingOrder.orderId,
                             pendingOrder.planType || "MOVIE",
+                            pendingOrder.planDays || 0,
                             pendingOrder.customerRef
                           ).then((unlocked) => {
                             if (!unlocked) {
@@ -3250,7 +3360,7 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* Monthly VIP & PalmPesa Checkout Modal */}
+      {/* VIP Pass (Day / Week / Month) & Single Title Checkout Modal */}
       {checkoutModalOpen && checkoutMovie && (
         <div
           role="dialog"
@@ -3272,8 +3382,8 @@ export default function HomePage() {
                 </h3>
                 <p className="text-[11px] text-zinc-400">
                   {isEn
-                    ? "Works on Phone + PC (3rd device blocked)."
-                    : "Inafanya kazi Simu + PC (kifaa cha 3 kinazuiwa)."}
+                    ? "All-VIP passes unlock every VIP title until expiry."
+                    : "Vifurushi vya Siku/Wiki/Mwezi vinafungua VIP zote hadi muda uishe."}
                 </p>
               </div>
               <button
@@ -3286,71 +3396,57 @@ export default function HomePage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setCheckoutPlan("MONTHLY")}
-                className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                  checkoutPlan === "MONTHLY"
-                    ? "border-amber-400 bg-amber-500/15"
-                    : "border-zinc-800 bg-zinc-900/70"
-                }`}
-              >
-                <p className="text-[11px] font-black text-amber-300">
-                  {isEn ? "Monthly VIP" : "VIP ya Mwezi"}
-                </p>
-                <p className="text-xs font-extrabold text-white">
-                  {selectedMonthlyPlan.amount.toLocaleString()} TZS / 30d
-                </p>
-              </button>
+              {VIP_PASS_PLANS.map((plan) => {
+                const active =
+                  checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
+                return (
+                  <button
+                    key={plan.id}
+                    type="button"
+                    onClick={() => {
+                      setCheckoutPlan(plan.id);
+                      setSelectedPassPlan(plan);
+                    }}
+                    className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                      active
+                        ? "border-amber-400 bg-amber-500/20 text-white"
+                        : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
+                    }`}
+                  >
+                    <span className="text-[9px] font-black uppercase text-amber-300">
+                      {isEn ? plan.badgeEn : plan.badgeSw}
+                    </span>
+                    <p className="text-[11px] font-bold">
+                      {isEn ? plan.labelEn : plan.labelSw}
+                    </p>
+                    <p className="text-xs font-black text-amber-400">
+                      {plan.amount.toLocaleString()} TZS
+                    </p>
+                  </button>
+                );
+              })}
 
               <button
                 type="button"
                 onClick={() => setCheckoutPlan("MOVIE")}
                 className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
                   checkoutPlan === "MOVIE"
-                    ? "border-amber-400 bg-amber-500/15"
-                    : "border-zinc-800 bg-zinc-900/70"
+                    ? "border-amber-400 bg-amber-500/20 text-white"
+                    : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
                 }`}
               >
-                <p className="text-[11px] font-black text-zinc-200">
-                  {isEn ? "Single Title" : "Filamu Hii Tu"}
+                <span className="text-[9px] font-black uppercase text-emerald-300">
+                  {isEn ? "Single" : "Kipande"}
+                </span>
+                <p className="text-[11px] font-bold">
+                  {isEn ? "This Title Only" : "Filamu Hii Tu"}
                 </p>
-                <p className="text-xs font-extrabold text-white">
+                <p className="text-xs font-black text-amber-400">
                   {(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()}{" "}
                   TZS
                 </p>
               </button>
             </div>
-
-            {checkoutPlan === "MONTHLY" && (
-              <div className="grid grid-cols-2 gap-2">
-                {MONTHLY_PLANS.map((plan) => {
-                  const active = selectedMonthlyPlan.id === plan.id;
-                  return (
-                    <button
-                      key={plan.id}
-                      type="button"
-                      onClick={() => setSelectedMonthlyPlan(plan)}
-                      className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
-                        active
-                          ? "border-orange-400 bg-orange-500/20 text-white"
-                          : "border-zinc-800 bg-zinc-900 text-zinc-400"
-                      }`}
-                    >
-                      <span className="text-[9px] font-black uppercase text-amber-300">
-                        {isEn ? plan.badgeEn : plan.badgeSw}
-                      </span>
-                      <p className="text-[11px] font-bold">
-                        {isEn ? plan.labelEn : plan.labelSw}
-                      </p>
-                      <p className="text-xs font-black text-amber-400">
-                        {plan.amount.toLocaleString()} TZS
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
 
             <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
               <div>
@@ -3391,17 +3487,17 @@ export default function HomePage() {
                     ? isEn
                       ? "Waiting for PIN..."
                       : "Inasubiri PIN..."
-                    : checkoutPlan === "MONTHLY"
+                    : checkoutPlan === "MOVIE"
                     ? isEn
-                      ? `Pay ${selectedMonthlyPlan.amount.toLocaleString()} TZS (30 Days)`
-                      : `Lipia ${selectedMonthlyPlan.amount.toLocaleString()} TZS (Siku 30)`
+                      ? `Pay ${(
+                          parseExactPrice(checkoutMovie.price) || 1000
+                        ).toLocaleString()} TZS`
+                      : `Lipia ${(
+                          parseExactPrice(checkoutMovie.price) || 1000
+                        ).toLocaleString()} TZS`
                     : isEn
-                    ? `Pay ${(
-                        parseExactPrice(checkoutMovie.price) || 1000
-                      ).toLocaleString()} TZS`
-                    : `Lipia ${(
-                        parseExactPrice(checkoutMovie.price) || 1000
-                      ).toLocaleString()} TZS`}
+                    ? `Pay ${selectedPassPlan.amount.toLocaleString()} TZS (${selectedPassPlan.days}d)`
+                    : `Lipia ${selectedPassPlan.amount.toLocaleString()} TZS (Siku ${selectedPassPlan.days})`}
                 </button>
 
                 {checkoutOrderId && (
@@ -3412,6 +3508,7 @@ export default function HomePage() {
                         checkoutMovie,
                         checkoutOrderId,
                         checkoutPlan,
+                        checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days,
                         checkoutPhone
                       )
                     }
