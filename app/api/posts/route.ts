@@ -40,6 +40,14 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
 };
 
+function makeFallbackId(): string {
+  const webCrypto = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.randomUUID === "function") {
+    return webCrypto.randomUUID();
+  }
+  return `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 async function getEnvRecord(): Promise<Record<string, unknown>> {
   try {
     const ctx = await getCloudflareContext({ async: true });
@@ -208,7 +216,7 @@ function dedupePosts(list: Record<string, unknown>[]): Record<string, unknown>[]
     };
 
     const key =
-      postKey(item) || `idx_${orderedKeys.length}_${crypto.randomUUID()}`;
+      postKey(item) || `idx_${orderedKeys.length}_${makeFallbackId()}`;
     const existing = map.get(key);
 
     if (!existing) {
