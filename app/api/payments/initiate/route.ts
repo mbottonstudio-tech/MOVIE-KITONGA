@@ -171,6 +171,16 @@ export async function POST(req: NextRequest) {
   }
 
   const transactionId = makeTransactionId();
+  const customerName = String(
+    body?.name || body?.customerName || "Movie Kitonga User"
+  ).trim();
+  const customerEmail = String(
+    body?.email || `${phone}@moviekitonga.com`
+  ).trim();
+  const customerAddress = String(
+    body?.address || "Dar es Salaam, Tanzania"
+  ).trim();
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
 
@@ -179,6 +189,9 @@ export async function POST(req: NextRequest) {
     transaction_id: transactionId,
     amount,
     currency: "TZS",
+    name: customerName,
+    email: customerEmail,
+    address: customerAddress,
     payer_phone: phone,
     phone,
     callback_url: callbackUrl,
