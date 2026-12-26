@@ -556,9 +556,16 @@ function normalizeEpisodes(rawEpisodes: unknown): EpisodeItem[] {
   if (!Array.isArray(rawEpisodes)) return [];
   return rawEpisodes
     .map((ep, idx) => {
+      if (typeof ep === "string") {
+        const cleanUrl = ep.trim();
+        if (!cleanUrl) return null;
+        return { id: `ep_${idx + 1}`, title: `Episode ${idx + 1}`, url: cleanUrl };
+      }
       if (!ep || typeof ep !== "object") return null;
       const obj = ep as Record<string, unknown>;
-      const url = String(obj.url || obj.videoUrl || obj.video_url || "").trim();
+      const url = String(
+        obj.url || obj.videoUrl || obj.video_url || obj.stream_url || ""
+      ).trim();
       if (!url) return null;
       return {
         id: String(obj.id || `ep_${idx + 1}`),
@@ -578,7 +585,36 @@ function normalizeMovies(raw: unknown): MovieItem[] {
     })
     .map((item, idx) => {
       const rawEps =
-        item.episodes ?? item.episode_list ?? item.season_episodes ?? [];
+        item.episodes ??
+        item.episode_list ??
+        item.season_episodes ??
+        item.items ??
+        item.parts ??
+        [];
+      const normalizedEps = normalizeEpisodes(rawEps);
+      const primaryVideo = String(
+        item.videoUrl ||
+          item.video_url ||
+          item.stream_url ||
+          item.download_url ||
+          item.url ||
+          ""
+      );
+      const fallbackEps: EpisodeItem[] =
+        normalizedEps.length > 0
+          ? normalizedEps
+          : primaryVideo &&
+            (String(item.category || "").toLowerCase() === "season" ||
+              /episode|ep\s*\d+/i.test(String(item.title || "")))
+          ? [
+              {
+                id: `ep_main_${idx + 1}`,
+                title: String(item.title || "Episode 1"),
+                url: primaryVideo,
+              },
+            ]
+          : [];
+
       return {
         id: (item.id as string | number) ?? `movie_${idx + 1}`,
         title: String(item.title || item.name || "Untitled"),
@@ -590,14 +626,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         price: String(item.price || ""),
         paymentLink: String(item.paymentLink || item.payment_link || ""),
         description: String(item.description || ""),
-        videoUrl: String(
-          item.videoUrl ||
-            item.video_url ||
-            item.stream_url ||
-            item.download_url ||
-            item.url ||
-            ""
-        ),
+        videoUrl: primaryVideo,
         teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
         embedUrl: String(item.embedUrl || item.embed_url || ""),
         downloadUrl: String(
@@ -613,7 +642,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
           item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
         ),
         status: String(item.status || "PUBLISHED"),
-        episodes: normalizeEpisodes(rawEps),
+        episodes: fallbackEps,
       };
     });
 }
@@ -1716,7 +1745,7 @@ export default function HomePage() {
 
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
-    setActiveEpisodeUrl("");
+    setActiveEpisodeUrl(movie.episodes?.[0]?.url || "");
     setPlayerMode(
       isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN"
     );
@@ -3129,6 +3158,48 @@ export default function HomePage() {
                 )}
               </div>
 
+              {activeMovie.episodes && activeMovie.episodes.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-amber-400">
+                      Episodes ({activeMovie.episodes.length})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeMovie.episodes.map((ep, idx) => {
+                      const isEpActive =
+                        playerMode === "EPISODE" && activeEpisodeUrl === ep.url;
+                      return (
+                        <button
+                          key={ep.id || `${ep.title}_${idx}`}
+                          type="button"
+                          onClick={() => {
+                            if (isCurrentMoviePaid && !isCurrentMovieUnlocked) {
+                              openVipCheckoutModal(activeMovie, "WEEK");
+                              return;
+                            }
+                            setActiveEpisodeUrl(ep.url);
+                            setPlayerMode("EPISODE");
+                            setAutoPlayRequested(true);
+                            setPlayTick((prev) => prev + 1);
+                          }}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                            isEpActive
+                              ? "bg-amber-500 text-black"
+                              : darkMode
+                              ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                              : "bg-[#e6e2d8] text-zinc-900 hover:bg-[#ddd8cc]"
+                          }`}
+                        >
+                          {ep.title || `Episode ${idx + 1}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {activeRawDescription.trim() && (
                 <p
                   className={`text-xs leading-relaxed ${
@@ -3371,7 +3442,6 @@ export default function HomePage() {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md overflow-hidden rounded-2xl border border-amber-500/40 bg-zinc-950 text-zinc-100 shadow-2xl"
           >
-            {/* Header ya Brand ya Movie Kitonga */}
             <div className="flex items-start justify-between gap-2 border-b border-zinc-800 bg-gradient-to-r from-amber-500/15 via-zinc-900 to-zinc-950 px-5 py-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -3401,7 +3471,6 @@ export default function HomePage() {
             </div>
 
             <div className="space-y-4 p-5">
-              {/* Vifurushi */}
               <div className="grid grid-cols-2 gap-2">
                 {VIP_PASS_PLANS.map((plan) => {
                   const active =
@@ -3457,7 +3526,6 @@ export default function HomePage() {
                 </button>
               </div>
 
-              {/* Mitandao ya Simu Tanzania + Logo Badges */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
                   <span>
