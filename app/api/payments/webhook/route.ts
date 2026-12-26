@@ -92,7 +92,9 @@ function extractSecret(req: NextRequest): string {
   if (urlSecret) return urlSecret;
 
   const headerSecret = String(
-    req.headers.get("x-webhook-secret") || req.headers.get("x-callback-secret") || ""
+    req.headers.get("x-webhook-secret") ||
+      req.headers.get("x-callback-secret") ||
+      ""
   ).trim();
   if (headerSecret) return headerSecret;
 
@@ -121,12 +123,17 @@ async function verifyWithPalmPesa(
       }
     );
     if (!res.ok) return { verified: false };
-    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const json = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
     const nested =
       json?.data && typeof json.data === "object"
         ? (json.data as Record<string, unknown>)
         : json;
-    const remoteStatus = String(nested?.status || json?.status || "").toUpperCase();
+    const remoteStatus = String(
+      nested?.status || json?.status || ""
+    ).toUpperCase();
     return {
       verified:
         remoteStatus === "PAID" ||
@@ -193,7 +200,9 @@ export async function POST(req: NextRequest) {
 
   const existingOrderRaw =
     (await kv.get(`MK_ORDER:${orderId}`)) ||
-    (body.transaction_id ? await kv.get(`MK_ORDER:${body.transaction_id}`) : null);
+    (body.transaction_id
+      ? await kv.get(`MK_ORDER:${body.transaction_id}`)
+      : null);
 
   const existingOrder: OrderRecord | null = existingOrderRaw
     ? (JSON.parse(existingOrderRaw) as OrderRecord)
@@ -204,7 +213,10 @@ export async function POST(req: NextRequest) {
     env.PALMPESA_STATUS_ENDPOINT || DEFAULT_STATUS_BASE
   ).trim();
 
-  let remoteCheck = { verified: false, status: "" as string | undefined };
+  let remoteCheck: { verified: boolean; status?: string } = {
+    verified: false,
+    status: "",
+  };
   if (!secretMatches) {
     remoteCheck = await verifyWithPalmPesa(orderId, apiKey, statusBase);
     if (expectedSecret && !remoteCheck.verified) {
