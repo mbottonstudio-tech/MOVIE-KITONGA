@@ -71,6 +71,15 @@ type EngagementSummary = {
   comments: number;
 };
 
+type RemoteViewEntry = {
+  realViews?: number;
+  realLikes?: number;
+  displayViews?: number;
+  displayLikes?: number;
+  views?: number;
+  likes?: number;
+};
+
 const ADMIN_PASSCODE = "20031120";
 const ADMIN_AUTH_STORAGE_KEY = "movie_kitonga_admin_unlocked_v1";
 const SERVER_SYNCED_FLAG_KEY = "movie_kitonga_server_synced_v1";
@@ -183,6 +192,53 @@ function getPostEngagement(post: {
   return { views, likes, comments };
 }
 
+async function fetchRemoteViewsMap(): Promise<Record<string, RemoteViewEntry>> {
+  try {
+    const res = await fetch("/api/views", { cache: "no-store" });
+    if (!res.ok) return {};
+    const data = (await res.json()) as {
+      stats?: Record<string, RemoteViewEntry>;
+    };
+    if (!data?.stats || typeof data.stats !== "object") return {};
+    const map: Record<string, RemoteViewEntry> = {};
+    for (const [k, v] of Object.entries(data.stats)) {
+      map[k] = v;
+      map[k.toLowerCase()] = v;
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+function mergePostsWithRemoteStats(
+  list: AdminPost[],
+  statsMap: Record<string, RemoteViewEntry>
+): AdminPost[] {
+  return list.map((post) => {
+    const idKey = String(post.id);
+    const entry = statsMap[idKey] || statsMap[idKey.toLowerCase()];
+    if (!entry) return post;
+    const remoteViews = Math.max(
+      0,
+      Math.floor(
+        Number(entry.realViews ?? entry.displayViews ?? entry.views ?? 0) || 0
+      )
+    );
+    const remoteLikes = Math.max(
+      0,
+      Math.floor(
+        Number(entry.realLikes ?? entry.displayLikes ?? entry.likes ?? 0) || 0
+      )
+    );
+    return {
+      ...post,
+      views: Math.max(Number(post.views) || 0, remoteViews),
+      likes: Math.max(Number(post.likes) || 0, remoteLikes),
+    };
+  });
+}
+
 function getPlayableTeaserUrl(url?: string): string {
   if (!url) return "";
   const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
@@ -237,7 +293,6 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
   const rawVideo = String(item.videoUrl ?? item.url ?? "");
   const rawTeaser = String(item.teaserUrl ?? "");
 
-  // Original / real counters only (never inflated)
   const cleanViews = Math.max(0, Math.floor(Number(item.views) || 0));
   const cleanLikes = Math.max(0, Math.floor(Number(item.likes) || 0));
   const cleanComments = sanitizeComments(item.comments);
@@ -410,9 +465,21 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
 
-    async function fetchServerPosts() {
+    async function fetchServerPostsAndStats() {
       try {
-        const res = await fetch("/api/posts", { cache: "no-store" });
+        const [res, remoteStats] = await Promise.all([
+          fetch("/api/posts", { cache: "no-store" }),
+          fetchRemoteViewsMap(),
+        ]);
+
+        if (!active) return;
+
+        if (localLoaded.length > 0 && Object.keys(remoteStats).length > 0) {
+          const mergedLocal = mergePostsWithRemoteStats(localLoaded, remoteStats);
+          setPosts(mergedLocal);
+          saveAllPosts(mergedLocal);
+        }
+
         if (!res.ok) return;
         const data = await res.json();
         if (!active || !Array.isArray(data?.posts)) return;
@@ -427,13 +494,18 @@ export default function AdminPage() {
           )
         );
 
+        const mergedServer = mergePostsWithRemoteStats(
+          cleanServerPosts,
+          remoteStats
+        );
+
         const hasEverSynced =
           typeof window !== "undefined" &&
           localStorage.getItem(SERVER_SYNCED_FLAG_KEY) === "1";
 
-        if (cleanServerPosts.length > 0) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+        if (mergedServer.length > 0) {
+          setPosts(mergedServer);
+          saveAllPosts(mergedServer);
           try {
             localStorage.setItem(SERVER_SYNCED_FLAG_KEY, "1");
           } catch {}
@@ -444,13 +516,13 @@ export default function AdminPage() {
             body: JSON.stringify({ posts: localLoaded }),
           });
         } else if (data?.persistent === true) {
-          setPosts(cleanServerPosts);
-          saveAllPosts(cleanServerPosts);
+          setPosts(mergedServer);
+          saveAllPosts(mergedServer);
         }
       } catch {}
     }
 
-    fetchServerPosts();
+    fetchServerPostsAndStats();
     return () => {
       active = false;
     };
