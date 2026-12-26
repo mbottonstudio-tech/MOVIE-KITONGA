@@ -1,14 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPalmPesaConfig, getVideoPricing, saveOrder } from "@/lib/palmpesa";
 
+function normalizeTzPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("0") && digits.length === 10) {
+    return `255${digits.slice(1)}`;
+  }
+  return digits;
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const videoId = String(body.videoId || "").trim();
-  const phone = String(body.phone || "").trim();
+  const phone = normalizeTzPhone(String(body.phone || "").trim());
   const userId = String(body.userId || "guest").trim();
 
-  if (!videoId || !phone) {
-    return NextResponse.json({ error: "videoId na phone zinahitajika" }, { status: 400 });
+  if (!videoId || phone.length < 9) {
+    return NextResponse.json({ error: "videoId na phone sahihi zinahitajika" }, { status: 400 });
   }
 
   const video = await getVideoPricing(videoId);
@@ -27,6 +35,9 @@ export async function POST(req: NextRequest) {
 
   const transactionId = `MK-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
   const lockedAmount = Number(video.priceTzs);
+  if (!Number.isFinite(lockedAmount) || lockedAmount <= 0) {
+    return NextResponse.json({ error: "Bei ya video si sahihi" }, { status: 400 });
+  }
 
   await saveOrder({
     transactionId,
@@ -38,7 +49,8 @@ export async function POST(req: NextRequest) {
     createdAt: Date.now(),
   });
 
-  const res = await fetch(`${cfg.baseUrl}/api/pay`, {
+  const baseUrl = cfg.baseUrl.replace(/\/+$/, "");
+  const res = await fetch(`${baseUrl}/api/pay`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -50,6 +62,7 @@ export async function POST(req: NextRequest) {
       amount: lockedAmount,
       phone,
     }),
+    signal: AbortSignal.timeout(15_000),
   });
 
   const providerData = await res.json().catch(() => ({}));
