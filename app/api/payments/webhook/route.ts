@@ -198,6 +198,14 @@ export async function POST(req: NextRequest) {
   const secret = extractSecret(req);
   const secretMatches = Boolean(expectedSecret && secret === expectedSecret);
 
+  if (secret && expectedSecret && !secretMatches) {
+    console.warn("[webhook] Invalid webhook secret", { orderId });
+    return NextResponse.json(
+      { ok: false, error: "Invalid webhook secret" },
+      { status: 401 }
+    );
+  }
+
   const existingOrderRaw =
     (await kv.get(`MK_ORDER:${orderId}`)) ||
     (body.transaction_id
@@ -217,18 +225,9 @@ export async function POST(req: NextRequest) {
     verified: false,
     status: "",
   };
-  if (!secretMatches) {
+
+  if (!secretMatches && existingOrder) {
     remoteCheck = await verifyWithPalmPesa(orderId, apiKey, statusBase);
-    if (expectedSecret && !remoteCheck.verified) {
-      console.warn("[webhook] Unauthorized callback attempt", {
-        orderId,
-        remoteStatus: remoteCheck.status,
-      });
-      return NextResponse.json(
-        { ok: false, error: "Unauthorized" },
-        { status: 401 }
-      );
-    }
   }
 
   const effectiveStatus = remoteCheck.verified ? "PAID" : status;
