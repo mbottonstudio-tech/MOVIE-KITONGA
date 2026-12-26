@@ -6,6 +6,17 @@ export const dynamic = "force-dynamic";
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 
+type PlanType = "MOVIE" | "DAY" | "WEEK" | "MONTH";
+
+const PASS_PLANS: Record<
+  Exclude<PlanType, "MOVIE">,
+  { days: number; amount: number }
+> = {
+  DAY: { days: 1, amount: 1500 },
+  WEEK: { days: 7, amount: 5000 },
+  MONTH: { days: 30, amount: 15000 },
+};
+
 type KVLike = {
   get: <T = unknown>(
     key: string,
@@ -41,6 +52,14 @@ function parsePriceTzs(raw: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+function normalizePlanType(raw: unknown): PlanType {
+  const val = String(raw || "MOVIE").trim().toUpperCase();
+  if (val === "DAY" || val === "DAILY") return "DAY";
+  if (val === "WEEK" || val === "WEEKLY") return "WEEK";
+  if (val === "MONTH" || val === "MONTHLY") return "MONTH";
+  return "MOVIE";
+}
+
 async function getEnv(): Promise<Record<string, unknown>> {
   try {
     const ctx = await getCloudflareContext({ async: true });
@@ -68,6 +87,7 @@ export async function POST(req: NextRequest) {
   const phone = normalizePhone(String(body?.phone || ""));
   const postId = String(body?.postId || "").trim();
   const episodeId = String(body?.episodeId || "").trim();
+  const planType = normalizePlanType(body?.planType);
 
   if (!phone || !postId) {
     return NextResponse.json(
@@ -89,21 +109,30 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const savedPosts = (await kv.get<PostLike[]>(POSTS_KV_KEY, "json")) || [];
-  const post = savedPosts.find(
-    (p) => String(p.id ?? "").toLowerCase() === postId.toLowerCase()
-  );
+  let amount = 0;
+  let planDays = 0;
 
-  const episode = episodeId
-    ? post?.episodes?.find(
-        (ep) => String(ep.id ?? "").toLowerCase() === episodeId.toLowerCase()
-      )
-    : undefined;
+  if (planType !== "MOVIE") {
+    const planConfig = PASS_PLANS[planType];
+    amount = planConfig.amount;
+    planDays = planConfig.days;
+  } else {
+    const savedPosts = (await kv.get<PostLike[]>(POSTS_KV_KEY, "json")) || [];
+    const post = savedPosts.find(
+      (p) => String(p.id ?? "").toLowerCase() === postId.toLowerCase()
+    );
 
-  const amount =
-    parsePriceTzs(episode?.price) ||
-    parsePriceTzs(post?.price) ||
-    parsePriceTzs(body?.amount);
+    const episode = episodeId
+      ? post?.episodes?.find(
+          (ep) => String(ep.id ?? "").toLowerCase() === episodeId.toLowerCase()
+        )
+      : undefined;
+
+    amount =
+      parsePriceTzs(episode?.price) ||
+      parsePriceTzs(post?.price) ||
+      parsePriceTzs(body?.amount);
+  }
 
   if (amount <= 0) {
     return NextResponse.json(
@@ -128,7 +157,7 @@ export async function POST(req: NextRequest) {
       currency: "TZS",
       payer_phone: phone,
       callback_url: `${origin}/api/payments/webhook`,
-      metadata: { postId, episodeId, userRef },
+      metadata: { postId, episodeId, planType, planDays, userRef },
     }),
   });
 
@@ -149,6 +178,8 @@ export async function POST(req: NextRequest) {
       transactionId,
       postId,
       episodeId: episodeId || undefined,
+      planType,
+      planDays,
       amount,
       currency: "TZS",
       phone,
@@ -162,6 +193,8 @@ export async function POST(req: NextRequest) {
     ok: true,
     orderId,
     transactionId,
+    planType,
+    planDays,
     amount,
     currency: "TZS",
   });
