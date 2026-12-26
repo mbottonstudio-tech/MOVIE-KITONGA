@@ -5,7 +5,6 @@ export const dynamic = "force-dynamic";
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const POSTS_R2_KEY = "movie_kitonga_posts_v1.json";
-const memoryPosts: Record<string, unknown>[] = [];
 
 type KVNamespaceLike = {
   get: <T = unknown>(
@@ -35,7 +34,7 @@ type R2BucketLike = {
 type StorageBackend =
   | { storage: "kv"; persistent: true; kv: KVNamespaceLike; r2: null }
   | { storage: "r2"; persistent: true; kv: null; r2: R2BucketLike }
-  | { storage: "memory"; persistent: false; kv: null; r2: null };
+  | { storage: "none"; persistent: false; kv: null; r2: null };
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -56,11 +55,6 @@ async function getEnvRecord(): Promise<Record<string, unknown>> {
     } catch {
       // Wakati wa build au nje ya request context
     }
-  }
-
-  const g = globalThis as Record<string, unknown>;
-  if (g.env && typeof g.env === "object") {
-    return g.env as Record<string, unknown>;
   }
   return {};
 }
@@ -86,7 +80,7 @@ async function getStorageBackend(): Promise<StorageBackend> {
     return { storage: "r2", persistent: true, kv: null, r2: bucket };
   }
 
-  return { storage: "memory", persistent: false, kv: null, r2: null };
+  return { storage: "none", persistent: false, kv: null, r2: null };
 }
 
 function extractPosts(raw: unknown): Record<string, unknown>[] {
@@ -224,64 +218,61 @@ async function loadPosts(
   backend: StorageBackend
 ): Promise<Record<string, unknown>[]> {
   if (backend.storage === "kv") {
-    try {
-      const saved = await backend.kv.get<unknown>(POSTS_KV_KEY, "json");
-      if (saved !== null && saved !== undefined) {
-        const parsed = dedupePosts(extractPosts(saved));
-        memoryPosts.splice(0, memoryPosts.length, ...parsed);
-        return parsed;
-      }
-    } catch {
-      // Endelea kwenye memory
-    }
+    const saved = await backend.kv.get<unknown>(POSTS_KV_KEY, "json");
+    return saved ? dedupePosts(extractPosts(saved)) : [];
   }
 
   if (backend.storage === "r2") {
-    try {
-      const obj = await backend.r2.get(POSTS_R2_KEY);
-      if (obj) {
-        const saved = await obj.json();
-        const parsed = dedupePosts(extractPosts(saved));
-        memoryPosts.splice(0, memoryPosts.length, ...parsed);
-        return parsed;
-      }
-    } catch {
-      // Endelea kwenye memory
-    }
+    const obj = await backend.r2.get(POSTS_R2_KEY);
+    if (!obj) return [];
+    const saved = await obj.json();
+    return dedupePosts(extractPosts(saved));
   }
 
-  return [...memoryPosts];
+  return [];
 }
 
 async function savePosts(
   backend: StorageBackend,
   list: Record<string, unknown>[]
-): Promise<{ persistent: boolean; storage: "kv" | "r2" | "memory" }> {
-  memoryPosts.splice(0, memoryPosts.length, ...list);
-
+): Promise<boolean> {
   if (backend.storage === "kv") {
     await backend.kv.put(POSTS_KV_KEY, JSON.stringify(list));
-    return { persistent: true, storage: "kv" };
+    return true;
   }
 
   if (backend.storage === "r2") {
     await backend.r2.put(POSTS_R2_KEY, JSON.stringify(list), {
       httpMetadata: { contentType: "application/json" },
     });
-    return { persistent: true, storage: "r2" };
+    return true;
   }
 
-  return { persistent: false, storage: "memory" };
+  return false;
 }
 
 export async function GET() {
   try {
     const backend = await getStorageBackend();
+    if (!backend.persistent) {
+      return NextResponse.json(
+        {
+          ok: false,
+          persistent: false,
+          storage: "none",
+          error: "MOVIE_KITONGA_KV binding is missing",
+          posts: [],
+          movies: [],
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const posts = await loadPosts(backend);
     return NextResponse.json(
       {
         ok: true,
-        persistent: backend.persistent,
+        persistent: true,
         storage: backend.storage,
         posts,
         movies: posts,
@@ -304,6 +295,13 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const backend = await getStorageBackend();
+    if (!backend.persistent) {
+      return NextResponse.json(
+        { ok: false, error: "MOVIE_KITONGA_KV binding is missing" },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const body = (await req.json()) as Record<string, unknown>;
     const bulkList = extractPosts(body);
 
@@ -313,7 +311,7 @@ export async function POST(req: Request) {
         return NextResponse.json(
           {
             ok: true,
-            persistent: backend.persistent,
+            persistent: true,
             storage: backend.storage,
             posts: existing,
             total: existing.length,
@@ -324,11 +322,12 @@ export async function POST(req: Request) {
       }
 
       const nextList = dedupePosts(bulkList);
-      const saved = await savePosts(backend, nextList);
+      await savePosts(backend, nextList);
       return NextResponse.json(
         {
           ok: true,
-          ...saved,
+          persistent: true,
+          storage: backend.storage,
           posts: nextList,
           total: nextList.length,
         },
@@ -357,11 +356,12 @@ export async function POST(req: Request) {
           : [record, ...current];
 
       const deduped = dedupePosts(updated);
-      const saved = await savePosts(backend, deduped);
+      await savePosts(backend, deduped);
       return NextResponse.json(
         {
           ok: true,
-          ...saved,
+          persistent: true,
+          storage: backend.storage,
           post: record,
           posts: deduped,
           total: deduped.length,
@@ -385,6 +385,13 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const backend = await getStorageBackend();
+    if (!backend.persistent) {
+      return NextResponse.json(
+        { ok: false, error: "MOVIE_KITONGA_KV binding is missing" },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const url = new URL(req.url);
     const id = normalizeId(url.searchParams.get("id"));
     if (!id) {
@@ -396,12 +403,13 @@ export async function DELETE(req: Request) {
 
     const current = await loadPosts(backend);
     const filtered = current.filter((item) => normalizeId(item.id) !== id);
-    const saved = await savePosts(backend, filtered);
+    await savePosts(backend, filtered);
 
     return NextResponse.json(
       {
         ok: true,
-        ...saved,
+        persistent: true,
+        storage: backend.storage,
         posts: filtered,
         total: filtered.length,
       },
