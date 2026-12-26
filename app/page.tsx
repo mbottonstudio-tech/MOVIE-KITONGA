@@ -70,6 +70,7 @@ type PendingPaymentOrder = {
   orderId: string;
   customerRef: string;
   amount: number;
+  planType?: "MOVIE" | "MONTHLY";
   updatedAt: number;
 };
 
@@ -77,6 +78,7 @@ type MemberAccount = {
   identifier: string;
   memberKey: string;
   paidIds: string[];
+  monthlyExpiresAt?: number;
   updatedAt: number;
 };
 
@@ -106,6 +108,16 @@ type RemoteStatEntry = {
 };
 
 type EngagementAction = "real_view" | "real_like" | "real_unlike";
+
+type MonthlyPlan = {
+  id: string;
+  days: number;
+  amount: number;
+  labelSw: string;
+  labelEn: string;
+  badgeSw: string;
+  badgeEn: string;
+};
 
 interface HlsLevel {
   height?: number;
@@ -154,15 +166,37 @@ const MEMBER_ACCOUNT_KEY = "movie_kitonga_member_account_v1";
 const MEMBER_VAULTS_KEY = "movie_kitonga_member_vaults_v1";
 const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
+const DEVICE_ID_STORAGE_KEY = "mk_device_id_v1";
 
 const SYNC_INTERVAL_MS = 60_000;
-const PAYMENT_POLL_INTERVAL_MS = 4_000;
-const PAYMENT_POLL_MAX_MS = 60_000;
+const PAYMENT_POLL_INTERVAL_MS = 3_000;
+const PAYMENT_POLL_MAX_MS = 120_000;
 
 const DEFAULT_LOGO_PATH = "/logo.png";
 const SUPPORT_EMAIL = "info@moviekitonga.com";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
+
+const MONTHLY_PLANS: MonthlyPlan[] = [
+  {
+    id: "vip_30_pro",
+    days: 30,
+    amount: 5000,
+    labelSw: "VIP Mwezi (Siku 30)",
+    labelEn: "Monthly VIP (30 Days)",
+    badgeSw: "Pendwa",
+    badgeEn: "Popular",
+  },
+  {
+    id: "vip_30_max",
+    days: 30,
+    amount: 10000,
+    labelSw: "VIP Mwezi + 4K Priority",
+    labelEn: "Monthly VIP + 4K Priority",
+    badgeSw: "Thamani Bora",
+    badgeEn: "Best Value",
+  },
+];
 
 const FALLBACK_QUALITY_BUTTONS: QualityOption[] = [
   { level: -1, label: "Auto" },
@@ -235,6 +269,30 @@ function safeEncodeUrl(raw: string): string {
   } catch {
     return encodeURI(raw).replace(/#/g, "%23");
   }
+}
+
+function getOrCreateDeviceId(): string {
+  if (typeof window === "undefined") return "srv_device";
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.trim().length >= 8) return existing.trim();
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `dev_${crypto.randomUUID()}`
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev_session_${Date.now()}`;
+  }
+}
+
+function normalizePhoneTz(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("0") && digits.length === 10) {
+    return `255${digits.slice(1)}`;
+  }
+  return digits;
 }
 
 function getVisitorKey(): string {
@@ -743,6 +801,7 @@ function loadMemberAccount(): MemberAccount | null {
       identifier: String(parsed.identifier || ""),
       memberKey: String(parsed.memberKey),
       paidIds: Array.isArray(parsed.paidIds) ? parsed.paidIds.map(String) : [],
+      monthlyExpiresAt: Number(parsed.monthlyExpiresAt || 0) || undefined,
       updatedAt: Number(parsed.updatedAt || Date.now()),
     };
   } catch {
@@ -853,25 +912,6 @@ function buildQuestionSet(step: number) {
   return { math, community, swapChoices };
 }
 
-async function postJsonWithFallback(
-  endpoints: string[],
-  payload: Record<string, unknown>
-): Promise<Response | null> {
-  for (const endpoint of endpoints) {
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        cache: "no-store",
-      });
-      if (res.status === 404) continue;
-      return res;
-    } catch {}
-  }
-  return null;
-}
-
 export default function HomePage() {
   const [movies, setMovies] = useState<MovieItem[]>([]);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
@@ -907,8 +947,24 @@ export default function HomePage() {
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState("");
+  const [deviceLockNotice, setDeviceLockNotice] = useState("");
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
+
+  // Monthly VIP checkout modal state
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [checkoutMovie, setCheckoutMovie] = useState<MovieItem | null>(null);
+  const [checkoutPlan, setCheckoutPlan] = useState<"MOVIE" | "MONTHLY">(
+    "MONTHLY"
+  );
+  const [selectedMonthlyPlan, setSelectedMonthlyPlan] = useState<MonthlyPlan>(
+    MONTHLY_PLANS[0]
+  );
+  const [checkoutPhone, setCheckoutPhone] = useState("");
+  const [checkoutOrderId, setCheckoutOrderId] = useState("");
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
+  const [checkoutStatus, setCheckoutStatus] = useState("");
+  const [checkoutError, setCheckoutError] = useState("");
 
   const engagementSectionRef = useRef<HTMLDivElement | null>(null);
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
@@ -954,6 +1010,15 @@ export default function HomePage() {
     primarySmoke: "rgba(129, 140, 248, 0.22)",
     midSmoke: "rgba(99, 102, 241, 0.14)",
   });
+
+  const isEn = settings.language === "en";
+  const siteTitle = settings.siteName || "MOVIE KITONGA";
+  const cleanSupportEmail = SUPPORT_EMAIL.trim();
+  const hasSupportEmail = Boolean(cleanSupportEmail);
+
+  const hasActiveMonthlyVip = Boolean(
+    memberAccount?.monthlyExpiresAt && memberAccount.monthlyExpiresAt > Date.now()
+  );
 
   const stopPaymentVerification = useCallback(() => {
     if (verifyPollRef.current !== null && typeof window !== "undefined") {
@@ -1006,6 +1071,9 @@ export default function HomePage() {
 
       const savedMember = loadMemberAccount();
       setMemberAccount(savedMember);
+      if (savedMember?.identifier) {
+        setCheckoutPhone((prev) => prev || savedMember.identifier);
+      }
 
       let activePaidIds = loadPaidVideos();
       if (savedMember) {
@@ -1110,6 +1178,40 @@ export default function HomePage() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [darkMode, refreshQuestions, syncFromPermanentHost]);
+
+  const checkTwoDeviceLimit = useCallback(
+    async (postId: string, accountHint?: string): Promise<boolean> => {
+      const deviceId = getOrCreateDeviceId();
+      const accountId = normalizePhoneTz(
+        accountHint || memberAccount?.identifier || ""
+      );
+      if (!accountId) return true;
+
+      try {
+        const res = await fetch("/api/entitlements/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accountId, postId, deviceId }),
+          cache: "no-store",
+        });
+        if (res.status === 403) {
+          const data = (await res.json().catch(() => ({}))) as {
+            message?: string;
+          };
+          setDeviceLockNotice(
+            data?.message ||
+              "Akaunti hii tayari inatumika kwenye vifaa 2 (simu na PC). Kifaa cha 3 hakiruhusiwi."
+          );
+          return false;
+        }
+        setDeviceLockNotice("");
+        return true;
+      } catch {
+        return true;
+      }
+    },
+    [memberAccount?.identifier]
+  );
 
   const activeMovie = selectedMovie;
   const activeRawDescription = activeMovie?.description || "";
@@ -1219,11 +1321,6 @@ export default function HomePage() {
     [likedIds, playTick]
   );
 
-  const isEn = settings.language === "en";
-  const siteTitle = settings.siteName || "MOVIE KITONGA";
-  const cleanSupportEmail = SUPPORT_EMAIL.trim();
-  const hasSupportEmail = Boolean(cleanSupportEmail);
-
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.documentElement.lang = settings.language;
@@ -1238,7 +1335,11 @@ export default function HomePage() {
   };
 
   const persistPaidIdsForMember = useCallback(
-    (nextIds: string[], activeAcc: MemberAccount | null) => {
+    (
+      nextIds: string[],
+      activeAcc: MemberAccount | null,
+      monthlyExpiresAt?: number
+    ) => {
       savePaidVideos(nextIds);
       if (activeAcc?.memberKey) {
         const vaults = loadMemberVaults();
@@ -1248,6 +1349,7 @@ export default function HomePage() {
         const updatedAcc: MemberAccount = {
           ...activeAcc,
           paidIds: nextIds,
+          monthlyExpiresAt: monthlyExpiresAt ?? activeAcc.monthlyExpiresAt,
           updatedAt: Date.now(),
         };
         setMemberAccount(updatedAcc);
@@ -1288,10 +1390,37 @@ export default function HomePage() {
     [memberAccount, persistPaidIdsForMember]
   );
 
+  const activateMonthlyMembership = useCallback(
+    (days = 30, phoneHint?: string) => {
+      const expiresAt = Date.now() + days * 24 * 60 * 60 * 1000;
+      const rawId = (phoneHint || memberAccount?.identifier || "").trim();
+      const key = buildMemberKey(rawId || "vip_member");
+      const acc: MemberAccount = {
+        identifier: rawId || "VIP Member",
+        memberKey: key,
+        paidIds: paidVideoIds,
+        monthlyExpiresAt: expiresAt,
+        updatedAt: Date.now(),
+      };
+      setMemberAccount(acc);
+      saveMemberAccount(acc);
+    },
+    [memberAccount?.identifier, paidVideoIds]
+  );
+
   const unlockAndReturnToMovie = useCallback(
-    (movie: MovieItem, unlockedUrl?: string) => {
+    (
+      movie: MovieItem,
+      unlockedUrl?: string,
+      planType: "MOVIE" | "MONTHLY" = "MOVIE",
+      phoneHint?: string
+    ) => {
       const idStr = String(movie.id);
-      addPaidVideoAuto(idStr);
+      if (planType === "MONTHLY") {
+        activateMonthlyMembership(30, phoneHint);
+      } else {
+        addPaidVideoAuto(idStr);
+      }
 
       if (unlockedUrl && unlockedUrl.trim()) {
         setVerifiedStreamUrls((prev) => ({
@@ -1321,8 +1450,13 @@ export default function HomePage() {
       setPlayerMode("MAIN");
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
+      setCheckoutModalOpen(false);
       setPaymentNotice(
-        isEn
+        planType === "MONTHLY"
+          ? isEn
+            ? "30-Day Monthly VIP activated across up to 2 devices!"
+            : "VIP ya Mwezi (Siku 30) imewashwa kwa vifaa 2!"
+          : isEn
           ? `Payment confirmed! Playing ${movie.title}...`
           : `Malipo yamethibitishwa! Tunafungua ${movie.title}...`
       );
@@ -1331,68 +1465,89 @@ export default function HomePage() {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
     },
-    [addPaidVideoAuto, isEn]
+    [activateMonthlyMembership, addPaidVideoAuto, isEn]
   );
 
-  const verifyOrderOnce = useCallback(
-    async (movie: MovieItem, order: PendingPaymentOrder): Promise<boolean> => {
-      const res = await postJsonWithFallback(
-        ["/api/payments/verify", "/api/verify-payment"],
-        {
-          orderId: order.orderId,
-          customerRef: order.customerRef,
-          phone: memberAccount?.identifier || "",
-          movieId: String(movie.id),
-        }
-      );
-
-      if (!res || !res.ok) return false;
-
-      const data = (await res.json().catch(() => ({}))) as {
-        paid?: boolean;
-        unlocked?: boolean;
-        videoUrl?: string;
-        streamUrl?: string;
-        url?: string;
-      };
-
-      if (data?.paid === true || data?.unlocked === true) {
-        stopPaymentVerification();
-        const streamUrl =
-          data.videoUrl || data.streamUrl || data.url || undefined;
-        unlockAndReturnToMovie(movie, streamUrl);
-        return true;
-      }
-      return false;
-    },
-    [memberAccount?.identifier, stopPaymentVerification, unlockAndReturnToMovie]
-  );
-
-  const startAutoVerifyForMovie = useCallback(
-    (movie: MovieItem, order: PendingPaymentOrder) => {
-      if (typeof window === "undefined") return;
-      stopPaymentVerification();
-
-      const idStr = String(movie.id);
-      setVerifyingMovieId(idStr);
-
-      void verifyOrderOnce(movie, order);
-
-      verifyPollRef.current = window.setInterval(() => {
-        void verifyOrderOnce(movie, order);
-      }, PAYMENT_POLL_INTERVAL_MS);
-
-      verifyTimeoutRef.current = window.setTimeout(() => {
-        stopPaymentVerification();
-        setPaymentNotice(
-          isEn
-            ? "No confirmation yet. Click Check Now after paying, or verify webhook."
-            : "Bado hakuna uthibitisho. Bofya Kagua Sasa baada ya kulipa, au hakiki webhook."
+  const verifyOrderStatusOnce = useCallback(
+    async (
+      movie: MovieItem,
+      orderId: string,
+      planType: "MOVIE" | "MONTHLY" = "MOVIE",
+      phoneHint?: string
+    ): Promise<boolean> => {
+      try {
+        const res = await fetch(
+          `/api/payments/status?orderId=${encodeURIComponent(orderId)}`,
+          { cache: "no-store" }
         );
-      }, PAYMENT_POLL_MAX_MS);
+        if (!res.ok) return false;
+        const data = (await res.json().catch(() => ({}))) as {
+          paid?: boolean;
+          payment?: { videoUrl?: string };
+        };
+        if (data?.paid === true) {
+          stopPaymentVerification();
+          unlockAndReturnToMovie(
+            movie,
+            data.payment?.videoUrl,
+            planType,
+            phoneHint
+          );
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
     },
-    [isEn, stopPaymentVerification, verifyOrderOnce]
+    [stopPaymentVerification, unlockAndReturnToMovie]
   );
+
+  // Poll when checkoutOrderId is set inside the monthly VIP modal
+  useEffect(() => {
+    if (!checkoutModalOpen || !checkoutOrderId || !checkoutMovie) return;
+    let stopped = false;
+
+    const tick = async () => {
+      if (stopped) return;
+      const done = await verifyOrderStatusOnce(
+        checkoutMovie,
+        checkoutOrderId,
+        checkoutPlan,
+        checkoutPhone
+      );
+      if (done) {
+        setCheckoutSubmitting(false);
+      }
+    };
+
+    void tick();
+    const interval = window.setInterval(() => void tick(), PAYMENT_POLL_INTERVAL_MS);
+    const timeout = window.setTimeout(() => {
+      stopped = true;
+      window.clearInterval(interval);
+      setCheckoutSubmitting(false);
+      setCheckoutError(
+        isEn
+          ? "Waiting timed out. If you paid, tap Check Now."
+          : "Muda umeisha. Kama umelipa, bonyeza Kagua Sasa."
+      );
+    }, PAYMENT_POLL_MAX_MS);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      window.clearTimeout(timeout);
+    };
+  }, [
+    checkoutModalOpen,
+    checkoutOrderId,
+    checkoutMovie,
+    checkoutPlan,
+    checkoutPhone,
+    isEn,
+    verifyOrderStatusOnce,
+  ]);
 
   const handleOptionalMemberSignIn = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1415,6 +1570,7 @@ export default function HomePage() {
       identifier: cleanId,
       memberKey: key,
       paidIds: mergedIds,
+      monthlyExpiresAt: memberAccount?.monthlyExpiresAt,
       updatedAt: Date.now(),
     };
 
@@ -1424,11 +1580,12 @@ export default function HomePage() {
     savePaidVideos(mergedIds);
     vaults[key] = mergedIds;
     saveMemberVaults(vaults);
+    setCheckoutPhone(cleanId);
     setMemberInput("");
     setMemberStatusMsg(
       isEn
-        ? `Signed in (${cleanId}). Saved on this device.`
-        : `Umeingia (${cleanId}). Imehifadhiwa kwenye kifaa hiki.`
+        ? `Signed in (${cleanId}). Up to 2 devices allowed.`
+        : `Umeingia (${cleanId}). Hadi vifaa 2 vinaruhusiwa.`
     );
   };
 
@@ -1440,33 +1597,6 @@ export default function HomePage() {
     );
   };
 
-  const ensureOrderForMovie = useCallback(
-    (movie: MovieItem): PendingPaymentOrder => {
-      const idStr = String(movie.id);
-      const exactPrice = parseExactPrice(movie.price);
-      const existing = paymentOrders[idStr];
-      if (existing && existing.amount === exactPrice) return existing;
-
-      const created: PendingPaymentOrder = {
-        orderId: `MK_${idStr}_${Date.now()}`,
-        customerRef: memberAccount?.memberKey
-          ? `${memberAccount.memberKey}_${idStr}`
-          : `CUST_${idStr}`,
-        amount: exactPrice,
-        updatedAt: Date.now(),
-      };
-
-      setPaymentOrders((prev) => {
-        const next = { ...prev, [idStr]: created };
-        savePaymentOrders(next);
-        return next;
-      });
-
-      return created;
-    },
-    [paymentOrders, memberAccount]
-  );
-
   const resetAdultPrompt = (seedOffset: number) => {
     setAgeInput("");
     setMathInput("");
@@ -1476,27 +1606,27 @@ export default function HomePage() {
     refreshQuestions(seedOffset);
   };
 
-  const openMovieDirectly = (movie: MovieItem) => {
+  const openMovieDirectly = async (movie: MovieItem) => {
     stopPaymentVerification();
     setPaymentNotice("");
+    setDeviceLockNotice("");
     const movieIdStr = String(movie.id);
     const isPaid = isPaidAccess(movie.access);
-    const alreadyUnlocked = !isPaid || Boolean(verifiedStreamUrls[movieIdStr]);
+    const alreadyUnlocked =
+      !isPaid ||
+      hasActiveMonthlyVip ||
+      paidVideoIds.includes(movieIdStr) ||
+      Boolean(verifiedStreamUrls[movieIdStr]);
 
-    if (isPaid && !alreadyUnlocked) {
-      ensureOrderForMovie(movie);
+    if (isPaid && alreadyUnlocked) {
+      const okDevice = await checkTwoDeviceLimit(movieIdStr);
+      if (!okDevice) return;
     }
 
     loadedSourceRef.current = "";
     setSelectedMovie(movie);
     setActiveEpisodeUrl("");
-
-    if (isPaid && !alreadyUnlocked && movie.teaserUrl) {
-      setPlayerMode("TEASER");
-    } else {
-      setPlayerMode("MAIN");
-    }
-
+    setPlayerMode(isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN");
     setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
 
@@ -1511,85 +1641,111 @@ export default function HomePage() {
       resetAdultPrompt(1);
       return;
     }
-    openMovieDirectly(movie);
+    void openMovieDirectly(movie);
   };
 
-  const handlePayVipClick = async (movie: MovieItem, amountTzs: number) => {
-    const exactPrice = parseExactPrice(movie.price) || amountTzs;
-    if (exactPrice <= 0) {
-      setPaymentNotice(
+  const openVipCheckoutModal = (
+    movie: MovieItem,
+    defaultPlan: "MOVIE" | "MONTHLY" = "MONTHLY"
+  ) => {
+    setCheckoutMovie(movie);
+    setCheckoutPlan(defaultPlan);
+    setCheckoutOrderId("");
+    setCheckoutStatus("");
+    setCheckoutError("");
+    setCheckoutSubmitting(false);
+    setCheckoutModalOpen(true);
+  };
+
+  const handleSubmitPalmPesaCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutMovie) return;
+    setCheckoutError("");
+    setCheckoutStatus("");
+
+    const normalizedPhone = normalizePhoneTz(checkoutPhone);
+    if (!/^255\d{9}$/.test(normalizedPhone)) {
+      setCheckoutError(
         isEn
-          ? "Set a valid VIP price in Admin first."
-          : "Weka bei halali ya VIP kwenye Admin kwanza."
+          ? "Enter a valid TZ number (e.g. 0712345678 or 255712345678)."
+          : "Weka namba sahihi ya TZ (mfano 0712345678 au 255712345678)."
       );
       return;
     }
 
-    const idStr = String(movie.id);
-    const customerRef = memberAccount?.memberKey
-      ? `${memberAccount.memberKey}_${idStr}`
-      : `CUST_${idStr}`;
-    const generatedOrderId = `MK_${idStr}_${Date.now()}`;
-    const fallbackPaymentLink = (movie.paymentLink || "").trim();
+    const moviePrice = parseExactPrice(checkoutMovie.price) || 1000;
+    const amount =
+      checkoutPlan === "MONTHLY" ? selectedMonthlyPlan.amount : moviePrice;
 
-    let orderId = generatedOrderId;
-    let checkoutUrl = fallbackPaymentLink;
-
-    const res = await postJsonWithFallback(
-      ["/api/payments/create-link", "/api/create-order"],
-      {
-        orderId: generatedOrderId,
-        movieId: idStr,
-        postId: idStr,
-        title: movie.title,
-        customerRef,
-        amount: exactPrice,
-        fallbackPaymentLink,
-      }
-    );
-
-    if (res && res.ok) {
-      const data = (await res.json().catch(() => ({}))) as {
-        orderId?: string;
-        checkoutUrl?: string | null;
-      };
-      if (data?.orderId) orderId = String(data.orderId).trim();
-      if (data?.checkoutUrl) checkoutUrl = String(data.checkoutUrl).trim();
-    }
-
-    const order: PendingPaymentOrder = {
-      orderId,
-      customerRef,
-      amount: exactPrice,
-      updatedAt: Date.now(),
-    };
-
-    setPaymentOrders((prev) => {
-      const next = { ...prev, [idStr]: order };
-      savePaymentOrders(next);
-      return next;
-    });
-
-    if (
-      checkoutUrl &&
-      (checkoutUrl.startsWith("http://") ||
-        checkoutUrl.startsWith("https://"))
-    ) {
-      window.open(checkoutUrl, "_blank", "noopener,noreferrer");
-      setPaymentNotice(
-        isEn
-          ? `Checkout opened (${order.orderId}). Waiting up to 60s...`
-          : `Malipo yamefunguliwa (${order.orderId}). Tunasubiri hadi sekunde 60...`
-      );
-      startAutoVerifyForMovie(movie, order);
-      return;
-    }
-
-    setPaymentNotice(
+    setCheckoutSubmitting(true);
+    setCheckoutStatus(
       isEn
-        ? `No payment link set for ${movie.title}. Contact ${cleanSupportEmail}.`
-        : `Hakuna link ya malipo kwa ${movie.title}. Wasiliana na ${cleanSupportEmail}.`
+        ? "Sending USSD prompt via PalmPesa..."
+        : "Inatuma ombi la malipo PalmPesa..."
     );
+
+    try {
+      const res = await fetch("/api/payments/initiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: normalizedPhone,
+          postId: String(checkoutMovie.id),
+          planType: checkoutPlan,
+          planDays: checkoutPlan === "MONTHLY" ? selectedMonthlyPlan.days : 0,
+          amount,
+          deviceId: getOrCreateDeviceId(),
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        orderId?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data?.orderId) {
+        setCheckoutSubmitting(false);
+        setCheckoutError(
+          String(
+            data?.error ||
+              (isEn
+                ? "Could not start payment. Try again."
+                : "Imeshindwa kuanzisha malipo. Jaribu tena.")
+          )
+        );
+        return;
+      }
+
+      const idStr = String(checkoutMovie.id);
+      const order: PendingPaymentOrder = {
+        orderId: String(data.orderId),
+        customerRef: normalizedPhone,
+        amount,
+        planType: checkoutPlan,
+        updatedAt: Date.now(),
+      };
+
+      setPaymentOrders((prev) => {
+        const next = { ...prev, [idStr]: order };
+        savePaymentOrders(next);
+        return next;
+      });
+
+      setCheckoutOrderId(String(data.orderId));
+      setCheckoutStatus(
+        isEn
+          ? "Prompt sent! Enter your PIN to unlock across up to 2 devices."
+          : "Ombi limetumwa! Weka PIN yako kufungua kwenye vifaa 2."
+      );
+    } catch {
+      setCheckoutSubmitting(false);
+      setCheckoutError(
+        isEn
+          ? "Network error. Check connection and retry."
+          : "Tatizo la mtandao. Kagua intaneti kisha jaribu tena."
+      );
+    }
   };
 
   const handleSelectCategory = (nextCat: string) => {
@@ -1665,7 +1821,7 @@ export default function HomePage() {
     setAgeInput("");
     setMathInput("");
     setCommunityAnswer("");
-    if (targetMovie) openMovieDirectly(targetMovie);
+    if (targetMovie) void openMovieDirectly(targetMovie);
   };
 
   const handleEmailClick = () => {
@@ -1777,7 +1933,10 @@ export default function HomePage() {
     ? isPaidAccess(activeMovie.access)
     : false;
   const isCurrentMovieUnlocked = activeMovie
-    ? !isCurrentMoviePaid || Boolean(verifiedStreamUrl)
+    ? !isCurrentMoviePaid ||
+      hasActiveMonthlyVip ||
+      paidVideoIds.includes(activeMovieIdStr) ||
+      Boolean(verifiedStreamUrl)
     : false;
   const currentMoviePriceTzs = activeMovie
     ? parseExactPrice(activeMovie.price)
@@ -2167,6 +2326,11 @@ export default function HomePage() {
                   >
                     ✓
                   </span>
+                  {hasActiveMonthlyVip && (
+                    <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[9px] font-black text-black">
+                      VIP 30D
+                    </span>
+                  )}
                 </div>
                 <p
                   className={`text-[11px] truncate ${
@@ -2241,8 +2405,8 @@ export default function HomePage() {
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-bold">
                   {isEn
-                    ? "Optional Sign-In: keep your paid videos accessible."
-                    : "Kujisajili ni kwa hiari: hifadhi video zako ulizolipia."}
+                    ? "Up to 2 devices (Phone + PC) per account."
+                    : "Hadi vifaa 2 (Simu + PC) kwa akaunti moja."}
                 </p>
                 {memberAccount && (
                   <button
@@ -2287,6 +2451,19 @@ export default function HomePage() {
                   {memberStatusMsg}
                 </p>
               )}
+            </div>
+          )}
+
+          {deviceLockNotice && (
+            <div className="rounded-xl border border-rose-500/50 bg-rose-950/60 px-3.5 py-2.5 text-xs font-bold text-rose-200 flex items-center justify-between gap-2">
+              <span>🔒 {deviceLockNotice}</span>
+              <button
+                type="button"
+                onClick={() => setDeviceLockNotice("")}
+                className="text-[11px] underline cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
             </div>
           )}
 
@@ -2659,24 +2836,24 @@ export default function HomePage() {
 
               {isCurrentMoviePaid && !isCurrentMovieUnlocked && (
                 <div
-                  className={`relative z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-3 ${
+                  className={`relative z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 bg-gradient-to-r ${
                     darkMode
-                      ? "border-amber-500/40 bg-amber-500/10 text-amber-100"
-                      : "border-amber-600/40 bg-amber-100/85 text-amber-950"
+                      ? "border-amber-500/45 from-amber-500/15 via-orange-500/10 to-zinc-900 text-amber-100"
+                      : "border-amber-600/45 from-amber-100 via-orange-50 to-[#f7f6f2] text-amber-950"
                   }`}
                 >
                   <div className="space-y-0.5 min-w-0">
-                    <p className="text-xs font-extrabold text-amber-400">
-                      {isEn ? "VIP Content" : "Maudhui ya VIP"}
+                    <p className="text-xs font-black text-amber-400">
+                      ✦ {isEn ? "VIP Monthly & Single Pass" : "VIP ya Mwezi & Kipande"}
                     </p>
                     <p className="text-[11px]">
                       {currentMoviePriceTzs > 0
                         ? isEn
-                          ? `Unlock full access for ${currentMoviePriceTzs.toLocaleString()} TZS.`
-                          : `Fungua filamu kamili kwa ${currentMoviePriceTzs.toLocaleString()} TZS.`
+                          ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS for this title or go Monthly VIP (2 devices).`
+                          : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS kwa filamu hii au chukua VIP ya Mwezi (vifaa 2).`
                         : isEn
-                        ? "Set a valid VIP price in Admin."
-                        : "Weka bei ya VIP kwenye Admin."}
+                        ? "Unlock unlimited VIP for 30 days across 2 devices."
+                        : "Fungua VIP yote kwa siku 30 kwenye vifaa 2."}
                     </p>
                     {verifyingMovieId === activeMovieIdStr && (
                       <p className="text-[11px] font-semibold text-amber-300">
@@ -2695,16 +2872,18 @@ export default function HomePage() {
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        void handlePayVipClick(activeMovie, currentMoviePriceTzs)
-                      }
-                      className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
+                      onClick={() => openVipCheckoutModal(activeMovie, "MONTHLY")}
+                      className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-4 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
                     >
-                      {verifyingMovieId === activeMovieIdStr
-                        ? isEn
-                          ? "Checking..."
-                          : "Inakagua..."
-                        : currentMoviePriceTzs > 0
+                      ✦ {isEn ? "Monthly VIP" : "VIP ya Mwezi"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openVipCheckoutModal(activeMovie, "MOVIE")}
+                      className="rounded-xl border border-amber-400/70 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 transition cursor-pointer"
+                    >
+                      {currentMoviePriceTzs > 0
                         ? isEn
                           ? `Pay ${currentMoviePriceTzs.toLocaleString()} TZS`
                           : `Lipia ${currentMoviePriceTzs.toLocaleString()} TZS`
@@ -2718,18 +2897,21 @@ export default function HomePage() {
                         type="button"
                         onClick={() => {
                           setVerifyingMovieId(activeMovieIdStr);
-                          void verifyOrderOnce(activeMovie, pendingOrder).then(
-                            (unlocked) => {
-                              if (!unlocked) {
-                                setVerifyingMovieId("");
-                                setPaymentNotice(
-                                  isEn
-                                    ? "Still pending. Verify webhook."
-                                    : "Bado haijaingia. Hakiki webhook."
-                                );
-                              }
+                          void verifyOrderStatusOnce(
+                            activeMovie,
+                            pendingOrder.orderId,
+                            pendingOrder.planType || "MOVIE",
+                            pendingOrder.customerRef
+                          ).then((unlocked) => {
+                            if (!unlocked) {
+                              setVerifyingMovieId("");
+                              setPaymentNotice(
+                                isEn
+                                  ? "Still pending. Verify webhook."
+                                  : "Bado haijaingia. Hakiki webhook."
+                              );
                             }
-                          );
+                          });
                         }}
                         className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition cursor-pointer"
                       >
@@ -3068,6 +3250,182 @@ export default function HomePage() {
         )}
       </main>
 
+      {/* Monthly VIP & PalmPesa Checkout Modal */}
+      {checkoutModalOpen && checkoutMovie && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setCheckoutModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-zinc-950 p-5 text-zinc-100 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-zinc-800 pb-3">
+              <div>
+                <span className="inline-block rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2.5 py-0.5 text-[10px] font-black uppercase text-black">
+                  Palm Pesa TZ · 2 Devices Max
+                </span>
+                <h3 className="text-sm font-extrabold text-white mt-1">
+                  {checkoutMovie.title}
+                </h3>
+                <p className="text-[11px] text-zinc-400">
+                  {isEn
+                    ? "Works on Phone + PC (3rd device blocked)."
+                    : "Inafanya kazi Simu + PC (kifaa cha 3 kinazuiwa)."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutModalOpen(false)}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setCheckoutPlan("MONTHLY")}
+                className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                  checkoutPlan === "MONTHLY"
+                    ? "border-amber-400 bg-amber-500/15"
+                    : "border-zinc-800 bg-zinc-900/70"
+                }`}
+              >
+                <p className="text-[11px] font-black text-amber-300">
+                  {isEn ? "Monthly VIP" : "VIP ya Mwezi"}
+                </p>
+                <p className="text-xs font-extrabold text-white">
+                  {selectedMonthlyPlan.amount.toLocaleString()} TZS / 30d
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCheckoutPlan("MOVIE")}
+                className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                  checkoutPlan === "MOVIE"
+                    ? "border-amber-400 bg-amber-500/15"
+                    : "border-zinc-800 bg-zinc-900/70"
+                }`}
+              >
+                <p className="text-[11px] font-black text-zinc-200">
+                  {isEn ? "Single Title" : "Filamu Hii Tu"}
+                </p>
+                <p className="text-xs font-extrabold text-white">
+                  {(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()}{" "}
+                  TZS
+                </p>
+              </button>
+            </div>
+
+            {checkoutPlan === "MONTHLY" && (
+              <div className="grid grid-cols-2 gap-2">
+                {MONTHLY_PLANS.map((plan) => {
+                  const active = selectedMonthlyPlan.id === plan.id;
+                  return (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      onClick={() => setSelectedMonthlyPlan(plan)}
+                      className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                        active
+                          ? "border-orange-400 bg-orange-500/20 text-white"
+                          : "border-zinc-800 bg-zinc-900 text-zinc-400"
+                      }`}
+                    >
+                      <span className="text-[9px] font-black uppercase text-amber-300">
+                        {isEn ? plan.badgeEn : plan.badgeSw}
+                      </span>
+                      <p className="text-[11px] font-bold">
+                        {isEn ? plan.labelEn : plan.labelSw}
+                      </p>
+                      <p className="text-xs font-black text-amber-400">
+                        {plan.amount.toLocaleString()} TZS
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                  {isEn
+                    ? "Mobile Money Number (Account ID for 2 devices)"
+                    : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
+                </label>
+                <input
+                  type="tel"
+                  value={checkoutPhone}
+                  onChange={(e) => setCheckoutPhone(e.target.value)}
+                  placeholder="07XXXXXXXX au 2557XXXXXXXX"
+                  disabled={checkoutSubmitting}
+                  className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              {checkoutStatus && (
+                <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  {checkoutStatus}
+                </p>
+              )}
+
+              {checkoutError && (
+                <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {checkoutError}
+                </p>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={checkoutSubmitting}
+                  className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 py-2.5 text-xs font-black text-black hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                >
+                  {checkoutSubmitting
+                    ? isEn
+                      ? "Waiting for PIN..."
+                      : "Inasubiri PIN..."
+                    : checkoutPlan === "MONTHLY"
+                    ? isEn
+                      ? `Pay ${selectedMonthlyPlan.amount.toLocaleString()} TZS (30 Days)`
+                      : `Lipia ${selectedMonthlyPlan.amount.toLocaleString()} TZS (Siku 30)`
+                    : isEn
+                    ? `Pay ${(
+                        parseExactPrice(checkoutMovie.price) || 1000
+                      ).toLocaleString()} TZS`
+                    : `Lipia ${(
+                        parseExactPrice(checkoutMovie.price) || 1000
+                      ).toLocaleString()} TZS`}
+                </button>
+
+                {checkoutOrderId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void verifyOrderStatusOnce(
+                        checkoutMovie,
+                        checkoutOrderId,
+                        checkoutPlan,
+                        checkoutPhone
+                      )
+                    }
+                    className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    {isEn ? "Check Now" : "Kagua Sasa"}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {contactModalOpen && hasSupportEmail && (
         <div
           role="dialog"
@@ -3213,7 +3571,8 @@ export default function HomePage() {
               </button>
             </div>
             <p className="text-xs leading-relaxed">
-              {siteTitle} — {isEn ? "Global streaming platform." : "Jukwaa la filamu."}
+              {siteTitle} —{" "}
+              {isEn ? "Global streaming platform." : "Jukwaa la filamu."}
             </p>
           </div>
         </div>
