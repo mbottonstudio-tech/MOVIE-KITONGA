@@ -5,7 +5,8 @@ export const dynamic = "force-dynamic";
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const DEFAULT_CALLBACK_URL = "https://moviekitonga.com/api/payments/webhook";
-const PALMPESA_ENDPOINT = "https://palmpesa.co.tz/api/v2/async/payments";
+const DEFAULT_PALMPESA_ENDPOINT =
+  "https://palmpesa.co.tz/api/v2/async/payments";
 
 type PlanType = "MOVIE" | "DAY" | "WEEK" | "MONTH";
 
@@ -126,6 +127,9 @@ export async function POST(req: NextRequest) {
   const callbackUrl = String(
     env.PAYMENT_CALLBACK_URL || DEFAULT_CALLBACK_URL
   ).trim();
+  const endpoint = String(
+    env.PALMPESA_ENDPOINT || DEFAULT_PALMPESA_ENDPOINT
+  ).trim();
 
   if (!kv || !apiKey) {
     return NextResponse.json(
@@ -183,10 +187,11 @@ export async function POST(req: NextRequest) {
 
   let res: Response;
   try {
-    res = await fetch(PALMPESA_ENDPOINT, {
+    res = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Accept: "application/json",
         Authorization: `Bearer ${apiKey}`,
         ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
       },
@@ -208,11 +213,29 @@ export async function POST(req: NextRequest) {
   }
 
   const rawText = await res.text().catch(() => "");
+  const trimmed = rawText.trim();
+
+  if (trimmed.startsWith("<")) {
+    console.log(
+      "PALMPESA_INITIATE_HTML",
+      JSON.stringify({ status: res.status, endpoint })
+    );
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "PalmPesa returned HTML instead of JSON (check API endpoint)",
+        status: res.status,
+        endpoint,
+      },
+      { status: 502 }
+    );
+  }
+
   let data: Record<string, unknown> = {};
   try {
-    data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    data = trimmed ? (JSON.parse(trimmed) as Record<string, unknown>) : {};
   } catch {
-    data = { rawText };
+    data = { rawText: trimmed };
   }
 
   const nested =
@@ -222,7 +245,7 @@ export async function POST(req: NextRequest) {
 
   console.log(
     "PALMPESA_INITIATE",
-    JSON.stringify({ status: res.status, ok: res.ok, data })
+    JSON.stringify({ status: res.status, ok: res.ok, endpoint, data })
   );
 
   const explicitFailure =
