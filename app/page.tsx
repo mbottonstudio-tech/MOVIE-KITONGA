@@ -283,7 +283,7 @@ async function fetchWithTimeout(
   init: RequestInit = {},
   timeoutMs = 10_000
 ): Promise<Response | null> {
-  if (typeof AbortController === "undefined") {
+  if (typeof window === "undefined" || typeof AbortController === "undefined") {
     return fetch(url, init);
   }
   const controller = new AbortController();
@@ -589,22 +589,26 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         item.parts ??
         [];
       const normalizedEps = normalizeEpisodes(rawEps);
-      const primaryVideo = String(
-        item.videoUrl ||
-          item.video_url ||
-          item.stream_url ||
-          item.download_url ||
-          item.url ||
-          ""
-      );
-      const fallbackEps: EpisodeItem[] =
-        normalizedEps.length > 0
-          ? normalizedEps
-          : primaryVideo &&
-            (String(item.category || "").toLowerCase() === "season" ||
-              /episode|ep\s*\d+/i.test(String(item.title || "")))
-          ? [{ id: `ep_main_${idx + 1}`, title: String(item.title || "Episode 1"), url: primaryVideo }]
-          : [];
+      const isPaid = isPaidAccess(String(item.access || "Free"));
+      const primaryVideo = isPaid
+        ? ""
+        : String(
+            item.videoUrl ||
+              item.video_url ||
+              item.stream_url ||
+              item.download_url ||
+              item.url ||
+              ""
+          );
+      const fallbackEps: EpisodeItem[] = isPaid
+        ? []
+        : normalizedEps.length > 0
+        ? normalizedEps
+        : primaryVideo &&
+          (String(item.category || "").toLowerCase() === "season" ||
+            /episode|ep\s*\d+/i.test(String(item.title || "")))
+        ? [{ id: `ep_main_${idx + 1}`, title: String(item.title || "Episode 1"), url: primaryVideo }]
+        : [];
 
       return {
         id: (item.id as string | number) ?? `movie_${idx + 1}`,
@@ -619,11 +623,13 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         description: String(item.description || ""),
         videoUrl: primaryVideo,
         teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
-        embedUrl: String(item.embedUrl || item.embed_url || ""),
-        downloadUrl: String(
-          item.downloadUrl || item.download_url || item.video_url || item.videoUrl || item.url || ""
-        ),
-        fileName: String(item.fileName || item.file_name || ""),
+        embedUrl: isPaid ? "" : String(item.embedUrl || item.embed_url || ""),
+        downloadUrl: isPaid
+          ? ""
+          : String(
+              item.downloadUrl || item.download_url || item.video_url || item.videoUrl || item.url || ""
+            ),
+        fileName: isPaid ? "" : String(item.fileName || item.file_name || ""),
         poster: String(
           item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
         ),
@@ -998,6 +1004,7 @@ export default function HomePage() {
   const loadedSourceRef = useRef<string>("");
   const isFetchingMoviesRef = useRef<boolean>(false);
   const countedViewIdsRef = useRef<Set<string>>(new Set());
+  const checkoutPhoneRef = useRef<string>(checkoutPhone);
 
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>(FALLBACK_QUALITY_BUTTONS);
   const [selectedQualityLevel, setSelectedQualityLevel] = useState<number>(-1);
@@ -1022,6 +1029,10 @@ export default function HomePage() {
     primarySmoke: "rgba(129, 140, 248, 0.22)",
     midSmoke: "rgba(99, 102, 241, 0.14)",
   });
+
+  useEffect(() => {
+    checkoutPhoneRef.current = checkoutPhone;
+  }, [checkoutPhone]);
 
   const isEn = settings.language === "en";
   const siteTitle = settings.siteName || "MOVIE KITONGA";
@@ -1185,7 +1196,10 @@ export default function HomePage() {
         },
         8_000
       );
-      if (!res) return true;
+      if (!res) {
+        setDeviceLockNotice("Imeshindwa kuthibitisha kifaa kwa sasa. Jaribu tena.");
+        return false;
+      }
       if (res.status === 403) {
         const data = (await res.json().catch(() => ({}))) as { message?: string };
         setDeviceLockNotice(
@@ -1203,6 +1217,20 @@ export default function HomePage() {
   const activeMovie = selectedMovie;
   const activeRawDescription = activeMovie?.description || "";
 
+  const persistEngagement = useCallback(
+    (movieId: string | number, nextViews: number, nextLikes: number, nextLiked: boolean) => {
+      const idStr = String(movieId);
+      setViewsMap((prev) => ({ ...prev, [idStr]: nextViews }));
+      setLikesMap((prev) => ({ ...prev, [idStr]: nextLikes }));
+      setLikedIds((prev) => {
+        if (nextLiked) return prev.includes(idStr) ? prev : [...prev, idStr];
+        return prev.filter((x) => x !== idStr);
+      });
+      writeEngagementStorage(idStr, nextViews, nextLikes, nextLiked);
+    },
+    []
+  );
+
   const handleToggleLike = useCallback(
     (movie: MovieItem) => {
       const idStr = String(movie.id);
@@ -1210,19 +1238,11 @@ export default function HomePage() {
       const baseLikes = getBaseMovieLikes();
       const currentlyLiked = likedIds.includes(idStr);
       const nextLikedState = !currentlyLiked;
+      const currentViews = viewsMap[idStr] ?? baseViews;
+      const currentLikes = likesMap[idStr] ?? baseLikes;
+      const nextLikes = currentlyLiked ? Math.max(baseLikes, currentLikes - 1) : currentLikes + 1;
 
-      setLikedIds((prev) =>
-        currentlyLiked ? prev.filter((x) => x !== idStr) : [...prev, idStr]
-      );
-      setLikesMap((prevLikes) => {
-        const currentTotal = prevLikes[idStr] ?? baseLikes;
-        const nextTotal = currentlyLiked ? Math.max(baseLikes, currentTotal - 1) : currentTotal + 1;
-        setViewsMap((prevViews) => {
-          writeEngagementStorage(idStr, prevViews[idStr] ?? baseViews, nextTotal, nextLikedState);
-          return prevViews;
-        });
-        return { ...prevLikes, [idStr]: nextTotal };
-      });
+      persistEngagement(movie.id, currentViews, nextLikes, nextLikedState);
 
       void (async () => {
         const serverData = await postEngagementToApi(
@@ -1233,22 +1253,11 @@ export default function HomePage() {
         );
         const serverCounts = extractRemoteCounts(serverData ?? undefined);
         if (serverCounts.hasData) {
-          setLikesMap((prevLikes) => {
-            setViewsMap((prevViews) => {
-              writeEngagementStorage(
-                idStr,
-                prevViews[idStr] ?? baseViews,
-                serverCounts.likes,
-                nextLikedState
-              );
-              return prevViews;
-            });
-            return { ...prevLikes, [idStr]: serverCounts.likes };
-          });
+          persistEngagement(movie.id, serverCounts.views, serverCounts.likes, nextLikedState);
         }
       })();
     },
-    [likedIds]
+    [likedIds, likesMap, persistEngagement, viewsMap]
   );
 
   const recordMovieView = useCallback(
@@ -1261,31 +1270,21 @@ export default function HomePage() {
       const baseViews = getBaseMovieViews();
       const baseLikes = getBaseMovieLikes();
       const isLiked = likedIds.includes(idStr);
+      const currentViews = viewsMap[idStr] ?? baseViews;
+      const currentLikes = likesMap[idStr] ?? baseLikes;
+      const nextViews = currentViews + 1;
 
-      setViewsMap((prevViews) => {
-        const nextViews = (prevViews[idStr] ?? baseViews) + 1;
-        setLikesMap((prevLikes) => {
-          writeEngagementStorage(idStr, nextViews, prevLikes[idStr] ?? baseLikes, isLiked);
-          return prevLikes;
-        });
-        return { ...prevViews, [idStr]: nextViews };
-      });
+      persistEngagement(movie.id, nextViews, currentLikes, isLiked);
 
       void (async () => {
         const serverData = await postEngagementToApi(movie.id, "real_view", getVisitorKey(), 1);
         const serverCounts = extractRemoteCounts(serverData ?? undefined);
         if (serverCounts.hasData) {
-          setViewsMap((prevViews) => {
-            setLikesMap((prevLikes) => {
-              writeEngagementStorage(idStr, serverCounts.views, prevLikes[idStr] ?? baseLikes, isLiked);
-              return prevLikes;
-            });
-            return { ...prevViews, [idStr]: serverCounts.views };
-          });
+          persistEngagement(movie.id, serverCounts.views, serverCounts.likes, isLiked);
         }
       })();
     },
-    [likedIds, playTick]
+    [likedIds, likesMap, persistEngagement, playTick, viewsMap]
   );
 
   useEffect(() => {
@@ -1491,7 +1490,7 @@ export default function HomePage() {
         checkoutOrderId,
         checkoutPlan,
         days,
-        checkoutPhone
+        checkoutPhoneRef.current
       );
       if (done && !stopped) setCheckoutSubmitting(false);
     };
@@ -1520,7 +1519,6 @@ export default function HomePage() {
     checkoutMovie,
     checkoutPlan,
     selectedPassPlan.days,
-    checkoutPhone,
     isEn,
     verifyOrderStatusOnce,
   ]);
@@ -1856,6 +1854,12 @@ export default function HomePage() {
   const currentMoviePriceTzs = activeMovie ? parseExactPrice(activeMovie.price) : 0;
   const pendingOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
 
+  useEffect(() => {
+    if (isCurrentMovieUnlocked && playerMode === "TEASER" && autoPlayRequested) {
+      setPlayerMode("MAIN");
+    }
+  }, [isCurrentMovieUnlocked, playerMode, autoPlayRequested]);
+
   const heroMovie = activeMovie || bannerCandidates[bannerIndex % Math.max(1, bannerCandidates.length)] || null;
   const heroPosterSrc = resolveImageUrl(heroMovie?.poster);
   const heroHeadingText = heroMovie ? heroMovie.title : siteTitle;
@@ -1896,6 +1900,11 @@ export default function HomePage() {
       if (hlsInstanceRef.current) {
         hlsInstanceRef.current.destroy();
         hlsInstanceRef.current = null;
+      }
+      if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        videoEl.load();
       }
       setQualityOptions(FALLBACK_QUALITY_BUTTONS);
       return;
