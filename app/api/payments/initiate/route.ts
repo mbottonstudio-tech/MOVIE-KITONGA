@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import crypto from "crypto";
 
 export const dynamic = "force-dynamic";
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
+const DEFAULT_CALLBACK_URL = "https://moviekitonga.com/api/payments/webhook";
 
 type PlanType = "MOVIE" | "DAY" | "WEEK" | "MONTH";
 
@@ -60,6 +60,13 @@ function normalizePlanType(raw: unknown): PlanType {
   return "MOVIE";
 }
 
+function makeTransactionId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `mk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 async function getEnv(): Promise<Record<string, unknown>> {
   try {
     const ctx = await getCloudflareContext({ async: true });
@@ -98,9 +105,12 @@ export async function POST(req: NextRequest) {
 
   const env = await getEnv();
   const kv = env.MOVIE_KITONGA_KV as KVLike | undefined;
-  const apiKey = String(env.PALMPESA_API_KEY || "");
-  const userRef = String(env.PALMPESA_USER_REF || "USR-66CF30673886");
-  const webhookSecret = String(env.PAYMENT_WEBHOOK_SECRET || "");
+  const apiKey = String(env.PALMPESA_API_KEY || "").trim();
+  const userRef = String(env.PALMPESA_USER_REF || "USR-66CF30673886").trim();
+  const webhookSecret = String(env.PAYMENT_WEBHOOK_SECRET || "").trim();
+  const callbackUrl = String(
+    env.PAYMENT_CALLBACK_URL || DEFAULT_CALLBACK_URL
+  ).trim();
 
   if (!kv || !apiKey) {
     return NextResponse.json(
@@ -141,8 +151,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const transactionId = crypto.randomUUID();
-  const origin = new URL(req.url).origin;
+  const transactionId = makeTransactionId();
 
   const res = await fetch("https://palmpesa.co.tz/api/v2/async/payments", {
     method: "POST",
@@ -152,11 +161,12 @@ export async function POST(req: NextRequest) {
       ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
     },
     body: JSON.stringify({
+      user_ref: userRef,
       transaction_id: transactionId,
       amount,
       currency: "TZS",
       payer_phone: phone,
-      callback_url: `${origin}/api/payments/webhook`,
+      callback_url: callbackUrl,
       metadata: { postId, episodeId, planType, planDays, userRef },
     }),
   });
@@ -169,7 +179,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const orderId = String(data?.order_id || transactionId);
+  const orderId = String(data?.order_id || data?.orderId || transactionId);
+  const checkoutUrl =
+    typeof data?.checkout_url === "string"
+      ? data.checkout_url
+      : typeof data?.payment_url === "string"
+      ? data.payment_url
+      : undefined;
 
   await kv.put(
     `MK_ORDER:${orderId}`,
@@ -197,5 +213,6 @@ export async function POST(req: NextRequest) {
     planDays,
     amount,
     currency: "TZS",
+    checkoutUrl,
   });
 }
