@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 
 const POSTS_KV_KEY = "movie_kitonga_posts_v1.json";
 const DEFAULT_CALLBACK_URL = "https://moviekitonga.com/api/payments/webhook";
+const PALMPESA_ENDPOINT = "https://palmpesa.co.tz/api/v2/async/payments";
 
 type PlanType = "MOVIE" | "DAY" | "WEEK" | "MONTH";
 
@@ -84,6 +85,20 @@ async function getEnv(): Promise<Record<string, unknown>> {
   return {};
 }
 
+function pickString(
+  obj: Record<string, unknown> | undefined,
+  keys: string[]
+): string | undefined {
+  if (!obj) return undefined;
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
@@ -152,60 +167,86 @@ export async function POST(req: NextRequest) {
   }
 
   const transactionId = makeTransactionId();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
 
-  const res = await fetch("https://palmpesa.co.tz/api/v2/async/payments", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-      ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
-    },
-    body: JSON.stringify({
-      user_ref: userRef,
-      transaction_id: transactionId,
-      amount,
-      currency: "TZS",
-      payer_phone: phone,
-      callback_url: callbackUrl,
-      metadata: { postId, episodeId, planType, planDays, userRef },
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(PALMPESA_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        ...(webhookSecret ? { "x-webhook-secret": webhookSecret } : {}),
+      },
+      body: JSON.stringify({
+        user_ref: userRef,
+        transaction_id: transactionId,
+        amount,
+        currency: "TZS",
+        payer_phone: phone,
+        callback_url: callbackUrl,
+        metadata: { postId, episodeId, planType, planDays, userRef },
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "PalmPesa network error or timeout",
+        details: String(err),
+      },
+      { status: 504 }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const nested =
+    data?.data && typeof data.data === "object"
+      ? (data.data as Record<string, unknown>)
+      : undefined;
+
   if (!res.ok) {
     return NextResponse.json(
-      { ok: false, error: "PalmPesa error", details: data },
+      { ok: false, error: "PalmPesa error", status: res.status, details: data },
       { status: 502 }
     );
   }
 
-  const orderId = String(data?.order_id || data?.orderId || transactionId);
-  const checkoutUrl =
-    typeof data?.checkout_url === "string"
-      ? data.checkout_url
-      : typeof data?.payment_url === "string"
-      ? data.payment_url
-      : typeof data?.url === "string"
-      ? data.url
-      : undefined;
+  const orderId =
+    pickString(data, ["order_id", "orderId", "reference"]) ||
+    pickString(nested, ["order_id", "orderId", "reference"]) ||
+    transactionId;
 
-  await kv.put(
-    `MK_ORDER:${orderId}`,
-    JSON.stringify({
-      orderId,
-      transactionId,
-      postId,
-      episodeId: episodeId || undefined,
-      planType,
-      planDays,
-      amount,
-      currency: "TZS",
-      phone,
-      status: "PENDING",
-      createdAt: Date.now(),
-    }),
-    { expirationTtl: 60 * 60 * 24 }
-  );
+  const checkoutUrl =
+    pickString(data, ["checkout_url", "payment_url", "url"]) ||
+    pickString(nested, ["checkout_url", "payment_url", "url"]);
+
+  const orderRecord = JSON.stringify({
+    orderId,
+    transactionId,
+    postId,
+    episodeId: episodeId || undefined,
+    planType,
+    planDays,
+    amount,
+    currency: "TZS",
+    phone,
+    status: "PENDING",
+    createdAt: Date.now(),
+  });
+
+  const ttl = 60 * 60 * 24;
+  await kv.put(`MK_ORDER:${orderId}`, orderRecord, { expirationTtl: ttl });
+  if (transactionId !== orderId) {
+    await kv.put(`MK_ORDER:${transactionId}`, orderRecord, {
+      expirationTtl: ttl,
+    });
+  }
 
   return NextResponse.json({
     ok: true,
