@@ -1845,8 +1845,8 @@ export default function HomePage() {
             ? "Request created! Enter PIN on phone or open the payment link below."
             : "Ombi limeundwa! Weka PIN kwenye simu au fungua link ya malipo hapa chini."
           : isEn
-          ? "Prompt sent! Enter your PIN to unlock across up to 2 devices."
-          : "Ombi limetumwa! Weka PIN yako kufungua kwenye vifaa 2."
+          ? "PIN prompt initiated! Approve on your phone to unlock VIP access."
+          : "Tumeanzisha ombi la PIN kwenye simu yako. Thibitisha ili kufungua VIP."
       );
     } catch {
       setCheckoutSubmitting(false);
@@ -3369,177 +3369,246 @@ export default function HomePage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-zinc-950 p-5 text-zinc-100 space-y-4 shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-amber-500/40 bg-zinc-950 text-zinc-100 shadow-2xl"
           >
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-800 pb-3">
-              <div>
-                <span className="inline-block rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2.5 py-0.5 text-[10px] font-black uppercase text-black">
-                  Palm Pesa TZ · 2 Devices Max
-                </span>
-                <h3 className="text-sm font-extrabold text-white mt-1">
+            {/* Header ya Brand ya Movie Kitonga */}
+            <div className="flex items-start justify-between gap-2 border-b border-zinc-800 bg-gradient-to-r from-amber-500/15 via-zinc-900 to-zinc-950 px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-md bg-amber-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black">
+                    {siteTitle}
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-300">
+                    {isEn ? "VIP Checkout · Up to 2 Devices" : "VIP · Hadi Vifaa 2"}
+                  </span>
+                </div>
+                <h3 className="mt-1.5 truncate text-sm font-extrabold text-white">
                   {checkoutMovie.title}
                 </h3>
                 <p className="text-[11px] text-zinc-400">
                   {isEn
-                    ? "All-VIP passes unlock every VIP title until expiry."
-                    : "Vifurushi vya Siku/Wiki/Mwezi vinafungua VIP zote hadi muda uishe."}
+                    ? "Day, Week & Month passes unlock all VIP titles."
+                    : "Vifurushi vya Siku, Wiki na Mwezi vinafungua VIP zote."}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCheckoutModalOpen(false)}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer shrink-0"
               >
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {VIP_PASS_PLANS.map((plan) => {
-                const active =
-                  checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
-                return (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    onClick={() => {
-                      setCheckoutPlan(plan.id);
-                      setSelectedPassPlan(plan);
-                    }}
-                    className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                      active
-                        ? "border-amber-400 bg-amber-500/20 text-white"
-                        : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
-                    }`}
-                  >
-                    <span className="text-[9px] font-black uppercase text-amber-300">
-                      {isEn ? plan.badgeEn : plan.badgeSw}
-                    </span>
-                    <p className="text-[11px] font-bold">
-                      {isEn ? plan.labelEn : plan.labelSw}
-                    </p>
-                    <p className="text-xs font-black text-amber-400">
-                      {plan.amount.toLocaleString()} TZS
-                    </p>
-                  </button>
-                );
-              })}
+            <div className="space-y-4 p-5">
+              {/* Vifurushi */}
+              <div className="grid grid-cols-2 gap-2">
+                {VIP_PASS_PLANS.map((plan) => {
+                  const active =
+                    checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
+                  return (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      onClick={() => {
+                        setCheckoutPlan(plan.id);
+                        setSelectedPassPlan(plan);
+                      }}
+                      className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                        active
+                          ? "border-amber-400 bg-amber-500/20 text-white ring-1 ring-amber-400/40"
+                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
+                      }`}
+                    >
+                      <span className="text-[9px] font-black uppercase text-amber-300">
+                        {isEn ? plan.badgeEn : plan.badgeSw}
+                      </span>
+                      <p className="text-[11px] font-bold">
+                        {isEn ? plan.labelEn : plan.labelSw}
+                      </p>
+                      <p className="text-xs font-black text-amber-400">
+                        {plan.amount.toLocaleString()} TZS
+                      </p>
+                    </button>
+                  );
+                })}
 
-              <button
-                type="button"
-                onClick={() => setCheckoutPlan("MOVIE")}
-                className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                  checkoutPlan === "MOVIE"
-                    ? "border-amber-400 bg-amber-500/20 text-white"
-                    : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
-                }`}
-              >
-                <span className="text-[9px] font-black uppercase text-emerald-300">
-                  {isEn ? "Single" : "Kipande"}
-                </span>
-                <p className="text-[11px] font-bold">
-                  {isEn ? "This Title Only" : "Filamu Hii Tu"}
-                </p>
-                <p className="text-xs font-black text-amber-400">
-                  {(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()}{" "}
-                  TZS
-                </p>
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                  {isEn
-                    ? "Mobile Money Number (Account ID for 2 devices)"
-                    : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
-                </label>
-                <input
-                  type="tel"
-                  value={checkoutPhone}
-                  onChange={(e) => setCheckoutPhone(e.target.value)}
-                  placeholder="07XXXXXXXX au 2557XXXXXXXX"
-                  disabled={checkoutSubmitting}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
-                />
-              </div>
-
-              {checkoutStatus && (
-                <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                  {checkoutStatus}
-                </p>
-              )}
-
-              {checkoutError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 flex items-center justify-between gap-2">
-                  <span>{checkoutError}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCheckoutError("");
-                      setCheckoutOrderId("");
-                      setCheckoutSubmitting(false);
-                    }}
-                    className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] font-bold text-red-200 hover:bg-red-500/20 cursor-pointer shrink-0"
-                  >
-                    {isEn ? "Retry" : "Jaribu Tena"}
-                  </button>
-                </div>
-              )}
-
-              {checkoutUrl && (
-                <a
-                  href={checkoutUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="block rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2.5 text-center text-xs font-black text-amber-300 hover:bg-amber-500/25 transition"
-                >
-                  {isEn ? "Open Payment Link ↗" : "Fungua Link ya Malipo ↗"}
-                </a>
-              )}
-
-              <div className="flex items-center gap-2">
                 <button
-                  type="submit"
-                  disabled={checkoutSubmitting}
-                  className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 py-2.5 text-xs font-black text-black hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                  type="button"
+                  onClick={() => setCheckoutPlan("MOVIE")}
+                  className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                    checkoutPlan === "MOVIE"
+                      ? "border-amber-400 bg-amber-500/20 text-white ring-1 ring-amber-400/40"
+                      : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
+                  }`}
                 >
-                  {checkoutSubmitting
-                    ? isEn
-                      ? "Waiting for PIN..."
-                      : "Inasubiri PIN..."
-                    : checkoutPlan === "MOVIE"
-                    ? isEn
-                      ? `Pay ${(
-                          parseExactPrice(checkoutMovie.price) || 1000
-                        ).toLocaleString()} TZS`
-                      : `Lipia ${(
-                          parseExactPrice(checkoutMovie.price) || 1000
-                        ).toLocaleString()} TZS`
-                    : isEn
-                    ? `Pay ${selectedPassPlan.amount.toLocaleString()} TZS (${selectedPassPlan.days}d)`
-                    : `Lipia ${selectedPassPlan.amount.toLocaleString()} TZS (Siku ${selectedPassPlan.days})`}
+                  <span className="text-[9px] font-black uppercase text-emerald-300">
+                    {isEn ? "Single" : "Kipande"}
+                  </span>
+                  <p className="text-[11px] font-bold">
+                    {isEn ? "This Title Only" : "Filamu Hii Tu"}
+                  </p>
+                  <p className="text-xs font-black text-amber-400">
+                    {(
+                      parseExactPrice(checkoutMovie.price) || 1000
+                    ).toLocaleString()}{" "}
+                    TZS
+                  </p>
                 </button>
-
-                {checkoutOrderId && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void verifyOrderStatusOnce(
-                        checkoutMovie,
-                        checkoutOrderId,
-                        checkoutPlan,
-                        checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days,
-                        checkoutPhone
-                      )
-                    }
-                    className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
-                  >
-                    {isEn ? "Check Now" : "Kagua Sasa"}
-                  </button>
-                )}
               </div>
-            </form>
+
+              {/* Mitandao ya Simu Tanzania + Logo Badges */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>
+                    {isEn
+                      ? "Supported Networks (TZ)"
+                      : "Mitandao Inayokubaliwa (TZ)"}
+                  </span>
+                  <span className="text-emerald-400 font-semibold">
+                    {isEn ? "Auto USSD" : "USSD Moja kwa Moja"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { name: "M-Pesa", tag: "Voda", bg: "#E60000", fg: "#FFFFFF" },
+                    {
+                      name: "Airtel Money",
+                      tag: "Airtel",
+                      bg: "#FF0000",
+                      fg: "#FFFFFF",
+                    },
+                    {
+                      name: "Mixx by Yas",
+                      tag: "Yas",
+                      bg: "#FFD100",
+                      fg: "#111827",
+                    },
+                    {
+                      name: "HaloPesa",
+                      tag: "Halo",
+                      bg: "#F26522",
+                      fg: "#FFFFFF",
+                    },
+                  ].map((net) => (
+                    <div
+                      key={net.name}
+                      className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 px-2.5 py-2"
+                    >
+                      <span
+                        className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md text-[10px] font-black tracking-tight"
+                        style={{ backgroundColor: net.bg, color: net.fg }}
+                      >
+                        {net.tag}
+                      </span>
+                      <span className="truncate text-[11px] font-semibold text-zinc-200">
+                        {net.name}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    {isEn
+                      ? "Mobile Money Number (Account ID for 2 devices)"
+                      : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
+                  </label>
+                  <input
+                    type="tel"
+                    value={checkoutPhone}
+                    onChange={(e) => setCheckoutPhone(e.target.value)}
+                    placeholder="07XXXXXXXX au 2557XXXXXXXX"
+                    disabled={checkoutSubmitting}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                {checkoutStatus && (
+                  <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                    {checkoutStatus}
+                  </p>
+                )}
+
+                {checkoutError && (
+                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 flex items-center justify-between gap-2">
+                    <span>{checkoutError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutError("");
+                        setCheckoutOrderId("");
+                        setCheckoutSubmitting(false);
+                      }}
+                      className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] font-bold text-red-200 hover:bg-red-500/20 cursor-pointer shrink-0"
+                    >
+                      {isEn ? "Retry" : "Jaribu Tena"}
+                    </button>
+                  </div>
+                )}
+
+                {checkoutUrl && (
+                  <a
+                    href={checkoutUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2.5 text-center text-xs font-black text-amber-300 hover:bg-amber-500/25 transition"
+                  >
+                    {isEn ? "Open Payment Link ↗" : "Fungua Link ya Malipo ↗"}
+                  </a>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={checkoutSubmitting}
+                    className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 py-2.5 text-xs font-black text-black hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                  >
+                    {checkoutSubmitting
+                      ? isEn
+                        ? "Waiting for PIN..."
+                        : "Thibitisha PIN kwenye simu..."
+                      : checkoutPlan === "MOVIE"
+                      ? isEn
+                        ? `Pay ${(
+                            parseExactPrice(checkoutMovie.price) || 1000
+                          ).toLocaleString()} TZS`
+                        : `Lipia ${(
+                            parseExactPrice(checkoutMovie.price) || 1000
+                          ).toLocaleString()} TZS`
+                      : isEn
+                      ? `Pay ${selectedPassPlan.amount.toLocaleString()} TZS (${selectedPassPlan.days}d)`
+                      : `Lipia ${selectedPassPlan.amount.toLocaleString()} TZS (Siku ${selectedPassPlan.days})`}
+                  </button>
+
+                  {checkoutOrderId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void verifyOrderStatusOnce(
+                          checkoutMovie,
+                          checkoutOrderId,
+                          checkoutPlan,
+                          checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days,
+                          checkoutPhone
+                        )
+                      }
+                      className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                    >
+                      {isEn ? "Check Now" : "Kagua Sasa"}
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-center text-[10px] text-zinc-500">
+                  {isEn
+                    ? "Instant unlock after PIN confirmation · Movie Kitonga"
+                    : "Kufunguka papo hapo baada ya PIN · Movie Kitonga"}
+                </p>
+              </form>
+            </div>
           </div>
         </div>
       )}
