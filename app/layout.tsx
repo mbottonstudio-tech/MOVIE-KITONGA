@@ -21,10 +21,14 @@ export const metadata: Metadata = {
 
   icons: {
     icon: [
+      { url: LOGO_URL, type: "image/png", sizes: "1024x1024" },
+    ],
+    shortcut: [
       { url: LOGO_URL, type: "image/png" },
     ],
-    shortcut: LOGO_URL,
-    apple: LOGO_URL,
+    apple: [
+      { url: LOGO_URL, type: "image/png", sizes: "1024x1024" },
+    ],
   },
 
   openGraph: {
