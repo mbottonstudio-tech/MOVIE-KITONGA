@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import "./globals.css";
 
-const LOGO_URL = "/icon.png";
+const LOGO_URL = "/icon.png?v=2";
 
 const SITE_TITLE =
   "MOVIE KITONGA — Single Movie, Season, Simulizi & Cartoon";
@@ -18,6 +18,14 @@ export const metadata: Metadata = {
   description: SITE_DESCRIPTION,
 
   applicationName: "MOVIE KITONGA",
+
+  icons: {
+    icon: [
+      { url: LOGO_URL, type: "image/png" },
+    ],
+    shortcut: LOGO_URL,
+    apple: LOGO_URL,
+  },
 
   openGraph: {
     title: SITE_TITLE,
