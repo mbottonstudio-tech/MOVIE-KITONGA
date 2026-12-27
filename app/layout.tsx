@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Script from "next/script";
 import "./globals.css";
 
-const LOGO_URL = "/icon.png?v=9";
+const LOGO_URL = "/logo.png?v=12";
 
 const SITE_TITLE =
   "MOVIE KITONGA — Single Movie, Season, Simulizi & Cartoon";
