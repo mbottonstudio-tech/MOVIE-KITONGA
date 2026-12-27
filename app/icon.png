@@ -1,9 +1,0 @@
-MOVIE-KITONGA/
-├── app/
-│   ├── layout.tsx
-│   ├── icon.png
-│   ├── globals.css
-│   └── page.tsx
-│
-└── public/
-    └── logo.png
