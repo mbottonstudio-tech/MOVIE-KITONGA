@@ -281,11 +281,20 @@ function isBlobUrl(url: string): boolean {
   return url.trim().startsWith("blob:");
 }
 
+function buildAutoPaymentLink(postId: string, price: string, userRef: string): string {
+  const cleanPrice = encodeURIComponent((price || "TZS 2,000").trim());
+  const cleanRef = encodeURIComponent((userRef || "USR-66CF30673886").trim());
+  return `palmpesa:auto?postId=${encodeURIComponent(postId)}&price=${cleanPrice}&ref=${cleanRef}`;
+}
+
 function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost {
   const cat = normalizeCategoryName(String(item.category ?? "Single movie"));
   const postAccess: "Free" | "VIP" = item.access === "VIP" ? "VIP" : "Free";
   const postPrice = String(item.price ?? "TZS 2,000");
-  const postPaymentLink = String(item.paymentLink ?? "");
+  const postId = String(item.id ?? `post_${Date.now()}_${idx}`);
+  const postPaymentLink =
+    String(item.paymentLink ?? "").trim() ||
+    (postAccess === "VIP" ? `palmpesa:auto?postId=${encodeURIComponent(postId)}` : "");
 
   const rawEpisodes = Array.isArray(item.episodes) ? item.episodes : [];
   const cleanEpisodes: EpisodeItem[] = rawEpisodes
@@ -303,7 +312,10 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
           : postAccess;
       const epPrice = epAccess === "VIP" ? String(e.price ?? postPrice) : "";
       const epPaymentLink =
-        epAccess === "VIP" ? String(e.paymentLink ?? postPaymentLink) : "";
+        epAccess === "VIP"
+          ? String(e.paymentLink ?? postPaymentLink).trim() ||
+            `palmpesa:auto?postId=${encodeURIComponent(postId)}&ep=${epIdx + 1}`
+          : "";
       const epPackName = epAccess === "VIP" ? String(e.packName ?? "") : "";
 
       return {
@@ -327,7 +339,7 @@ function sanitizePostItem(item: Record<string, unknown>, idx: number): AdminPost
   const cleanComments = sanitizeComments(item.comments);
 
   return {
-    id: String(item.id ?? `post_${Date.now()}_${idx}`),
+    id: postId,
     title: String(item.title ?? item.name ?? ""),
     season: normalizeSeason(cat, String(item.season ?? "")),
     year: String(item.year ?? "2026"),
@@ -392,30 +404,51 @@ function saveAllPosts(posts: AdminPost[]) {
   }
 }
 
+function normalizeSettingsPayload(raw: unknown): SiteSettings {
+  const parsed = (raw && typeof raw === "object" ? raw : {}) as Record<
+    string,
+    unknown
+  >;
+  const nested = (parsed.settings && typeof parsed.settings === "object"
+    ? parsed.settings
+    : parsed) as Record<string, unknown>;
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(nested as Partial<SiteSettings>),
+    siteName: String(nested.siteName ?? DEFAULT_SETTINGS.siteName),
+    tagline: String(nested.tagline ?? DEFAULT_SETTINGS.tagline),
+    siteLogo: String(nested.siteLogo ?? ""),
+    language: nested.language === "en" ? "en" : "sw",
+    customAdsEnabled:
+      nested.customAdsEnabled === undefined
+        ? true
+        : Boolean(nested.customAdsEnabled),
+    customAds: Array.isArray(nested.customAds)
+      ? (nested.customAds as CustomAdItem[])
+      : [],
+    palmpesa: {
+      ...DEFAULT_PALMPESA,
+      ...(nested.palmpesa && typeof nested.palmpesa === "object"
+        ? (nested.palmpesa as Partial<PalmPesaSettings>)
+        : {}),
+      apiKey: "",
+    },
+  };
+}
+
 function loadSettings(): SiteSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw);
-    return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      language: parsed.language === "en" ? "en" : "sw",
-      customAds: Array.isArray(parsed.customAds) ? parsed.customAds : [],
-      palmpesa: {
-        ...DEFAULT_PALMPESA,
-        ...(parsed?.palmpesa && typeof parsed.palmpesa === "object"
-          ? parsed.palmpesa
-          : {}),
-      },
-    };
+    return normalizeSettingsPayload(JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }
 }
 
-function saveSettings(settings: SiteSettings) {
+function saveSettingsLocal(settings: SiteSettings) {
   if (typeof window === "undefined") return;
   try {
     const safeToStore: SiteSettings = {
@@ -427,6 +460,28 @@ function saveSettings(settings: SiteSettings) {
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(safeToStore));
   } catch {}
+}
+
+async function syncSettingsToServer(settings: SiteSettings): Promise<boolean> {
+  const safePayload: SiteSettings = {
+    ...settings,
+    palmpesa: {
+      ...settings.palmpesa,
+      apiKey: "",
+    },
+  };
+  saveSettingsLocal(safePayload);
+
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: safePayload }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export default function AdminPage() {
@@ -510,14 +565,24 @@ export default function AdminPage() {
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
 
-    async function fetchServerPostsAndStats() {
+    async function fetchServerPostsSettingsAndStats() {
       try {
-        const [res, remoteStats] = await Promise.all([
+        const [res, settingsRes, remoteStats] = await Promise.all([
           fetch("/api/posts", { cache: "no-store" }),
+          fetch("/api/settings", { cache: "no-store" }),
           fetchRemoteViewsMap(),
         ]);
 
         if (!active) return;
+
+        if (settingsRes.ok) {
+          const settingsData = await settingsRes.json().catch(() => null);
+          if (settingsData && active) {
+            const serverSettings = normalizeSettingsPayload(settingsData);
+            setSettings(serverSettings);
+            saveSettingsLocal(serverSettings);
+          }
+        }
 
         if (localLoaded.length > 0 && Object.keys(remoteStats).length > 0) {
           const mergedLocal = mergePostsWithRemoteStats(localLoaded, remoteStats);
@@ -567,7 +632,7 @@ export default function AdminPage() {
       } catch {}
     }
 
-    fetchServerPostsAndStats();
+    fetchServerPostsSettingsAndStats();
     return () => {
       active = false;
     };
@@ -660,19 +725,23 @@ export default function AdminPage() {
     setAuthError("");
   };
 
-  const handleToggleLanguage = () => {
+  const handleToggleLanguage = async () => {
     const nextLang: "sw" | "en" = settings.language === "sw" ? "en" : "sw";
     const next = { ...settings, language: nextLang };
     setSettings(next);
-    saveSettings(next);
+    const ok = await syncSettingsToServer(next);
     setNotice(
       nextLang === "en"
-        ? "Language switched to English."
-        : "Lugha imebadilishwa kuwa Kiswahili."
+        ? ok
+          ? "Language switched to English & synced to web."
+          : "Language switched to English (saved locally)."
+        : ok
+        ? "Lugha imebadilishwa kuwa Kiswahili & kusawazishwa kwenye web."
+        : "Lugha imebadilishwa kuwa Kiswahili (imehifadhiwa kwenye kifaa)."
     );
   };
 
-  const handleSavePalmPesa = (e: React.FormEvent) => {
+  const handleSavePalmPesa = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned: SiteSettings = {
       ...settings,
@@ -688,11 +757,15 @@ export default function AdminPage() {
       },
     };
     setSettings(cleaned);
-    saveSettings(cleaned);
+    const ok = await syncSettingsToServer(cleaned);
     setNotice(
       isEn
-        ? "PalmPesa settings saved! Keep PALMPESA_API_KEY in Cloudflare env."
-        : "Mipangilio ya PalmPesa imehifadhiwa! Hakikisha PALMPESA_API_KEY ipo kwenye Cloudflare env."
+        ? ok
+          ? "PalmPesa settings saved & synced to web!"
+          : "PalmPesa settings saved locally (check /api/settings)."
+        : ok
+        ? "Mipangilio ya PalmPesa imehifadhiwa na kusawazishwa kwenye web!"
+        : "Mipangilio ya PalmPesa imehifadhiwa kwenye kifaa (kagua /api/settings)."
     );
   };
 
@@ -763,7 +836,7 @@ export default function AdminPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleAddCustomAd = () => {
+  const handleAddCustomAd = async () => {
     if (!newAdTitle.trim()) {
       setNotice(
         isEn ? "Please enter ad title." : "Tafadhali weka jina la tangazo."
@@ -778,53 +851,82 @@ export default function AdminPage() {
       placement: newAdPlacement,
       active: true,
     };
-    const next = {
+    const next: SiteSettings = {
       ...settings,
+      customAdsEnabled: true,
       customAds: [item, ...settings.customAds],
     };
     setSettings(next);
-    saveSettings(next);
     setNewAdTitle("");
     setNewAdImageUrl("");
     setNewAdClickUrl("");
+    const ok = await syncSettingsToServer(next);
     setNotice(
       isEn
-        ? "Custom ad added. Click Save Settings to keep all settings."
-        : "Tangazo binafsi limeongezwa."
+        ? ok
+          ? "Custom ad added & live on the website!"
+          : "Custom ad saved locally; check /api/settings for live sync."
+        : ok
+        ? "Tangazo binafsi limeongezwa na linaonekana kwenye web!"
+        : "Tangazo binafsi limehifadhiwa kwenye kifaa; kagua /api/settings."
     );
   };
 
-  const handleToggleAdActive = (id: string) => {
-    const next = {
+  const handleToggleAdActive = async (id: string) => {
+    const next: SiteSettings = {
       ...settings,
       customAds: settings.customAds.map((a) =>
         a.id === id ? { ...a, active: !a.active } : a
       ),
     };
     setSettings(next);
-    saveSettings(next);
+    const ok = await syncSettingsToServer(next);
+    setNotice(
+      isEn
+        ? ok
+          ? "Ad status updated on the website."
+          : "Ad status updated locally."
+        : ok
+        ? "Hali ya tangazo imesasishwa kwenye web."
+        : "Hali ya tangazo imesasishwa kwenye kifaa."
+    );
   };
 
-  const handleDeleteCustomAd = (id: string) => {
-    const next = {
+  const handleDeleteCustomAd = async (id: string) => {
+    const next: SiteSettings = {
       ...settings,
       customAds: settings.customAds.filter((a) => a.id !== id),
     };
     setSettings(next);
-    saveSettings(next);
+    const ok = await syncSettingsToServer(next);
+    setNotice(
+      isEn
+        ? ok
+          ? "Custom ad removed from the website."
+          : "Custom ad removed locally."
+        : ok
+        ? "Tangazo binafsi limefutwa kwenye web."
+        : "Tangazo binafsi limefutwa kwenye kifaa."
+    );
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveSettings(settings);
+    setIsSaving(true);
+    const ok = await syncSettingsToServer(settings);
+    setIsSaving(false);
     setPageMeta(
       settings.siteName,
       "Paneli ya usimamizi wa machapisho, video, kategoria, matangazo, na mipangilio ya MOVIE KITONGA."
     );
     setNotice(
       isEn
-        ? "All website, domain, hosting, AdSense, custom ads, and language settings saved!"
-        : "Mipangilio yote ya website, domain, hosting, AdSense, matangazo binafsi na lugha imehifadhiwa!"
+        ? ok
+          ? "All website, domain, hosting, AdSense, custom ads, and language settings synced to web!"
+          : "Settings saved locally; server sync returned an error."
+        : ok
+        ? "Mipangilio yote (matangazo binafsi, domain, AdSense, lugha) imehifadhiwa na kusawazishwa kwenye web!"
+        : "Mipangilio imehifadhiwa kwenye kifaa; server haikujibu."
     );
   };
 
@@ -874,17 +976,42 @@ export default function AdminPage() {
 
   const defaultVipPrice = settings.palmpesa.defaultVipPrice || "TZS 2,000";
 
+  const handleAccessChange = (nextAccess: "Free" | "VIP") => {
+    setAccess(nextAccess);
+    if (nextAccess === "VIP") {
+      const targetPrice = (price || "").trim() || defaultVipPrice;
+      setPrice(targetPrice);
+      if (!(paymentLink || "").trim()) {
+        const postKey = editingPostId || `post_${Date.now()}`;
+        setPaymentLink(
+          buildAutoPaymentLink(postKey, targetPrice, settings.palmpesa.userRef)
+        );
+      }
+    }
+  };
+
   const handleAddEpisode = () => {
     const defaultAccess: "Free" | "VIP" = access === "VIP" ? "VIP" : "Free";
+    const epIndex = episodes.length + 1;
+    const epPrice = defaultAccess === "VIP" ? price || defaultVipPrice : "";
+    const epLink =
+      defaultAccess === "VIP"
+        ? (paymentLink || "").trim() ||
+          `${buildAutoPaymentLink(
+            editingPostId || "season",
+            epPrice,
+            settings.palmpesa.userRef
+          )}&ep=${epIndex}`
+        : "";
     setEpisodes((prev) => [
       ...prev,
       {
-        id: `ep_${Date.now()}_${prev.length + 1}`,
-        title: `Episode ${prev.length + 1}`,
+        id: `ep_${Date.now()}_${epIndex}`,
+        title: `Episode ${epIndex}`,
         url: "",
         access: defaultAccess,
-        price: defaultAccess === "VIP" ? price || defaultVipPrice : "",
-        paymentLink: defaultAccess === "VIP" ? paymentLink || "" : "",
+        price: epPrice,
+        paymentLink: epLink,
         packName: "",
       },
     ]);
@@ -896,19 +1023,25 @@ export default function AdminPage() {
     value: string
   ) => {
     setEpisodes((prev) =>
-      prev.map((ep) => {
+      prev.map((ep, idx) => {
         if (ep.id !== id) return ep;
         if (field === "access") {
           const nextAccess: "Free" | "VIP" = value === "VIP" ? "VIP" : "Free";
+          const nextPrice =
+            nextAccess === "VIP" ? ep.price || price || defaultVipPrice : "";
           return {
             ...ep,
             access: nextAccess,
-            price:
-              nextAccess === "VIP"
-                ? ep.price || price || defaultVipPrice
-                : "",
+            price: nextPrice,
             paymentLink:
-              nextAccess === "VIP" ? ep.paymentLink || paymentLink || "" : "",
+              nextAccess === "VIP"
+                ? (ep.paymentLink || paymentLink || "").trim() ||
+                  `${buildAutoPaymentLink(
+                    editingPostId || "ep",
+                    nextPrice,
+                    settings.palmpesa.userRef
+                  )}&ep=${idx + 1}`
+                : "",
             packName: nextAccess === "VIP" ? ep.packName || "" : "",
           };
         }
@@ -933,14 +1066,21 @@ export default function AdminPage() {
         if (ep.access !== "VIP") return ep;
         const epPack = (ep.packName || "").trim();
         if (epPack === targetPack || ep.id === sourceEp.id) {
+          const sharedPrice =
+            (sourceEp.price || "").trim() || price || defaultVipPrice;
           return {
             ...ep,
             access: "VIP",
             packName: targetPack,
-            price:
-              (sourceEp.price || "").trim() || price || defaultVipPrice,
+            price: sharedPrice,
             paymentLink:
-              (sourceEp.paymentLink || "").trim() || paymentLink || "",
+              (sourceEp.paymentLink || "").trim() ||
+              paymentLink ||
+              buildAutoPaymentLink(
+                editingPostId || targetPack,
+                sharedPrice,
+                settings.palmpesa.userRef
+              ),
           };
         }
         return ep;
@@ -988,7 +1128,11 @@ export default function AdminPage() {
     const cleanCat = normalizeCategoryName(post.category);
     const postAccess: "Free" | "VIP" = post.access === "VIP" ? "VIP" : "Free";
     const postPrice = post.price || defaultVipPrice;
-    const postPaymentLink = post.paymentLink || "";
+    const postPaymentLink =
+      (post.paymentLink || "").trim() ||
+      (postAccess === "VIP"
+        ? buildAutoPaymentLink(post.id, postPrice, settings.palmpesa.userRef)
+        : "");
 
     setEditingPostId(post.id);
     setTitle(post.title);
@@ -1009,15 +1153,23 @@ export default function AdminPage() {
     setFeaturedTop(Boolean(post.featuredTop));
     setEpisodes(
       Array.isArray(post.episodes)
-        ? post.episodes.map((ep) => {
+        ? post.episodes.map((ep, idx) => {
             const epAccess: "Free" | "VIP" =
               ep.access === "VIP" ? "VIP" : "Free";
+            const epPrice = epAccess === "VIP" ? ep.price || postPrice : "";
             return {
               ...ep,
               access: epAccess,
-              price: epAccess === "VIP" ? ep.price || postPrice : "",
+              price: epPrice,
               paymentLink:
-                epAccess === "VIP" ? ep.paymentLink || postPaymentLink : "",
+                epAccess === "VIP"
+                  ? (ep.paymentLink || postPaymentLink).trim() ||
+                    `${buildAutoPaymentLink(
+                      post.id,
+                      epPrice,
+                      settings.palmpesa.userRef
+                    )}&ep=${idx + 1}`
+                  : "",
               packName: epAccess === "VIP" ? ep.packName || "" : "",
             };
           })
@@ -1037,6 +1189,7 @@ export default function AdminPage() {
       return;
     }
 
+    const postId = editingPostId || `post_${Date.now()}`;
     const cleanCat = normalizeCategoryName(category);
     const cleanSeason = normalizeSeason(cleanCat, season);
     const cleanVideoUrl = isBlobUrl(videoUrl) ? "" : videoUrl.trim();
@@ -1045,27 +1198,32 @@ export default function AdminPage() {
     const cleanPrice = price.trim() || defaultVipPrice;
     const rawLink = paymentLink.trim();
     const cleanPaymentLink =
-      access === "VIP" && !rawLink && settings.palmpesa.autoUseForVip
-        ? "palmpesa:auto"
+      access === "VIP"
+        ? rawLink ||
+          buildAutoPaymentLink(postId, cleanPrice, settings.palmpesa.userRef)
         : rawLink;
 
     const cleanEpisodes: EpisodeItem[] = episodes
-      .map((ep) => {
+      .map((ep, idx) => {
         const epAccess: "Free" | "VIP" = ep.access === "VIP" ? "VIP" : "Free";
         const epRawLink = (ep.paymentLink || "").trim();
+        const epPrice =
+          epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "";
         return {
           ...ep,
           title: ep.title.trim(),
           url: isBlobUrl(ep.url) ? "" : ep.url.trim(),
           access: epAccess,
-          price:
-            epAccess === "VIP" ? (ep.price || "").trim() || cleanPrice : "",
+          price: epPrice,
           paymentLink:
             epAccess === "VIP"
               ? epRawLink ||
-                (settings.palmpesa.autoUseForVip
-                  ? "palmpesa:auto"
-                  : cleanPaymentLink)
+                cleanPaymentLink ||
+                `${buildAutoPaymentLink(
+                  postId,
+                  epPrice,
+                  settings.palmpesa.userRef
+                )}&ep=${idx + 1}`
               : "",
           packName: epAccess === "VIP" ? (ep.packName || "").trim() : "",
         };
@@ -1110,7 +1268,7 @@ export default function AdminPage() {
     }
 
     const newPost: AdminPost = {
-      id: `post_${Date.now()}`,
+      id: postId,
       title: title.trim(),
       season: cleanSeason,
       year: year.trim() || "2026",
@@ -1302,8 +1460,8 @@ export default function AdminPage() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
                 isEn
-                  ? "Search posts / episodes / teasers..."
-                  : "Tafuta machapisho / vipindi / vionjo..."
+                  ? "Search posts / links / episodes / teasers..."
+                  : "Tafuta machapisho / link / vipindi / vionjo..."
               }
               className="hidden sm:block flex-1 min-w-0 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
             />
@@ -1379,7 +1537,7 @@ export default function AdminPage() {
                 : "bg-zinc-950 text-zinc-300 border border-zinc-800 hover:bg-zinc-900"
             }`}
           >
-            🎬 {isEn ? "Posts & Media" : "Machapisho & Video"}
+            🎬 {isEn ? "Posts & Links" : "Machapisho & Link"}
           </button>
 
           <button
@@ -1580,8 +1738,8 @@ export default function AdminPage() {
                 />
                 <span>
                   {isEn
-                    ? "Auto-assign palmpesa:auto on VIP posts when Payment Link is empty"
-                    : "Weka palmpesa:auto kiotomatiki kwenye VIP posts kama hukuweka Link ya malipo"}
+                    ? "Auto-assign palmpesa:auto payment link on VIP posts when empty"
+                    : "Weka link ya malipo ya palmpesa:auto kiotomatiki kwenye VIP posts"}
                 </span>
               </label>
 
@@ -1616,14 +1774,14 @@ export default function AdminPage() {
                   </h2>
                   <p className="text-xs text-zinc-400">
                     {isEn
-                      ? "Customize site name/logo, language, domain/hosting details, AdSense, and custom ads."
-                      : "Hariri jina na picha ya site, lugha (Kiswahili/English), domain & hosting, AdSense, na matangazo binafsi."}
+                      ? "Customize site name/logo, language, domain/hosting details, AdSense, and custom ads (synced live to /api/settings)."
+                      : "Hariri jina na picha ya site, lugha, domain & hosting, AdSense, na matangazo binafsi (husawazishwa moja kwa moja kwenye /api/settings)."}
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  onClick={handleToggleLanguage}
+                  onClick={() => void handleToggleLanguage()}
                   className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                 >
                   {isEn
@@ -1936,8 +2094,8 @@ export default function AdminPage() {
                         onChange={(e) => setNewAdClickUrl(e.target.value)}
                         placeholder={
                           isEn
-                            ? "Target link (https://...)"
-                            : "Link ya tangazo (https://...)"
+                            ? "Any target link (https://...)"
+                            : "Link yoyote ya tangazo (https://...)"
                         }
                         className="flex-1 min-w-0 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                       />
@@ -1955,10 +2113,10 @@ export default function AdminPage() {
                     <div className="sm:col-span-2 flex justify-end">
                       <button
                         type="button"
-                        onClick={handleAddCustomAd}
+                        onClick={() => void handleAddCustomAd()}
                         className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-bold text-black hover:bg-amber-400 cursor-pointer"
                       >
-                        + {isEn ? "Add Custom Ad" : "Ongeza Tangazo Binafsi"}
+                        + {isEn ? "Add & Publish Ad" : "Ongeza & Chapisha Tangazo"}
                       </button>
                     </div>
                   </div>
@@ -1993,8 +2151,8 @@ export default function AdminPage() {
                                 >
                                   {ad.active
                                     ? isEn
-                                      ? "Active"
-                                      : "Linafanya kazi"
+                                      ? "Live on Web"
+                                      : "Inaonekana Web"
                                     : isEn
                                     ? "Paused"
                                     : "Limezimwa"}
@@ -2006,7 +2164,7 @@ export default function AdminPage() {
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleToggleAdActive(ad.id)}
+                              onClick={() => void handleToggleAdActive(ad.id)}
                               className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-zinc-800 cursor-pointer"
                             >
                               {ad.active
@@ -2019,7 +2177,7 @@ export default function AdminPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteCustomAd(ad.id)}
+                              onClick={() => void handleDeleteCustomAd(ad.id)}
                               className="rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20 cursor-pointer"
                             >
                               {isEn ? "Delete" : "Futa"}
@@ -2037,7 +2195,7 @@ export default function AdminPage() {
                   type="submit"
                   className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
                 >
-                  {isEn ? "SAVE ALL SETTINGS" : "HIFADHI MIPANGILIO YOTE"}
+                  {isEn ? "SAVE & SYNC ALL" : "HIFADHI & SAWAZISHA YOTE"}
                 </button>
               </div>
             </form>
@@ -2229,6 +2387,9 @@ export default function AdminPage() {
                                 {post.access === "VIP" && post.price
                                   ? ` (${post.price})`
                                   : ""}
+                                {post.access === "VIP" && post.paymentLink
+                                  ? " • 💳 Link OK"
+                                  : ""}
                                 {post.episodes?.length > 0
                                   ? ` • ${
                                       isEn ? "Episodes" : "Vipande"
@@ -2284,7 +2445,7 @@ export default function AdminPage() {
 
                             <button
                               type="button"
-                              onClick={() => handleDeletePost(post.id)}
+                              onClick={() => void handleDeletePost(post.id)}
                               className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 cursor-pointer"
                             >
                               🗑️ {isEn ? "Delete" : "Futa"}
@@ -2307,7 +2468,7 @@ export default function AdminPage() {
             <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
               <div>
                 <p className="text-[10px] font-bold uppercase text-amber-400">
-                  {isEn ? "Teaser / Video Preview" : "Kionjo / Video Preview"}
+                  {isEn ? "Teaser / Link Preview" : "Kionjo / Link Preview"}
                 </p>
                 <h3 className="text-sm font-bold text-white">
                   {teaserPost.title}
@@ -2435,7 +2596,7 @@ export default function AdminPage() {
                 <select
                   value={access}
                   onChange={(e) =>
-                    setAccess(e.target.value === "VIP" ? "VIP" : "Free")
+                    handleAccessChange(e.target.value === "VIP" ? "VIP" : "Free")
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 >
@@ -2511,16 +2672,24 @@ export default function AdminPage() {
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-semibold text-zinc-300">
                     {isEn
-                      ? "Payment Link (Optional - PalmPesa Auto)"
-                      : "Link ya Kulipia (Hiari - PalmPesa Auto)"}
+                      ? "Payment Link (Auto-ready for VIP)"
+                      : "Link ya Kulipia (Tayari Kiotomatiki kwa VIP)"}
                   </label>
                   {access === "VIP" && (
                     <button
                       type="button"
-                      onClick={() => setPaymentLink("palmpesa:auto")}
+                      onClick={() =>
+                        setPaymentLink(
+                          buildAutoPaymentLink(
+                            editingPostId || `post_${Date.now()}`,
+                            price || defaultVipPrice,
+                            settings.palmpesa.userRef
+                          )
+                        )
+                      }
                       className="text-[10px] font-bold text-emerald-400 hover:underline cursor-pointer"
                     >
-                      Tumia PalmPesa Auto
+                      Jaza Link ya Malipo
                     </button>
                   )}
                 </div>
@@ -2529,8 +2698,8 @@ export default function AdminPage() {
                   value={paymentLink}
                   onChange={(e) => setPaymentLink(e.target.value)}
                   placeholder={
-                    access === "VIP" && settings.palmpesa.autoUseForVip
-                      ? "palmpesa:auto (kiotomatiki)"
+                    access === "VIP"
+                      ? "palmpesa:auto (tayari kiotomatiki)"
                       : "https://..."
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
@@ -2589,8 +2758,8 @@ export default function AdminPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[11px] font-bold text-zinc-200">
                     {isEn
-                      ? "Full Video (File or Link)"
-                      : "Video Kamili (Faili au Link)"}
+                      ? "Main Link / Video (Any URL accepted)"
+                      : "Link Kuu / Video (Link yoyote inakubaliwa)"}
                   </label>
                   <label className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 border border-zinc-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-zinc-700 cursor-pointer">
                     <span>🎬 {isEn ? "Choose Video" : "Chagua Video"}</span>
@@ -2609,8 +2778,8 @@ export default function AdminPage() {
                   onChange={(e) => setVideoUrl(e.target.value)}
                   placeholder={
                     isEn
-                      ? "Video URL or choose video file"
-                      : "Link ya video au chagua faili la video"
+                      ? "Any URL (video, PDF, audio, drive, etc.)"
+                      : "Link yoyote (video, PDF, audio, drive, n.k.)"
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
@@ -2621,21 +2790,23 @@ export default function AdminPage() {
                   </p>
                 )}
 
-                {videoUrl && !videoUrl.includes("drive.google.com") && (
-                  <video
-                    src={videoUrl}
-                    controls
-                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
-                  />
-                )}
+                {videoUrl &&
+                  !videoUrl.includes("drive.google.com") &&
+                  /\.(mp4|webm|ogg|m3u8)(\?|$)/i.test(videoUrl) && (
+                    <video
+                      src={videoUrl}
+                      controls
+                      className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                    />
+                  )}
               </div>
 
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[11px] font-bold text-amber-300">
                     {isEn
-                      ? "Video Clip / Teaser"
-                      : "Kipande cha Video / Kionjo (Teaser)"}
+                      ? "Clip / Teaser / Extra Link"
+                      : "Kipande / Kionjo / Link ya Ziada"}
                   </label>
                   <label className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-black hover:bg-amber-400 cursor-pointer">
                     <span>🎞️ {isEn ? "Choose Teaser" : "Chagua Kionjo"}</span>
@@ -2654,8 +2825,8 @@ export default function AdminPage() {
                   onChange={(e) => setTeaserUrl(e.target.value)}
                   placeholder={
                     isEn
-                      ? "Teaser URL or choose file"
-                      : "Link ya kionjo au chagua faili la kionjo"
+                      ? "Any teaser or reference URL"
+                      : "Link yoyote ya kionjo au marejeo"
                   }
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                 />
@@ -2666,13 +2837,15 @@ export default function AdminPage() {
                   </p>
                 )}
 
-                {teaserUrl && !teaserUrl.includes("drive.google.com") && (
-                  <video
-                    src={teaserUrl}
-                    controls
-                    className="h-28 w-full rounded-lg bg-black border border-zinc-800"
-                  />
-                )}
+                {teaserUrl &&
+                  !teaserUrl.includes("drive.google.com") &&
+                  /\.(mp4|webm|ogg|m3u8)(\?|$)/i.test(teaserUrl) && (
+                    <video
+                      src={teaserUrl}
+                      controls
+                      className="h-28 w-full rounded-lg bg-black border border-zinc-800"
+                    />
+                  )}
               </div>
             </div>
 
@@ -2709,8 +2882,8 @@ export default function AdminPage() {
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-zinc-200">
                   {isEn
-                    ? "PARTS / EPISODES (Optional - for Season or multiple parts)"
-                    : "VIPANDE / EPISODES (Hiari - kwa Season au vipande vingi)"}
+                    ? "PARTS / EPISODES / LINKS (Any URL accepted)"
+                    : "VIPANDE / EPISODES / LINK (Link yoyote inakubaliwa)"}
                 </span>
                 <button
                   type="button"
@@ -2746,7 +2919,7 @@ export default function AdminPage() {
                           onChange={(e) =>
                             handleEpisodeChange(ep.id, "url", e.target.value)
                           }
-                          placeholder="https://..."
+                          placeholder="https://... (link yoyote)"
                           className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                         />
                         <select
@@ -2827,11 +3000,7 @@ export default function AdminPage() {
                                   e.target.value
                                 )
                               }
-                              placeholder={
-                                settings.palmpesa.autoUseForVip
-                                  ? "palmpesa:auto (hiari)"
-                                  : "Link ya kulipia kundi (https://...)"
-                              }
+                              placeholder="palmpesa:auto (tayari)"
                               className="rounded-lg border border-amber-500/30 bg-zinc-900 px-3 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
                             />
                           </div>
