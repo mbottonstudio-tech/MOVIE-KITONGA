@@ -3243,44 +3243,11 @@ export default function HomePage() {
                 <p className={`text-xs font-black ${darkMode ? "text-amber-400" : "text-amber-800"}`}>
                   {siteTitle}
                 </p>
-                <p className="text-[11px]">
-                  {isEn
-                    ? "Single Movie, Season, Simulizi & Cartoon · 2 Devices Max per Account"
-                    : "Single Movie, Season, Simulizi & Cartoon · Hadi Vifaa 2 kwa Akaunti"}
-                </p>
+                <p className="text-[11px]">Single Movie, Season, Simulizi & Cartoon</p>
               </div>
             </div>
 
             <PaymentNetworkLogos isEn={isEn} />
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSetLanguage("en")}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                  isEn
-                    ? "border-amber-400 bg-amber-500 text-black"
-                    : darkMode
-                    ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
-                    : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
-                }`}
-              >
-                🇬🇧 English
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSetLanguage("sw")}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                  !isEn
-                    ? "border-amber-400 bg-amber-500 text-black"
-                    : darkMode
-                    ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
-                    : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
-                }`}
-              >
-                🇹🇿 Swahili
-              </button>
-            </div>
           </div>
 
           <div className="border-t border-zinc-800/80 pt-3 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px]">
