@@ -181,14 +181,6 @@ const DEFAULT_LOGO_PATH = "/logo.png";
 const R2_PUBLIC_BASE =
   "https://pub-3d52ab6bb2054a93938d8590a1bcf64b.r2.dev";
 
-const PAYMENT_NETWORKS = [
-  { id: "mpesa", name: "M-Pesa", short: "M", bg: "bg-rose-600", text: "text-white" },
-  { id: "airtel", name: "Airtel Money", short: "A", bg: "bg-red-600", text: "text-white" },
-  { id: "tigo", name: "Mixx / Tigo", short: "T", bg: "bg-sky-600", text: "text-white" },
-  { id: "halopesa", name: "HaloPesa", short: "H", bg: "bg-orange-500", text: "text-black" },
-  { id: "azampay", name: "AzamPay", short: "Z", bg: "bg-emerald-600", text: "text-white" },
-];
-
 const VIP_PASS_PLANS: VipPassPlan[] = [
   {
     id: "DAY",
@@ -283,6 +275,91 @@ const DEFAULT_SETTINGS: SiteSettings = {
   customAdsEnabled: true,
   customAds: [],
 };
+
+function PaymentNetworkLogos({ isEn }: { isEn: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span
+        title="M-Pesa"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-zinc-950 px-2 py-1"
+      >
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#E60000" />
+          <text
+            x="12"
+            y="16"
+            textAnchor="middle"
+            fill="#FFFFFF"
+            fontSize="11"
+            fontWeight="900"
+            fontFamily="Arial, sans-serif"
+          >
+            M
+          </text>
+        </svg>
+        <span className="text-[10px] font-extrabold text-white">M-Pesa</span>
+      </span>
+
+      <span
+        title="Airtel Money"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-zinc-950 px-2 py-1"
+      >
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#FF0000" />
+          <path
+            d="M12.2 5.2c2.8 0 4.8 1.7 4.8 3.9 0 2.6-2.8 4.4-5.9 6.6-1.4 1-2.2 1.8-2.4 2.7h6.3"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span className="text-[10px] font-extrabold text-white">Airtel Money</span>
+      </span>
+
+      <span
+        title="Mixx by Yas / Tigo Pesa"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-zinc-950 px-2 py-1"
+      >
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="6" fill="#00377B" />
+          <path d="M5 15L12 6l7 9h-4l-3-4-3 4H5z" fill="#FFD100" />
+        </svg>
+        <span className="text-[10px] font-extrabold text-white">Mixx / Tigo</span>
+      </span>
+
+      <span
+        title="HaloPesa"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-orange-500/40 bg-zinc-950 px-2 py-1"
+      >
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="6" fill="#F37021" />
+          <path
+            d="M7 6v12M17 6v12M7 12h10"
+            stroke="#FFFFFF"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="text-[10px] font-extrabold text-white">HaloPesa</span>
+      </span>
+
+      <span
+        title="AzamPay"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-zinc-950 px-2 py-1"
+      >
+        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#0E9F6E" />
+          <path d="M12 5.5l5.5 12h-3.2l-2.3-5.6-2.3 5.6H6.5L12 5.5z" fill="#FFFFFF" />
+        </svg>
+        <span className="text-[10px] font-extrabold text-white">
+          {isEn ? "AzamPay" : "AzamPay"}
+        </span>
+      </span>
+    </div>
+  );
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -1324,11 +1401,16 @@ export default function HomePage() {
     document.title = `${siteTitle} — Single Movie, Season, Simulizi & Cartoon`;
   }, [settings.language, siteTitle]);
 
+  const handleSetLanguage = useCallback((nextLang: "sw" | "en") => {
+    setSettings((prev) => {
+      const next = { ...prev, language: nextLang };
+      saveSiteSettings(next);
+      return next;
+    });
+  }, []);
+
   const handleToggleLanguage = () => {
-    const nextLang: "sw" | "en" = settings.language === "en" ? "sw" : "en";
-    const next = { ...settings, language: nextLang };
-    setSettings(next);
-    saveSiteSettings(next);
+    handleSetLanguage(settings.language === "en" ? "sw" : "en");
   };
 
   const persistPaidIdsForMember = useCallback(
@@ -1557,8 +1639,8 @@ export default function HomePage() {
       setCheckoutSubmitting(false);
       setCheckoutError(
         isEn
-          ? "Waiting timed out. If you paid, tap Check Now or Retry."
-          : "Muda umeisha. Kama umelipa, bonyeza Kagua Sasa au Jaribu Tena."
+          ? "Waiting timed out. If you paid, tap Verify or Retry."
+          : "Muda umeisha. Kama umelipa, bonyeza Kagua au Jaribu Tena."
       );
     }, PAYMENT_POLL_MAX_MS);
 
@@ -2279,7 +2361,7 @@ export default function HomePage() {
                     : "border-amber-600/40 bg-amber-100/70 text-amber-900 hover:bg-amber-200/70"
                 }`}
               >
-                🌐 {isEn ? "SW" : "EN"}
+                {isEn ? "🇹🇿 SW" : "🇬🇧 EN"}
               </button>
 
               <button
@@ -3124,6 +3206,66 @@ export default function HomePage() {
         {footerAds.length > 0 && <section className="space-y-2">{footerAds.map(renderAdCard)}</section>}
       </main>
 
+      <footer
+        className={`mt-10 border-t px-3 py-5 transition-colors ${
+          darkMode ? "border-zinc-800/80 bg-zinc-950 text-zinc-400" : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-700"
+        }`}
+      >
+        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <img
+              src={logoSrc || DEFAULT_LOGO_PATH}
+              alt={`${siteTitle} Logo`}
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
+              className="h-8 w-8 rounded-lg object-contain border border-amber-500/40 bg-zinc-900 p-0.5"
+            />
+            <div>
+              <p className={`text-xs font-black ${darkMode ? "text-amber-400" : "text-amber-800"}`}>
+                {siteTitle}
+              </p>
+              <p className="text-[11px]">
+                {isEn
+                  ? "Single Movie, Season, Simulizi & Cartoon · 2 Devices Max per Account"
+                  : "Single Movie, Season, Simulizi & Cartoon · Hadi Vifaa 2 kwa Akaunti"}
+              </p>
+            </div>
+          </div>
+
+          <PaymentNetworkLogos isEn={isEn} />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSetLanguage("en")}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                isEn
+                  ? "border-amber-400 bg-amber-500 text-black"
+                  : darkMode
+                  ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                  : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
+              }`}
+            >
+              🇬🇧 English
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetLanguage("sw")}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                !isEn
+                  ? "border-amber-400 bg-amber-500 text-black"
+                  : darkMode
+                  ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                  : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
+              }`}
+            >
+              🇹🇿 Swahili
+            </button>
+          </div>
+        </div>
+      </footer>
+
       {checkoutModalOpen && checkoutMovie && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
@@ -3173,21 +3315,7 @@ export default function HomePage() {
               <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                 {isEn ? "Supported Networks" : "Mitandao Inayokubalika"}
               </p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {PAYMENT_NETWORKS.map((net) => (
-                  <span
-                    key={net.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-950 px-2 py-1 text-[10px] font-bold text-zinc-100"
-                  >
-                    <span
-                      className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black ${net.bg} ${net.text}`}
-                    >
-                      {net.short}
-                    </span>
-                    <span>{net.name}</span>
-                  </span>
-                ))}
-              </div>
+              <PaymentNetworkLogos isEn={isEn} />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
