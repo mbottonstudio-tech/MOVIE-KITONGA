@@ -123,6 +123,8 @@ type RemoteStatEntry = {
 
 type EngagementAction = "real_view" | "real_like" | "real_unlike";
 
+type FooterInfoDoc = "privacy" | "terms" | "help";
+
 interface HlsLevel {
   height?: number;
   bitrate?: number;
@@ -276,87 +278,101 @@ const DEFAULT_SETTINGS: SiteSettings = {
   customAds: [],
 };
 
-function PaymentNetworkLogos({ isEn }: { isEn: boolean }) {
+function PaymentNetworkLogos(_props: { isEn: boolean }) {
+  return null;
+}
+
+function FooterLegalModal({
+  doc,
+  onClose,
+  isEn,
+}: {
+  doc: FooterInfoDoc | null;
+  onClose: () => void;
+  isEn: boolean;
+}) {
+  if (!doc) return null;
+
+  const content: Record<
+    FooterInfoDoc,
+    { titleSw: string; titleEn: string; bodySw: string[]; bodyEn: string[] }
+  > = {
+    privacy: {
+      titleSw: "Sera ya faragha",
+      titleEn: "Privacy Policy",
+      bodySw: [
+        "Movie Kitonga inaheshimu faragha ya watumiaji wake. Hatuhifadhi nenosiri la malipo wala taarifa nyeti za akaunti yako ya simu.",
+        "Taarifa za matumizi kama idadi ya watazamaji (views) na mipangilio ya lugha hutumika kuboresha kasi na uzoefu wa tovuti.",
+      ],
+      bodyEn: [
+        "Movie Kitonga respects user privacy. We do not store payment PINs or sensitive mobile wallet credentials.",
+        "Basic usage metrics like views and language preferences are used only to improve performance.",
+      ],
+    },
+    terms: {
+      titleSw: "Masharti ya matumizi",
+      titleEn: "Terms of Use",
+      bodySw: [
+        "Kwa kutumia Movie Kitonga, unakubali kutumia maudhui kwa matumizi binafsi na yasiyo ya ukiukaji wa sheria.",
+        "Maudhui ya VIP hufunguliwa baada ya malipo kuthibitishwa; maudhui ya Wakubwa 18+ ni kwa watu wazima pekee.",
+      ],
+      bodyEn: [
+        "By using Movie Kitonga, you agree to use content for personal, lawful viewing.",
+        "VIP content unlocks after payment confirmation; 18+ content is strictly for adults.",
+      ],
+    },
+    help: {
+      titleSw: "Kituo cha msaada",
+      titleEn: "Help Center",
+      bodySw: [
+        "Ukikwama kwenye malipo ya VIP, hakikisha umeweka namba sahihi kisha subiri uthibitisho au jaribu tena.",
+        "Kwa maswali ya matangazo, ushirikiano, au hitilafu za video, tumia sehemu ya maoni au wasiliana na msimamizi wa Movie Kitonga.",
+      ],
+      bodyEn: [
+        "If VIP payment is delayed, double-check your number and wait for confirmation or retry.",
+        "For ads, partnerships, or playback issues, reach out to the Movie Kitonga admin team.",
+      ],
+    },
+  };
+
+  const item = content[doc];
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span
-        title="M-Pesa"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-zinc-950 px-2 py-1"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-2xl border border-zinc-700 bg-zinc-950 p-5 text-zinc-100 shadow-2xl space-y-3"
+        onClick={(e) => e.stopPropagation()}
       >
-        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-          <circle cx="12" cy="12" r="11" fill="#E60000" />
-          <text
-            x="12"
-            y="16"
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontSize="11"
-            fontWeight="900"
-            fontFamily="Arial, sans-serif"
+        <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+          <h3 className="text-sm font-extrabold text-amber-400">
+            {isEn ? item.titleEn : item.titleSw}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
           >
-            M
-          </text>
-        </svg>
-        <span className="text-[10px] font-extrabold text-white">M-Pesa</span>
-      </span>
-
-      <span
-        title="Airtel Money"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-zinc-950 px-2 py-1"
-      >
-        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-          <circle cx="12" cy="12" r="11" fill="#FF0000" />
-          <path
-            d="M12.2 5.2c2.8 0 4.8 1.7 4.8 3.9 0 2.6-2.8 4.4-5.9 6.6-1.4 1-2.2 1.8-2.4 2.7h6.3"
-            fill="none"
-            stroke="#FFFFFF"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <span className="text-[10px] font-extrabold text-white">Airtel Money</span>
-      </span>
-
-      <span
-        title="Mixx by Yas / Tigo Pesa"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-zinc-950 px-2 py-1"
-      >
-        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-          <rect x="1" y="1" width="22" height="22" rx="6" fill="#00377B" />
-          <path d="M5 15L12 6l7 9h-4l-3-4-3 4H5z" fill="#FFD100" />
-        </svg>
-        <span className="text-[10px] font-extrabold text-white">Mixx / Tigo</span>
-      </span>
-
-      <span
-        title="HaloPesa"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-orange-500/40 bg-zinc-950 px-2 py-1"
-      >
-        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-          <rect x="1" y="1" width="22" height="22" rx="6" fill="#F37021" />
-          <path
-            d="M7 6v12M17 6v12M7 12h10"
-            stroke="#FFFFFF"
-            strokeWidth="2.6"
-            strokeLinecap="round"
-          />
-        </svg>
-        <span className="text-[10px] font-extrabold text-white">HaloPesa</span>
-      </span>
-
-      <span
-        title="AzamPay"
-        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-zinc-950 px-2 py-1"
-      >
-        <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
-          <circle cx="12" cy="12" r="11" fill="#0E9F6E" />
-          <path d="M12 5.5l5.5 12h-3.2l-2.3-5.6-2.3 5.6H6.5L12 5.5z" fill="#FFFFFF" />
-        </svg>
-        <span className="text-[10px] font-extrabold text-white">
-          {isEn ? "AzamPay" : "AzamPay"}
-        </span>
-      </span>
+            ✕
+          </button>
+        </div>
+        <div className="space-y-2 text-xs leading-relaxed text-zinc-300">
+          {(isEn ? item.bodyEn : item.bodySw).map((p, idx) => (
+            <p key={idx}>{p}</p>
+          ))}
+        </div>
+        <div className="flex justify-end pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 cursor-pointer"
+          >
+            {isEn ? "Close" : "Sawa, nimeelewa"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1075,6 +1091,7 @@ export default function HomePage() {
   const [paymentNotice, setPaymentNotice] = useState("");
   const [deviceLockNotice, setDeviceLockNotice] = useState("");
   const [verifyingMovieId, setVerifyingMovieId] = useState<string>("");
+  const [legalDoc, setLegalDoc] = useState<FooterInfoDoc | null>(null);
 
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutMovie, setCheckoutMovie] = useState<MovieItem | null>(null);
@@ -3211,60 +3228,95 @@ export default function HomePage() {
           darkMode ? "border-zinc-800/80 bg-zinc-950 text-zinc-400" : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-700"
         }`}
       >
-        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <img
-              src={logoSrc || DEFAULT_LOGO_PATH}
-              alt={`${siteTitle} Logo`}
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-              className="h-8 w-8 rounded-lg object-contain border border-amber-500/40 bg-zinc-900 p-0.5"
-            />
-            <div>
-              <p className={`text-xs font-black ${darkMode ? "text-amber-400" : "text-amber-800"}`}>
-                {siteTitle}
-              </p>
-              <p className="text-[11px]">
-                {isEn
-                  ? "Single Movie, Season, Simulizi & Cartoon · 2 Devices Max per Account"
-                  : "Single Movie, Season, Simulizi & Cartoon · Hadi Vifaa 2 kwa Akaunti"}
-              </p>
+        <div className="mx-auto max-w-6xl space-y-4">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={logoSrc || DEFAULT_LOGO_PATH}
+                alt={`${siteTitle} Logo`}
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+                className="h-8 w-8 rounded-lg object-contain border border-amber-500/40 bg-zinc-900 p-0.5"
+              />
+              <div>
+                <p className={`text-xs font-black ${darkMode ? "text-amber-400" : "text-amber-800"}`}>
+                  {siteTitle}
+                </p>
+                <p className="text-[11px]">
+                  {isEn
+                    ? "Single Movie, Season, Simulizi & Cartoon · 2 Devices Max per Account"
+                    : "Single Movie, Season, Simulizi & Cartoon · Hadi Vifaa 2 kwa Akaunti"}
+                </p>
+              </div>
+            </div>
+
+            <PaymentNetworkLogos isEn={isEn} />
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSetLanguage("en")}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  isEn
+                    ? "border-amber-400 bg-amber-500 text-black"
+                    : darkMode
+                    ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                    : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
+                }`}
+              >
+                🇬🇧 English
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetLanguage("sw")}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  !isEn
+                    ? "border-amber-400 bg-amber-500 text-black"
+                    : darkMode
+                    ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                    : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
+                }`}
+              >
+                🇹🇿 Swahili
+              </button>
             </div>
           </div>
 
-          <PaymentNetworkLogos isEn={isEn} />
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleSetLanguage("en")}
-              className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                isEn
-                  ? "border-amber-400 bg-amber-500 text-black"
-                  : darkMode
-                  ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
-                  : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
-              }`}
-            >
-              🇬🇧 English
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSetLanguage("sw")}
-              className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                !isEn
-                  ? "border-amber-400 bg-amber-500 text-black"
-                  : darkMode
-                  ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
-                  : "border-[#d4cfc4] bg-white text-zinc-800 hover:bg-[#e5e1d7]"
-              }`}
-            >
-              🇹🇿 Swahili
-            </button>
+          <div className="border-t border-zinc-800/80 pt-3 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px]">
+            <p className="font-semibold text-zinc-200">
+              {isEn
+                ? "© 2003 Movie Kitonga. All rights reserved."
+                : "© 2003 Movie Kitonga. Haki zote zimehifadhiwa."}
+            </p>
+            <nav className="flex flex-wrap items-center gap-4 text-zinc-300">
+              <button
+                type="button"
+                onClick={() => setLegalDoc("privacy")}
+                className="hover:text-amber-400 transition cursor-pointer"
+              >
+                {isEn ? "Privacy Policy" : "Sera ya faragha"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc("terms")}
+                className="hover:text-amber-400 transition cursor-pointer"
+              >
+                {isEn ? "Terms of Use" : "Masharti ya matumizi"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalDoc("help")}
+                className="hover:text-amber-400 transition cursor-pointer"
+              >
+                {isEn ? "Help Center" : "Kituo cha msaada"}
+              </button>
+            </nav>
           </div>
         </div>
       </footer>
+
+      <FooterLegalModal doc={legalDoc} onClose={() => setLegalDoc(null)} isEn={isEn} />
 
       {checkoutModalOpen && checkoutMovie && (
         <div
@@ -3309,13 +3361,6 @@ export default function HomePage() {
               >
                 ✕
               </button>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/70 p-2.5 space-y-1.5">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                {isEn ? "Supported Networks" : "Mitandao Inayokubalika"}
-              </p>
-              <PaymentNetworkLogos isEn={isEn} />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
