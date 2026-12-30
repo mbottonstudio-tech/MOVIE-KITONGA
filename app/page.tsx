@@ -27,6 +27,7 @@ type MovieItem = {
   poster?: string;
   status?: string;
   episodes?: EpisodeItem[];
+  episodeCount?: number;
 };
 
 type CustomAdItem = {
@@ -174,7 +175,7 @@ const PREFERRED_QUALITY_KEY = "movie_kitonga_preferred_quality_v1";
 const VISITOR_KEY_STORAGE = "movie_kitonga_visitor_key_v1";
 const DEVICE_ID_STORAGE_KEY = "mk_device_id_v1";
 
-const SYNC_INTERVAL_MS = 60_000;
+const SYNC_INTERVAL_MS = 30_000;
 const PAYMENT_POLL_INTERVAL_MS = 3_000;
 const PAYMENT_POLL_MAX_MS = 120_000;
 
@@ -563,7 +564,6 @@ function normalizeEpisodes(rawEpisodes: unknown): EpisodeItem[] {
       const url = String(
         obj.url || obj.videoUrl || obj.video_url || obj.stream_url || ""
       ).trim();
-      if (!url) return null;
       return {
         id: String(obj.id || `ep_${idx + 1}`),
         title: String(obj.title || obj.name || `Episode ${idx + 1}`),
@@ -590,25 +590,33 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         [];
       const normalizedEps = normalizeEpisodes(rawEps);
       const isPaid = isPaidAccess(String(item.access || "Free"));
-      const primaryVideo = isPaid
-        ? ""
-        : String(
-            item.videoUrl ||
-              item.video_url ||
-              item.stream_url ||
-              item.download_url ||
-              item.url ||
-              ""
-          );
-      const fallbackEps: EpisodeItem[] = isPaid
-        ? []
-        : normalizedEps.length > 0
-        ? normalizedEps
-        : primaryVideo &&
-          (String(item.category || "").toLowerCase() === "season" ||
-            /episode|ep\s*\d+/i.test(String(item.title || "")))
-        ? [{ id: `ep_main_${idx + 1}`, title: String(item.title || "Episode 1"), url: primaryVideo }]
-        : [];
+      const rawPrimaryVideo = String(
+        item.videoUrl ||
+          item.video_url ||
+          item.stream_url ||
+          item.download_url ||
+          item.url ||
+          ""
+      );
+
+      // MUHIMU: Hifadhi episodes zote hata kwa VIP (zitafungwa kwenye UI mpaka malipo)
+      const episodes: EpisodeItem[] =
+        normalizedEps.length > 0
+          ? normalizedEps
+          : rawPrimaryVideo &&
+            (String(item.category || "").toLowerCase() === "season" ||
+              /episode|ep\s*\d+/i.test(String(item.title || "")))
+          ? [
+              {
+                id: `ep_main_${idx + 1}`,
+                title: String(item.title || "Episode 1"),
+                url: rawPrimaryVideo,
+              },
+            ]
+          : [];
+
+      const reportedCount = Number(item.episodeCount ?? item.episode_count ?? 0) || 0;
+      const episodeCount = Math.max(episodes.length, reportedCount);
 
       return {
         id: (item.id as string | number) ?? `movie_${idx + 1}`,
@@ -621,7 +629,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         price: String(item.price || ""),
         paymentLink: String(item.paymentLink || item.payment_link || ""),
         description: String(item.description || ""),
-        videoUrl: primaryVideo,
+        videoUrl: isPaid ? "" : rawPrimaryVideo,
         teaserUrl: String(item.teaserUrl || item.teaser_url || ""),
         embedUrl: isPaid ? "" : String(item.embedUrl || item.embed_url || ""),
         downloadUrl: isPaid
@@ -634,7 +642,8 @@ function normalizeMovies(raw: unknown): MovieItem[] {
           item.poster || item.thumbnail || item.thumbnail_url || item.image || ""
         ),
         status: String(item.status || "PUBLISHED"),
-        episodes: fallbackEps,
+        episodes,
+        episodeCount,
       };
     });
 }
@@ -652,6 +661,8 @@ function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieIte
       map.set(key, item);
       order.push(key);
     } else {
+      const mergedEps =
+        item.episodes && item.episodes.length > 0 ? item.episodes : prev.episodes;
       map.set(key, {
         ...prev,
         ...item,
@@ -662,7 +673,12 @@ function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieIte
         downloadUrl: item.downloadUrl || prev.downloadUrl,
         poster: item.poster || prev.poster,
         description: item.description || prev.description,
-        episodes: item.episodes && item.episodes.length > 0 ? item.episodes : prev.episodes,
+        episodes: mergedEps,
+        episodeCount: Math.max(
+          mergedEps?.length || 0,
+          item.episodeCount || 0,
+          prev.episodeCount || 0
+        ),
       });
     }
   };
@@ -979,6 +995,7 @@ export default function HomePage() {
   const [likedIds, setLikedIds] = useState<string[]>([]);
   const [paidVideoIds, setPaidVideoIds] = useState<string[]>([]);
   const [verifiedStreamUrls, setVerifiedStreamUrls] = useState<Record<string, string>>({});
+  const [verifiedEpisodesMap, setVerifiedEpisodesMap] = useState<Record<string, EpisodeItem[]>>({});
   const [paymentOrders, setPaymentOrders] = useState<Record<string, PendingPaymentOrder>>({});
   const [selectedPaidId, setSelectedPaidId] = useState("");
   const [paidVaultOpen, setPaidVaultOpen] = useState(false);
@@ -1128,6 +1145,7 @@ export default function HomePage() {
             teaserUrl: matched.teaserUrl || prev.teaserUrl,
             poster: matched.poster || prev.poster,
             episodes: matched.episodes && matched.episodes.length > 0 ? matched.episodes : prev.episodes,
+            episodeCount: Math.max(matched.episodeCount || 0, prev.episodeCount || 0),
           };
         });
       }
@@ -1387,6 +1405,7 @@ export default function HomePage() {
     (
       movie: MovieItem,
       unlockedUrl?: string,
+      unlockedEpisodes?: EpisodeItem[],
       planType: VipPlanType = "MOVIE",
       planDays = 0,
       phoneHint?: string
@@ -1401,6 +1420,9 @@ export default function HomePage() {
 
       if (unlockedUrl && unlockedUrl.trim()) {
         setVerifiedStreamUrls((prev) => ({ ...prev, [idStr]: unlockedUrl.trim() }));
+      }
+      if (unlockedEpisodes && unlockedEpisodes.length > 0) {
+        setVerifiedEpisodesMap((prev) => ({ ...prev, [idStr]: unlockedEpisodes }));
       }
 
       setPaymentOrders((prev) => {
@@ -1417,8 +1439,14 @@ export default function HomePage() {
       }
 
       loadedSourceRef.current = "";
-      setSelectedMovie((prev) => (prev && String(prev.id) === idStr ? { ...prev, ...movie } : movie));
-      setActiveEpisodeUrl("");
+      const nextEps =
+        unlockedEpisodes && unlockedEpisodes.length > 0 ? unlockedEpisodes : movie.episodes || [];
+      setSelectedMovie((prev) =>
+        prev && String(prev.id) === idStr
+          ? { ...prev, ...movie, episodes: nextEps }
+          : { ...movie, episodes: nextEps }
+      );
+      setActiveEpisodeUrl(nextEps[0]?.url || "");
       setPlayerMode("MAIN");
       setAutoPlayRequested(true);
       setPlayTick((prev) => prev + 1);
@@ -1429,19 +1457,19 @@ export default function HomePage() {
       setPaymentNotice(
         planType === "MONTH"
           ? isEn
-            ? "30-Day All-VIP Pass active across up to 2 devices!"
-            : "Kifurushi cha Mwezi (VIP zote) kimewashwa kwa vifaa 2!"
+            ? "30-Day All-VIP Pass active! Lock removed."
+            : "Kifurushi cha Mwezi kimewashwa! Kufuli limetolewa."
           : planType === "WEEK"
           ? isEn
-            ? "7-Day All-VIP Pass active across up to 2 devices!"
-            : "Kifurushi cha Wiki (VIP zote) kimewashwa kwa vifaa 2!"
+            ? "7-Day All-VIP Pass active! Lock removed."
+            : "Kifurushi cha Wiki kimewashwa! Kufuli limetolewa."
           : planType === "DAY"
           ? isEn
-            ? "24-Hour All-VIP Pass active across up to 2 devices!"
-            : "Kifurushi cha Siku (VIP zote) kimewashwa kwa vifaa 2!"
+            ? "24-Hour All-VIP Pass active! Lock removed."
+            : "Kifurushi cha Siku kimewashwa! Kufuli limetolewa."
           : isEn
-          ? `Payment confirmed! Playing ${movie.title}...`
-          : `Malipo yamethibitishwa! Tunafungua ${movie.title}...`
+          ? `Payment confirmed! Lock removed for ${movie.title}.`
+          : `Malipo yamethibitishwa! Kufuli limetolewa kwa ${movie.title}.`
       );
 
       if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1464,10 +1492,20 @@ export default function HomePage() {
       );
       if (!res || !res.ok) return false;
       try {
-        const data = (await res.json()) as { paid?: boolean; payment?: { videoUrl?: string } };
+        const data = (await res.json()) as {
+          paid?: boolean;
+          payment?: { videoUrl?: string; episodes?: EpisodeItem[] };
+        };
         if (data?.paid === true) {
           stopPaymentVerification();
-          unlockAndReturnToMovie(movie, data.payment?.videoUrl, planType, planDays, phoneHint);
+          unlockAndReturnToMovie(
+            movie,
+            data.payment?.videoUrl,
+            data.payment?.episodes,
+            planType,
+            planDays,
+            phoneHint
+          );
           return true;
         }
         return false;
@@ -1592,9 +1630,10 @@ export default function HomePage() {
       if (!okDevice) return;
     }
 
+    const eps = verifiedEpisodesMap[movieIdStr] || movie.episodes || [];
     loadedSourceRef.current = "";
-    setSelectedMovie(movie);
-    setActiveEpisodeUrl(movie.episodes?.[0]?.url || "");
+    setSelectedMovie({ ...movie, episodes: eps });
+    setActiveEpisodeUrl(eps[0]?.url || "");
     setPlayerMode(isPaid && !alreadyUnlocked && movie.teaserUrl ? "TEASER" : "MAIN");
     setAutoPlayRequested(true);
     setPlayTick((prev) => prev + 1);
@@ -1847,12 +1886,27 @@ export default function HomePage() {
 
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
   const verifiedStreamUrl = activeMovie ? verifiedStreamUrls[activeMovieIdStr] : undefined;
+  const verifiedEpisodes = activeMovie ? verifiedEpisodesMap[activeMovieIdStr] : undefined;
   const isCurrentMoviePaid = activeMovie ? isPaidAccess(activeMovie.access) : false;
   const isCurrentMovieUnlocked = activeMovie
     ? !isCurrentMoviePaid || hasActiveVipPass || paidVideoIds.includes(activeMovieIdStr) || Boolean(verifiedStreamUrl)
     : false;
   const currentMoviePriceTzs = activeMovie ? parseExactPrice(activeMovie.price) : 0;
   const pendingOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
+
+  const displayedEpisodes: EpisodeItem[] = activeMovie
+    ? verifiedEpisodes && verifiedEpisodes.length > 0
+      ? verifiedEpisodes
+      : activeMovie.episodes && activeMovie.episodes.length > 0
+      ? activeMovie.episodes
+      : (activeMovie.episodeCount || 0) > 0
+      ? Array.from({ length: activeMovie.episodeCount || 0 }, (_, idx) => ({
+          id: `ep_locked_${idx + 1}`,
+          title: `Episode ${idx + 1}`,
+          url: "",
+        }))
+      : []
+    : [];
 
   useEffect(() => {
     if (isCurrentMovieUnlocked && playerMode === "TEASER" && autoPlayRequested) {
@@ -1866,10 +1920,18 @@ export default function HomePage() {
   const isLongHeroTitle = heroHeadingText.length > 18;
   const isHeroPaid = heroMovie ? isPaidAccess(heroMovie.access) : false;
   const heroPriceTzs = heroMovie ? parseExactPrice(heroMovie.price) : 0;
+  const heroUnlocked = heroMovie
+    ? !isHeroPaid ||
+      hasActiveVipPass ||
+      paidVideoIds.includes(String(heroMovie.id)) ||
+      Boolean(verifiedStreamUrls[String(heroMovie.id)])
+    : true;
   const heroAccessBadgeText = isHeroPaid
-    ? heroPriceTzs > 0
-      ? `VIP · ${heroPriceTzs.toLocaleString()} TZS`
-      : "VIP"
+    ? heroUnlocked
+      ? `🔓 VIP`
+      : heroPriceTzs > 0
+      ? `🔒 VIP · ${heroPriceTzs.toLocaleString()} TZS`
+      : "🔒 VIP"
     : isEn
     ? "Free"
     : "Bure";
@@ -1886,7 +1948,7 @@ export default function HomePage() {
           activeMovie.embedUrl ||
           activeMovie.downloadUrl ||
           activeMovie.fileName ||
-          activeMovie.episodes?.[0]?.url ||
+          displayedEpisodes[0]?.url ||
           ""
       : activeMovie.teaserUrl || ""
     : "";
@@ -2183,7 +2245,7 @@ export default function HomePage() {
                   </span>
                   {hasActiveVipPass && (
                     <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[9px] font-black text-black">
-                      VIP · {remainingPassLabel}
+                      🔓 VIP · {remainingPassLabel}
                     </span>
                   )}
                 </div>
@@ -2194,6 +2256,18 @@ export default function HomePage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => void syncFromPermanentHost()}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  darkMode
+                    ? "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                    : "border-[#d4cfc4] bg-[#f7f6f2] text-zinc-800 hover:bg-[#e5e1d7]"
+                }`}
+              >
+                ↻ {isEn ? "Sync" : "Sasisha"}
+              </button>
+
               <button
                 type="button"
                 onClick={() => setMemberBoxOpen((prev) => !prev)}
@@ -2542,7 +2616,11 @@ export default function HomePage() {
                 </span>
                 <span
                   className={`rounded px-2 py-0.5 text-[10px] font-extrabold backdrop-blur-xs ${
-                    isHeroPaid ? "bg-amber-500/95 text-black" : "bg-emerald-500/90 text-black"
+                    isHeroPaid
+                      ? heroUnlocked
+                        ? "bg-emerald-500/95 text-black"
+                        : "bg-amber-500/95 text-black"
+                      : "bg-emerald-500/90 text-black"
                   }`}
                 >
                   {heroAccessBadgeText}
@@ -2572,7 +2650,7 @@ export default function HomePage() {
                     onClick={() => handleSelectMovie(heroMovie)}
                     className="rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-black hover:bg-amber-400 transition cursor-pointer"
                   >
-                    ▶ {isEn ? "Watch Now" : "Angalia Sasa"}
+                    {isHeroPaid && !heroUnlocked ? "🔒" : "▶"} {isEn ? "Watch Now" : "Angalia Sasa"}
                   </button>
                 )}
 
@@ -2605,7 +2683,12 @@ export default function HomePage() {
                 <span className={`text-[11px] font-bold ${darkMode ? "text-amber-400" : "text-amber-700"}`}>
                   {isEn ? "Now Playing" : "Inacheza Sasa"}
                 </span>
-                <h2 className="text-base sm:text-lg font-black">{activeMovie.title}</h2>
+                <h2 className="text-base sm:text-lg font-black flex items-center gap-1.5">
+                  <span>{activeMovie.title}</span>
+                  {isCurrentMoviePaid && (
+                    <span className="text-xs">{isCurrentMovieUnlocked ? "🔓" : "🔒"}</span>
+                  )}
+                </h2>
               </div>
 
               <button
@@ -2636,12 +2719,12 @@ export default function HomePage() {
               >
                 <div className="space-y-0.5 min-w-0">
                   <p className="text-xs font-black text-amber-400">
-                    ✦ {isEn ? "VIP Passes & Single Movie" : "Vifurushi vya VIP & Filamu Hii"}
+                    🔒 {isEn ? "VIP Locked · Pay to Unlock" : "VIP Imefungwa · Lipia Kutoa Kufuli"}
                   </p>
                   <p className="text-[11px]">
                     {isEn
-                      ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP, 2 devices)."
-                      : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote, vifaa 2)."}
+                      ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP & Episodes)."
+                      : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote & Episodes)."}
                   </p>
                   {verifyingMovieId === activeMovieIdStr && (
                     <p className="text-[11px] font-semibold text-amber-300">
@@ -2657,7 +2740,7 @@ export default function HomePage() {
                     onClick={() => openVipCheckoutModal(activeMovie, "MONTH")}
                     className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-3.5 py-2 text-xs font-black text-black hover:brightness-110 transition cursor-pointer shadow-sm"
                   >
-                    ✦ {isEn ? "Plans (Day/Week/Month)" : "Vifurushi"}
+                    🔓 {isEn ? "Plans (Day/Week/Month)" : "Vifurushi"}
                   </button>
 
                   <button
@@ -2667,8 +2750,8 @@ export default function HomePage() {
                   >
                     {currentMoviePriceTzs > 0
                       ? isEn
-                        ? `This Title ${currentMoviePriceTzs.toLocaleString()} TZS`
-                        : `Filamu Hii ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        ? `Unlock ${currentMoviePriceTzs.toLocaleString()} TZS`
+                        : `Fungua ${currentMoviePriceTzs.toLocaleString()} TZS`
                       : isEn
                       ? "Pay VIP"
                       : "Lipia VIP"}
@@ -2716,8 +2799,8 @@ export default function HomePage() {
                 <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-zinc-300">
                   {isCurrentMoviePaid && !isCurrentMovieUnlocked
                     ? currentMoviePriceTzs > 0
-                      ? `VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
-                      : "VIP"
+                      ? `🔒 VIP · ${currentMoviePriceTzs.toLocaleString()} TZS`
+                      : "🔒 VIP"
                     : isEn
                     ? "No video link."
                     : "Hakuna video."}
@@ -2790,25 +2873,27 @@ export default function HomePage() {
               )}
             </div>
 
-            {activeMovie.episodes && activeMovie.episodes.length > 0 && (
+            {displayedEpisodes.length > 0 && (
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-amber-400">
-                    Episodes ({activeMovie.episodes.length})
+                    Episodes ({displayedEpisodes.length}) {isCurrentMoviePaid && !isCurrentMovieUnlocked ? "· 🔒 VIP" : ""}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {activeMovie.episodes.map((ep, idx) => {
-                    const isEpActive = playerMode === "EPISODE" && activeEpisodeUrl === ep.url;
+                  {displayedEpisodes.map((ep, idx) => {
+                    const isEpActive = playerMode === "EPISODE" && activeEpisodeUrl === ep.url && Boolean(ep.url);
+                    const epLocked = isCurrentMoviePaid && !isCurrentMovieUnlocked;
                     return (
                       <button
                         key={ep.id || `${ep.title}_${idx}`}
                         type="button"
                         onClick={() => {
-                          if (isCurrentMoviePaid && !isCurrentMovieUnlocked) {
+                          if (epLocked) {
                             openVipCheckoutModal(activeMovie, "WEEK");
                             return;
                           }
+                          if (!ep.url) return;
                           setActiveEpisodeUrl(ep.url);
                           setPlayerMode("EPISODE");
                           setAutoPlayRequested(true);
@@ -2817,11 +2902,14 @@ export default function HomePage() {
                         className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                           isEpActive
                             ? "bg-amber-500 text-black"
+                            : epLocked
+                            ? "bg-zinc-900 text-amber-300 border border-amber-500/40 hover:bg-amber-500/15"
                             : darkMode
                             ? "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
                             : "bg-[#e6e2d8] text-zinc-900 hover:bg-[#ddd8cc]"
                         }`}
                       >
+                        {epLocked ? "🔒 " : ""}
                         {ep.title || `Episode ${idx + 1}`}
                       </button>
                     );
@@ -2946,14 +3034,21 @@ export default function HomePage() {
             ) : (
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                 {filteredMovies.map((movie) => {
+                  const idStr = String(movie.id);
                   const isPaid = isPaidAccess(movie.access);
+                  const isUnlocked =
+                    !isPaid ||
+                    hasActiveVipPass ||
+                    paidVideoIds.includes(idStr) ||
+                    Boolean(verifiedStreamUrls[idStr]);
                   const moviePriceTzs = parseExactPrice(movie.price);
-                  const viewsCount = viewsMap[String(movie.id)] ?? getSyncedMovieViews(movie);
+                  const viewsCount = viewsMap[idStr] ?? getSyncedMovieViews(movie);
                   const cardPosterSrc = resolveImageUrl(movie.poster);
+                  const epCount = Math.max(movie.episodes?.length || 0, movie.episodeCount || 0);
 
                   return (
                     <article
-                      key={String(movie.id)}
+                      key={idStr}
                       onClick={() => handleSelectMovie(movie)}
                       className={`group cursor-pointer overflow-hidden rounded-xl border transition ${
                         darkMode
@@ -2977,6 +3072,12 @@ export default function HomePage() {
                           </div>
                         )}
 
+                        {epCount > 0 && (
+                          <span className="absolute top-1.5 left-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-500/30">
+                            {epCount} EP
+                          </span>
+                        )}
+
                         <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
                           <span
                             className={`rounded px-1.5 py-0.5 text-[9px] font-black tracking-wide shadow-xs ${
@@ -2987,13 +3088,19 @@ export default function HomePage() {
                           </span>
                           <span
                             className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold shadow-xs ${
-                              isPaid ? "bg-amber-500 text-black" : "bg-emerald-500 text-black"
+                              isPaid
+                                ? isUnlocked
+                                  ? "bg-emerald-500 text-black"
+                                  : "bg-amber-500 text-black"
+                                : "bg-emerald-500 text-black"
                             }`}
                           >
                             {isPaid
-                              ? moviePriceTzs > 0
-                                ? `VIP · ${moviePriceTzs.toLocaleString()} TZS`
-                                : "VIP"
+                              ? isUnlocked
+                                ? "🔓 VIP"
+                                : moviePriceTzs > 0
+                                ? `🔒 ${moviePriceTzs.toLocaleString()}`
+                                : "🔒 VIP"
                               : isEn
                               ? "Free"
                               : "Bure"}
@@ -3020,385 +3127,6 @@ export default function HomePage() {
 
         {footerAds.length > 0 && <section className="space-y-2">{footerAds.map(renderAdCard)}</section>}
       </main>
-
-      {checkoutModalOpen && checkoutMovie && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={closeCheckoutModal}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-amber-500/40 bg-zinc-950 text-zinc-100 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-800 bg-gradient-to-r from-amber-500/15 via-zinc-900 to-zinc-950 px-5 py-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="rounded-md bg-amber-500 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-black">
-                    {siteTitle}
-                  </span>
-                  <span className="text-[11px] font-semibold text-amber-300">
-                    {isEn ? "VIP Checkout · Up to 2 Devices" : "VIP · Hadi Vifaa 2"}
-                  </span>
-                </div>
-                <h3 className="mt-1.5 truncate text-sm font-extrabold text-white">{checkoutMovie.title}</h3>
-                <p className="text-[11px] text-zinc-400">
-                  {isEn ? "Day, Week & Month passes unlock all VIP titles." : "Vifurushi vya Siku, Wiki na Mwezi vinafungua VIP zote."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeCheckoutModal}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-bold text-zinc-300 hover:bg-zinc-800 cursor-pointer shrink-0"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-4 p-5">
-              <div className="grid grid-cols-2 gap-2">
-                {VIP_PASS_PLANS.map((plan) => {
-                  const active = checkoutPlan === plan.id && selectedPassPlan.id === plan.id;
-                  return (
-                    <button
-                      key={plan.id}
-                      type="button"
-                      onClick={() => {
-                        setCheckoutPlan(plan.id);
-                        setSelectedPassPlan(plan);
-                      }}
-                      className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                        active
-                          ? "border-amber-400 bg-amber-500/20 text-white ring-1 ring-amber-400/40"
-                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
-                      }`}
-                    >
-                      <span className="text-[9px] font-black uppercase text-amber-300">
-                        {isEn ? plan.badgeEn : plan.badgeSw}
-                      </span>
-                      <p className="text-[11px] font-bold">{isEn ? plan.labelEn : plan.labelSw}</p>
-                      <p className="text-xs font-black text-amber-400">{plan.amount.toLocaleString()} TZS</p>
-                    </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  onClick={() => setCheckoutPlan("MOVIE")}
-                  className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                    checkoutPlan === "MOVIE"
-                      ? "border-amber-400 bg-amber-500/20 text-white ring-1 ring-amber-400/40"
-                      : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700"
-                  }`}
-                >
-                  <span className="text-[9px] font-black uppercase text-emerald-300">
-                    {isEn ? "Single" : "Kipande"}
-                  </span>
-                  <p className="text-[11px] font-bold">{isEn ? "This Title Only" : "Filamu Hii Tu"}</p>
-                  <p className="text-xs font-black text-amber-400">
-                    {(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS
-                  </p>
-                </button>
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[11px] text-zinc-400">
-                  <span>{isEn ? "Supported Networks (TZ)" : "Mitandao Inayokubaliwa (TZ)"}</span>
-                  <span className="text-emerald-400 font-semibold">{isEn ? "Auto USSD" : "USSD Moja kwa Moja"}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { name: "M-Pesa", tag: "Voda", bg: "#E60000", fg: "#FFFFFF" },
-                    { name: "Airtel Money", tag: "Airtel", bg: "#FF0000", fg: "#FFFFFF" },
-                    { name: "Mixx by Yas", tag: "Yas", bg: "#FFD100", fg: "#111827" },
-                    { name: "HaloPesa", tag: "Halo", bg: "#F26522", fg: "#FFFFFF" },
-                  ].map((net) => (
-                    <div
-                      key={net.name}
-                      className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 px-2.5 py-2"
-                    >
-                      <span
-                        className="inline-flex h-6 w-11 shrink-0 items-center justify-center rounded-md text-[10px] font-black tracking-tight"
-                        style={{ backgroundColor: net.bg, color: net.fg }}
-                      >
-                        {net.tag}
-                      </span>
-                      <span className="truncate text-[11px] font-semibold text-zinc-200">{net.name}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <form onSubmit={handleSubmitPalmPesaCheckout} className="space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    {isEn ? "Mobile Money Number (Account ID for 2 devices)" : "Namba ya Simu (Kitambulisho cha vifaa 2)"}
-                  </label>
-                  <input
-                    type="tel"
-                    value={checkoutPhone}
-                    onChange={(e) => setCheckoutPhone(e.target.value)}
-                    placeholder="07XXXXXXXX au 2557XXXXXXXX"
-                    disabled={checkoutSubmitting}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
-                  />
-                </div>
-
-                {checkoutStatus && (
-                  <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                    {checkoutStatus}
-                  </p>
-                )}
-
-                {checkoutError && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 flex items-center justify-between gap-2">
-                    <span>{checkoutError}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCheckoutError("");
-                        setCheckoutOrderId("");
-                        setCheckoutSubmitting(false);
-                      }}
-                      className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] font-bold text-red-200 hover:bg-red-500/20 cursor-pointer shrink-0"
-                    >
-                      {isEn ? "Retry" : "Jaribu Tena"}
-                    </button>
-                  </div>
-                )}
-
-                {checkoutUrl && (
-                  <a
-                    href={checkoutUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 py-2.5 text-center text-xs font-black text-amber-300 hover:bg-amber-500/25 transition"
-                  >
-                    {isEn ? "Open Payment Link ↗" : "Fungua Link ya Malipo ↗"}
-                  </a>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={checkoutSubmitting}
-                    className="flex-1 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 py-2.5 text-xs font-black text-black hover:brightness-110 disabled:opacity-60 cursor-pointer"
-                  >
-                    {checkoutSubmitting
-                      ? isEn
-                        ? "Waiting for PIN..."
-                        : "Thibitisha PIN kwenye simu..."
-                      : checkoutPlan === "MOVIE"
-                      ? isEn
-                        ? `Pay ${(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS`
-                        : `Lipia ${(parseExactPrice(checkoutMovie.price) || 1000).toLocaleString()} TZS`
-                      : isEn
-                      ? `Pay ${selectedPassPlan.amount.toLocaleString()} TZS (${selectedPassPlan.days}d)`
-                      : `Lipia ${selectedPassPlan.amount.toLocaleString()} TZS (Siku ${selectedPassPlan.days})`}
-                  </button>
-
-                  {checkoutOrderId && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void verifyOrderStatusOnce(
-                          checkoutMovie,
-                          checkoutOrderId,
-                          checkoutPlan,
-                          checkoutPlan === "MOVIE" ? 0 : selectedPassPlan.days,
-                          checkoutPhone
-                        )
-                      }
-                      className="rounded-xl border border-emerald-400/60 bg-emerald-500/15 px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
-                    >
-                      {isEn ? "Check Now" : "Kagua Sasa"}
-                    </button>
-                  )}
-                </div>
-
-                <p className="text-center text-[10px] text-zinc-500">
-                  {isEn ? "Instant unlock after PIN confirmation · Movie Kitonga" : "Kufunguka papo hapo baada ya PIN · Movie Kitonga"}
-                </p>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {contactModalOpen && hasSupportEmail && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-          onClick={() => setContactModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-lg rounded-2xl border p-4 sm:p-6 space-y-4 ${
-              darkMode ? "border-zinc-800 bg-zinc-950 text-zinc-100" : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-black text-amber-400">{isEn ? "Send Message" : "Tuma ujumbe"}</h3>
-                <p className="text-[11px] opacity-80">{cleanSupportEmail}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setContactModalOpen(false)}
-                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold hover:bg-zinc-800 cursor-pointer"
-              >
-                ✕ {isEn ? "Close" : "Funga"}
-              </button>
-            </div>
-
-            <form onSubmit={handleSendMessageForm} className="space-y-3">
-              <input
-                type="email"
-                value={senderEmail}
-                onChange={(e) => setSenderEmail(e.target.value)}
-                placeholder="you@example.com"
-                className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
-                }`}
-              />
-              <input
-                type="text"
-                value={messageSubject}
-                onChange={(e) => setMessageSubject(e.target.value)}
-                placeholder={isEn ? "Subject" : "Mada"}
-                className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
-                }`}
-              />
-              <textarea
-                rows={4}
-                value={messageBody}
-                onChange={(e) => setMessageBody(e.target.value)}
-                placeholder={isEn ? "Write your message..." : "Andika ujumbe..."}
-                className={`w-full rounded-lg border px-3 py-2 text-xs ${
-                  darkMode ? "border-zinc-800 bg-zinc-900 text-white" : "border-[#d4cfc4] bg-white text-zinc-900"
-                }`}
-              />
-              {contactFeedback && <p className="text-[11px] font-semibold text-emerald-300">{contactFeedback}</p>}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex gap-2">
-                  <a
-                    href={buildGmailComposeHref(
-                      cleanSupportEmail,
-                      messageSubject.trim() || `${siteTitle} Support`,
-                      formattedMessageBody()
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-bold text-amber-300"
-                  >
-                    Open Gmail ↗
-                  </a>
-                  <a
-                    href={buildMailtoHref(
-                      cleanSupportEmail,
-                      messageSubject.trim() || `${siteTitle} Support`,
-                      formattedMessageBody()
-                    )}
-                    className="rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-semibold"
-                  >
-                    Mail App
-                  </a>
-                </div>
-                <button type="submit" className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-black cursor-pointer">
-                  ✉ {isEn ? "Send" : "Tuma"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {activeLegalModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-          onClick={() => setActiveLegalModal(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl border p-4 sm:p-6 space-y-4 ${
-              darkMode ? "border-zinc-800 bg-zinc-950 text-zinc-100" : "border-[#d8d3c8] bg-[#f7f6f2] text-zinc-900"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-zinc-800/60 pb-3">
-              <h3 className="text-sm sm:text-base font-black text-amber-400">
-                {activeLegalModal === "PRIVACY"
-                  ? isEn
-                    ? "Privacy Policy"
-                    : "Sera ya faragha"
-                  : activeLegalModal === "TERMS"
-                  ? isEn
-                    ? "Terms of Use"
-                    : "Masharti ya matumizi"
-                  : isEn
-                  ? "Help Center"
-                  : "Kituo cha msaada"}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setActiveLegalModal(null)}
-                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-xs leading-relaxed">
-              {siteTitle} — {isEn ? "Global streaming platform." : "Jukwaa la filamu."}
-            </p>
-          </div>
-        </div>
-      )}
-
-      <footer
-        className={`mt-10 border-t px-3 py-6 text-xs transition-colors ${
-          darkMode ? "border-zinc-800/80 bg-zinc-950 text-zinc-400" : "border-[#d8d3c8] bg-[#f4f2ec] text-zinc-600"
-        }`}
-      >
-        <div className="mx-auto max-w-6xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <p className="font-bold">{siteTitle}</p>
-            <div className="flex flex-wrap gap-3 text-[11px]">
-              <button type="button" onClick={() => setActiveLegalModal("PRIVACY")} className="hover:text-amber-400 cursor-pointer">
-                {isEn ? "Privacy Policy" : "Sera ya faragha"}
-              </button>
-              <button type="button" onClick={() => setActiveLegalModal("TERMS")} className="hover:text-amber-400 cursor-pointer">
-                {isEn ? "Terms of Use" : "Masharti ya matumizi"}
-              </button>
-              <button type="button" onClick={() => setActiveLegalModal("HELP")} className="hover:text-amber-400 cursor-pointer">
-                {isEn ? "Help Center" : "Kituo cha msaada"}
-              </button>
-            </div>
-          </div>
-
-          {hasSupportEmail && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={openContactBox}
-                className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-black cursor-pointer"
-              >
-                ✉ {cleanSupportEmail}
-              </button>
-              <button
-                type="button"
-                onClick={handleEmailClick}
-                className="rounded-lg border border-zinc-700 px-2.5 py-1.5 text-[11px] cursor-pointer"
-              >
-                {emailCopied ? "✓" : isEn ? "Copy" : "Nakili"}
-              </button>
-            </div>
-          )}
-        </div>
-      </footer>
     </div>
   );
 }
