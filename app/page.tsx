@@ -469,6 +469,11 @@ function writeEngagementStorage(
   } catch {}
 }
 
+function isSeasonCategory(cat?: string): boolean {
+  const clean = (cat || "").trim().toLowerCase();
+  return clean === "season" || clean === "series" || clean.includes("season");
+}
+
 function isAdultCategory(cat?: string): boolean {
   const clean = (cat || "").trim().toLowerCase();
   return (
@@ -578,6 +583,8 @@ function normalizeMovies(raw: unknown): MovieItem[] {
       return status !== "PRIVATE" && status !== "DRAFT";
     })
     .map((item, idx) => {
+      const categoryStr = String(item.category || "Single movie");
+      const isSeason = isSeasonCategory(categoryStr);
       const rawEps =
         item.episodes ??
         item.episode_list ??
@@ -585,7 +592,7 @@ function normalizeMovies(raw: unknown): MovieItem[] {
         item.items ??
         item.parts ??
         [];
-      const normalizedEps = normalizeEpisodes(rawEps);
+      const normalizedEps = isSeason ? normalizeEpisodes(rawEps) : [];
       const isPaid = isPaidAccess(String(item.access || "Free"));
       const rawPrimaryVideo = String(
         item.videoUrl ||
@@ -596,12 +603,10 @@ function normalizeMovies(raw: unknown): MovieItem[] {
           ""
       );
 
-      const episodes: EpisodeItem[] =
-        normalizedEps.length > 0
+      const episodes: EpisodeItem[] = isSeason
+        ? normalizedEps.length > 0
           ? normalizedEps
-          : rawPrimaryVideo &&
-            (String(item.category || "").toLowerCase() === "season" ||
-              /episode|ep\s*\d+/i.test(String(item.title || "")))
+          : rawPrimaryVideo
           ? [
               {
                 id: `ep_main_${idx + 1}`,
@@ -609,15 +614,18 @@ function normalizeMovies(raw: unknown): MovieItem[] {
                 url: rawPrimaryVideo,
               },
             ]
-          : [];
+          : []
+        : [];
 
-      const reportedCount = Number(item.episodeCount ?? item.episode_count ?? 0) || 0;
-      const episodeCount = Math.max(episodes.length, reportedCount);
+      const reportedCount = isSeason
+        ? Number(item.episodeCount ?? item.episode_count ?? 0) || 0
+        : 0;
+      const episodeCount = isSeason ? Math.max(episodes.length, reportedCount) : 0;
 
       return {
         id: (item.id as string | number) ?? `movie_${idx + 1}`,
         title: String(item.title || item.name || "Untitled"),
-        category: String(item.category || "Single movie"),
+        category: categoryStr,
         season: String(item.season || "Season 1"),
         year: (item.year as string | number) ?? "2026",
         quality: "4K",
@@ -653,12 +661,16 @@ function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieIte
     const titlePart = String(item.title || "").trim().toLowerCase();
     const key = idPart ? `id:${idPart}` : `title:${titlePart}_${order.length}`;
     const prev = map.get(key);
+    const isSeason = isSeasonCategory(item.category || prev?.category);
     if (!prev) {
       map.set(key, item);
       order.push(key);
     } else {
-      const mergedEps =
-        item.episodes && item.episodes.length > 0 ? item.episodes : prev.episodes;
+      const mergedEps = isSeason
+        ? item.episodes && item.episodes.length > 0
+          ? item.episodes
+          : prev.episodes
+        : [];
       map.set(key, {
         ...prev,
         ...item,
@@ -670,11 +682,9 @@ function mergeMovieLists(primary: MovieItem[], secondary: MovieItem[]): MovieIte
         poster: item.poster || prev.poster,
         description: item.description || prev.description,
         episodes: mergedEps,
-        episodeCount: Math.max(
-          mergedEps?.length || 0,
-          item.episodeCount || 0,
-          prev.episodeCount || 0
-        ),
+        episodeCount: isSeason
+          ? Math.max(mergedEps?.length || 0, item.episodeCount || 0, prev.episodeCount || 0)
+          : 0,
       });
     }
   };
@@ -1129,8 +1139,14 @@ export default function HomePage() {
             price: matched.price || prev.price,
             teaserUrl: matched.teaserUrl || prev.teaserUrl,
             poster: matched.poster || prev.poster,
-            episodes: matched.episodes && matched.episodes.length > 0 ? matched.episodes : prev.episodes,
-            episodeCount: Math.max(matched.episodeCount || 0, prev.episodeCount || 0),
+            episodes: isSeasonCategory(matched.category)
+              ? matched.episodes && matched.episodes.length > 0
+                ? matched.episodes
+                : prev.episodes
+              : [],
+            episodeCount: isSeasonCategory(matched.category)
+              ? Math.max(matched.episodeCount || 0, prev.episodeCount || 0)
+              : 0,
           };
         });
       }
@@ -1406,7 +1422,7 @@ export default function HomePage() {
       if (unlockedUrl && unlockedUrl.trim()) {
         setVerifiedStreamUrls((prev) => ({ ...prev, [idStr]: unlockedUrl.trim() }));
       }
-      if (unlockedEpisodes && unlockedEpisodes.length > 0) {
+      if (isSeasonCategory(movie.category) && unlockedEpisodes && unlockedEpisodes.length > 0) {
         setVerifiedEpisodesMap((prev) => ({ ...prev, [idStr]: unlockedEpisodes }));
       }
 
@@ -1424,8 +1440,11 @@ export default function HomePage() {
       }
 
       loadedSourceRef.current = "";
-      const nextEps =
-        unlockedEpisodes && unlockedEpisodes.length > 0 ? unlockedEpisodes : movie.episodes || [];
+      const nextEps = isSeasonCategory(movie.category)
+        ? unlockedEpisodes && unlockedEpisodes.length > 0
+          ? unlockedEpisodes
+          : movie.episodes || []
+        : [];
       setSelectedMovie((prev) =>
         prev && String(prev.id) === idStr
           ? { ...prev, ...movie, episodes: nextEps }
@@ -1611,7 +1630,8 @@ export default function HomePage() {
       if (!okDevice) return;
     }
 
-    const eps = verifiedEpisodesMap[movieIdStr] || movie.episodes || [];
+    const isSeason = isSeasonCategory(movie.category);
+    const eps = isSeason ? verifiedEpisodesMap[movieIdStr] || movie.episodes || [] : [];
     loadedSourceRef.current = "";
     setSelectedMovie({ ...movie, episodes: eps });
     setActiveEpisodeUrl(eps[0]?.url || "");
@@ -1825,25 +1845,27 @@ export default function HomePage() {
 
   const activeMovieIdStr = activeMovie ? String(activeMovie.id) : "";
   const verifiedStreamUrl = activeMovie ? verifiedStreamUrls[activeMovieIdStr] : undefined;
-  const verifiedEpisodes = activeMovie ? verifiedEpisodesMap[activeMovieIdStr] : undefined;
+  const isActiveMovieSeason = activeMovie ? isSeasonCategory(activeMovie.category) : false;
+  const verifiedEpisodes = activeMovie && isActiveMovieSeason ? verifiedEpisodesMap[activeMovieIdStr] : undefined;
   const isCurrentMoviePaid = activeMovie ? isPaidAccess(activeMovie.access) : false;
   const isCurrentMovieUnlocked = activeMovie ? isMovieUnlocked(activeMovie) : false;
   const currentMoviePriceTzs = activeMovie ? parseExactPrice(activeMovie.price) : 0;
   const pendingOrder = activeMovie ? paymentOrders[activeMovieIdStr] : undefined;
 
-  const displayedEpisodes: EpisodeItem[] = activeMovie
-    ? verifiedEpisodes && verifiedEpisodes.length > 0
-      ? verifiedEpisodes
-      : activeMovie.episodes && activeMovie.episodes.length > 0
-      ? activeMovie.episodes
-      : (activeMovie.episodeCount || 0) > 0
-      ? Array.from({ length: activeMovie.episodeCount || 0 }, (_, idx) => ({
-          id: `ep_locked_${idx + 1}`,
-          title: `Episode ${idx + 1}`,
-          url: "",
-        }))
-      : []
-    : [];
+  const displayedEpisodes: EpisodeItem[] =
+    activeMovie && isActiveMovieSeason
+      ? verifiedEpisodes && verifiedEpisodes.length > 0
+        ? verifiedEpisodes
+        : activeMovie.episodes && activeMovie.episodes.length > 0
+        ? activeMovie.episodes
+        : (activeMovie.episodeCount || 0) > 0
+        ? Array.from({ length: activeMovie.episodeCount || 0 }, (_, idx) => ({
+            id: `ep_locked_${idx + 1}`,
+            title: `Episode ${idx + 1}`,
+            url: "",
+          }))
+        : []
+      : [];
 
   useEffect(() => {
     if (isCurrentMovieUnlocked && playerMode === "TEASER" && autoPlayRequested) {
@@ -2150,7 +2172,7 @@ export default function HomePage() {
                 }`}
               >
                 <img
-                  src={logoSrc}
+                  src={logoSrc || DEFAULT_LOGO_PATH}
                   alt={`${siteTitle} Logo`}
                   onError={(e) => {
                     const img = e.currentTarget;
@@ -2158,6 +2180,7 @@ export default function HomePage() {
                       img.style.display = "none";
                       return;
                     }
+                    setLogoSrc(DEFAULT_LOGO_PATH);
                     img.src = DEFAULT_LOGO_PATH;
                   }}
                   className="h-full w-full object-contain"
@@ -2655,8 +2678,8 @@ export default function HomePage() {
                   </p>
                   <p className="text-[11px]">
                     {isEn
-                      ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP & Episodes)."
-                      : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote & Episodes)."}
+                      ? "Day 1,500 · Week 5,000 · Month 15,000 TZS (All VIP)."
+                      : "Siku 1,500 · Wiki 5,000 · Mwezi 15,000 TZS (VIP zote)."}
                   </p>
                   {verifyingMovieId === activeMovieIdStr && (
                     <p className="text-[11px] font-semibold text-amber-300">
@@ -2805,7 +2828,7 @@ export default function HomePage() {
               )}
             </div>
 
-            {displayedEpisodes.length > 0 && (
+            {isActiveMovieSeason && displayedEpisodes.length > 0 && (
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-amber-400">
@@ -2972,7 +2995,9 @@ export default function HomePage() {
                   const moviePriceTzs = parseExactPrice(movie.price);
                   const viewsCount = viewsMap[idStr] ?? getSyncedMovieViews(movie);
                   const cardPosterSrc = resolveImageUrl(movie.poster);
-                  const epCount = Math.max(movie.episodes?.length || 0, movie.episodeCount || 0);
+                  const epCount = isSeasonCategory(movie.category)
+                    ? Math.max(movie.episodes?.length || 0, movie.episodeCount || 0)
+                    : 0;
 
                   return (
                     <article
